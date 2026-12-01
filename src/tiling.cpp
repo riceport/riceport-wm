@@ -110,6 +110,8 @@ bool framelessCover(HWND hwnd) {
 	    && window.bottom >= screen.bottom;
 }
 
+constexpr int BAR_EXPECTATION_MS = 1500;
+constexpr int BAR_EXPECTATION_GRACE_MS = 50;
 constexpr int SYNC_DELAY_MS = 30;
 constexpr int COVER_FADE_SETTLE_MS = 12;
 constexpr int FLOATING_TOLERANCE = 5;
@@ -1118,7 +1120,10 @@ void TilingManager::expectBarSpace(const QString& screenName, bool top, int rese
 	auto work = rects.work;
 	if (top) work.setTop(std::min(rects.monitor.top() + physical, work.bottom()));
 	else work.setBottom(std::max(rects.monitor.bottom() - physical, work.top()));
-	expectWorkArea(monitor, work, 1500);
+	expectWorkArea(monitor, work, BAR_EXPECTATION_MS);
+	QTimer::singleShot(BAR_EXPECTATION_MS + BAR_EXPECTATION_GRACE_MS, this, [this, generation = ++this->barExpectation] {
+		if (generation == this->barExpectation) this->markAll();
+	});
 
 	if (DwindleScene::enabled() && this->mLayout == QStringLiteral("dwindle")) {
 		if (this->barRelayoutPending) return;

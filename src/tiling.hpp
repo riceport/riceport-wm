@@ -427,6 +427,7 @@ private:
 	[[nodiscard]] bool sceneAnimationsEnabled() const;
 	bool barMoving = false;
 	bool barRelayoutPending = false;
+	quint64 barExpectation = 0;
 	QHash<TrackedWindow*, QRect> moving;
 	qint32 mGapsIn = 4;
 	qint32 mGapsOut = 5;
