@@ -13,7 +13,9 @@
 #include <qscreen.h>
 #include <qstring.h>
 
+#include "dispatcher.hpp"
 #include "scratchpad.hpp"
+#include "super_drag.hpp"
 #include "tiling.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
@@ -255,6 +257,21 @@ void StateLink::handle(const QCborMap& command) {
 		else if (op == QStringLiteral("maximize")) window->setMaximized(value.toBool());
 		else if (op == QStringLiteral("fullscreen")) window->setFullscreen(value.toBool());
 		else if (op == QStringLiteral("fullscreenOn")) window->fullscreenOn(screenNamed(value.toString()));
+	} else if (type == QStringLiteral("workArea")) {
+		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
+		if (tiling != nullptr) tiling->workAreaChanged();
+	} else if (type == QStringLiteral("superDragSuspended")) {
+		SuperDragManager::setSuspended(command.value(QStringLiteral("v")).toBool());
+	} else if (type == QStringLiteral("workspaceWheel")) {
+		using WheelBind = SuperDragManager::WheelBind;
+		SuperDragManager::instance()->setWorkspaceWheel([](int steps, WheelBind bind) {
+			auto amount = QString(steps > 0 ? "+%1" : "-%1").arg(qAbs(steps));
+			switch (bind) {
+			case WheelBind::Workspace: Dispatcher::instance()->dispatch("workspace " + amount); break;
+			case WheelBind::OccupiedWorkspace: Dispatcher::instance()->dispatch("workspace r" + amount); break;
+			case WheelBind::MoveWindow: Dispatcher::instance()->dispatch("movetoworkspace r" + amount); break;
+			}
+		});
 	}
 }
 
