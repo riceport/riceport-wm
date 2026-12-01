@@ -109,6 +109,53 @@ void StateLink::sendShown() {
 	this->send({{QStringLiteral("t"), QStringLiteral("shown")}, {QStringLiteral("i"), shown}});
 }
 
+void StateLink::publishSetting(const QString& key, bool changed) const {
+	auto found = this->settings.find(key);
+	if (found == this->settings.end()) return;
+	this->send({
+	    {QStringLiteral("t"), QStringLiteral("setting")},
+	    {QStringLiteral("k"), key},
+	    {QStringLiteral("v"), QCborValue::fromVariant(found->get())},
+	    {QStringLiteral("changed"), changed},
+	});
+}
+
+void StateLink::watchSettings(const QString& group) {
+	if (this->settingGroups.contains(group)) {
+		for (auto it = this->settings.begin(); it != this->settings.end(); ++it) {
+			if (it.key().startsWith(group + '.')) this->publishSetting(it.key(), false);
+		}
+		return;
+	}
+	this->settingGroups.insert(group);
+
+	const auto entries = settingEntries(group);
+	for (const auto& entry: entries) {
+		this->settings.insert(entry.key, entry);
+		if (entry.watch) {
+			entry.watch(this, [this, key = entry.key]() { this->publishSetting(key, true); });
+		}
+	}
+
+	if (group == QStringLiteral("tiling")) {
+		QObject::connect(
+		    TilingManager::instance(),
+		    &TilingManager::fullscreenConflict,
+		    this,
+		    [this](const QString& appId, const QString& title, bool exclusive) {
+			    this->send({
+			        {QStringLiteral("t"), QStringLiteral("fullscreenConflict")},
+			        {QStringLiteral("app"), appId},
+			        {QStringLiteral("title"), title},
+			        {QStringLiteral("exclusive"), exclusive},
+			    });
+		    }
+		);
+	}
+
+	for (const auto& entry: entries) this->publishSetting(entry.key, false);
+}
+
 void StateLink::sendAdd(TrackedWindow* window) {
 	auto special = Scratchpad::instance()->contains(window);
 	auto tiling = tilingFields(window);
@@ -288,6 +335,22 @@ void StateLink::handle(const QCborMap& command) {
 		stack->stack(panel.id);
 	} else if (type == QStringLiteral("fullscreenApp")) {
 		PanelStack::instance()->setFullscreenAppActive(command.value(QStringLiteral("v")).toBool());
+	} else if (type == QStringLiteral("watchSettings")) {
+		this->watchSettings(command.value(QStringLiteral("g")).toString());
+	} else if (type == QStringLiteral("configure")) {
+		auto key = command.value(QStringLiteral("k")).toString();
+		auto found = this->settings.find(key);
+		if (found == this->settings.end() || !found->set) return;
+		found->set(command.value(QStringLiteral("v")).toVariant());
+		this->publishSetting(key, false);
+	} else if (type == QStringLiteral("relayout")) {
+		TilingManager::instance()->relayout();
+	} else if (type == QStringLiteral("expectBarSpace")) {
+		TilingManager::instance()->expectBarSpace(
+		    command.value(QStringLiteral("screen")).toString(),
+		    command.value(QStringLiteral("top")).toBool(),
+		    static_cast<int>(command.value(QStringLiteral("reserved")).toInteger())
+		);
 	} else if (type == QStringLiteral("workArea")) {
 		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
 		if (tiling != nullptr) tiling->workAreaChanged();

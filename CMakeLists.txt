@@ -85,6 +85,7 @@ if (WIN32)
         src/desktop_trimmer.cpp
         src/dispatcher.cpp
         src/panel_stack.cpp
+        src/settings_table.cpp
         src/state_link.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp

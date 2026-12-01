@@ -4,6 +4,10 @@
 
 #include <qcbormap.h>
 #include <qhash.h>
+#include <qset.h>
+#include <qstring.h>
+
+#include "settings_table.hpp"
 #include <qobject.h>
 #include <qtclasshelpermacros.h>
 #include <qtmetamacros.h>
@@ -35,11 +39,15 @@ private:
 	void refreshAllTiling();
 	void refreshSpecial();
 	void sendShown();
+	void watchSettings(const QString& group);
+	void publishSetting(const QString& key, bool changed) const;
 
 	Sink sink;
 	QHash<TrackedWindow*, QCborMap> tilingSent;
 	QHash<TrackedWindow*, bool> specialSent;
 	qsizetype shownSent = -2;
+	QHash<QString, SettingEntry> settings;
+	QSet<QString> settingGroups;
 };
 
 } // namespace qs::windows
