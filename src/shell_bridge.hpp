@@ -21,19 +21,9 @@ public:
 	static ShellBridge* instance();
 	static void install(ShellBridge* bridge);
 
-	static constexpr uint8_t MOD_CTRL = 1 << 0;
-	static constexpr uint8_t MOD_SUPER = 1 << 3;
-	static constexpr uint8_t MASK_KEY = 0xE8;
-
-	virtual bool sendKey(uint8_t vk) = 0;
-	virtual bool sendChord(uint8_t mods, uint8_t vk, int times) = 0;
-	virtual void noteSuperChord() = 0;
-
 	virtual void acquireMouseHook() = 0;
 	virtual void releaseMouseHook() = 0;
 	[[nodiscard]] virtual bool mouseHookActive() = 0;
-	[[nodiscard]] virtual DWORD lastPressTime() = 0;
-	[[nodiscard]] virtual HWND lastPressForeground() = 0;
 
 	virtual void noteWindowExe(const QString& appId, const QString& exePath) = 0;
 

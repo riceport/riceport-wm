@@ -19,6 +19,7 @@
 #include <qtypes.h>
 
 #include "elevated_helper/client.hpp"
+#include "key_input.hpp"
 #include "kill_mode.hpp"
 #include "scratchpad.hpp"
 #include "shell_bridge.hpp"
@@ -37,7 +38,7 @@ namespace {
 Q_LOGGING_CATEGORY(logDispatch, "quickshell.hyprland.dispatch", QtWarningMsg);
 
 void sendWinShortcut(WORD key) {
-	ShellBridge::instance()->sendChord(ShellBridge::MOD_SUPER, static_cast<uint8_t>(key), 1);
+	keys::sendChord(keys::ModSuper, static_cast<uint8_t>(key), 1);
 }
 
 std::optional<TilingManager::Edge> directionEdge(const QString& direction) {

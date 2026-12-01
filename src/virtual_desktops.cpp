@@ -15,7 +15,7 @@
 #include <qtypes.h>
 
 #include "desktop_slide.hpp"
-#include "shell_bridge.hpp"
+#include "key_input.hpp"
 #include "startup.hpp"
 #include "util.hpp"
 
@@ -604,8 +604,8 @@ bool VirtualDesktops::isWindowOnCurrent(HWND hwnd) const {
 }
 
 void VirtualDesktops::sendShortcut(WORD key, int times) const {
-	ShellBridge::instance()->sendChord(
-	    static_cast<uint8_t>(ShellBridge::MOD_CTRL | ShellBridge::MOD_SUPER),
+	keys::sendChord(
+	    static_cast<uint8_t>(keys::ModCtrl | keys::ModSuper),
 	    static_cast<uint8_t>(key),
 	    times
 	);

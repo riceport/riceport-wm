@@ -19,6 +19,7 @@
 #include <qpointer.h>
 #include <qtimer.h>
 
+#include "key_input.hpp"
 #include "shell_bridge.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
@@ -398,7 +399,7 @@ bool restoreUnderCursor(Drag& drag) {
 }
 
 void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
-	ShellBridge::instance()->sendKey(ShellBridge::MASK_KEY);
+	keys::sendKey(keys::MASK_KEY);
 
 	drag = Drag();
 	drag.hwnd = hwnd;
@@ -969,7 +970,7 @@ bool SuperDragManager::onMouseHook(WPARAM message, const MSLLHOOKSTRUCT* info) {
 			return false;
 		}
 		hook.side = side;
-		ShellBridge::instance()->noteSuperChord();
+		keys::noteSuperChord();
 		return true;
 	}
 
@@ -992,7 +993,7 @@ bool SuperDragManager::onMouseHook(WPARAM message, const MSLLHOOKSTRUCT* info) {
 	hook.resize = resize;
 	hook.down = message;
 	hook.up = resize ? WM_RBUTTONUP : middle ? WM_MBUTTONUP : WM_LBUTTONUP;
-	ShellBridge::instance()->noteSuperChord();
+	keys::noteSuperChord();
 	return true;
 }
 
@@ -1040,7 +1041,7 @@ bool SuperDragManager::onWheel(WPARAM message, const MSLLHOOKSTRUCT* info) {
 		}
 	}
 
-	ShellBridge::instance()->noteSuperChord();
+	keys::noteSuperChord();
 	return true;
 }
 
@@ -1070,7 +1071,7 @@ SuperDragManager::messageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 		return 0;
 	}
 	case WM_SD_SPECIAL: Scratchpad::instance()->toggle(); return 0;
-	case WM_SD_MEDIA: ShellBridge::instance()->sendKey(static_cast<uint8_t>(wParam)); return 0;
+	case WM_SD_MEDIA: keys::sendKey(static_cast<uint8_t>(wParam)); return 0;
 	case WM_SD_WHEEL:
 		if (auto* tiling = TilingManager::active()) {
 			tiling->focusColumnAt(

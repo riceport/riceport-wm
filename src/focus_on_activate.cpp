@@ -6,6 +6,7 @@
 #include <qloggingcategory.h>
 #include <qobject.h>
 
+#include "key_input.hpp"
 #include "shell_bridge.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
@@ -49,7 +50,7 @@ void onFlash(HWND hwnd) {
 	qCDebug(logFocusOnActivate) << "Flash from" << hwnd << (previous == 0 ? 0 : now - previous) << "ms after its last";
 	if (previous != 0 && now - previous < REPEAT_FLASH_MS) return;
 
-	const auto press = ShellBridge::instance()->lastPressTime();
+	const auto press = keys::lastPressTime();
 	if (press == 0 || press == gHandledPress) return;
 	const auto age = GetTickCount() - press;
 	if (age > ACTIVATION_WINDOW_MS) return;
@@ -58,7 +59,7 @@ void onFlash(HWND hwnd) {
 	auto* window = trackedFor(hwnd);
 	if (window == nullptr) return;
 	auto* foreground = GetForegroundWindow();
-	if (foreground == nullptr || foreground != ShellBridge::instance()->lastPressForeground()) return;
+	if (foreground == nullptr || foreground != keys::lastPressForeground()) return;
 	auto* source = trackedFor(foreground);
 	if (source == nullptr || source == window) return;
 	auto* desktops = WindowTracker::instance()->desktops();
