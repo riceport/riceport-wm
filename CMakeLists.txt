@@ -9,11 +9,34 @@ target_compile_features(riceport-window-layout PUBLIC cxx_std_20)
 target_include_directories(riceport-window-layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(riceport-window-layout PUBLIC Qt6::Core)
 
+if (WIN32)
+    set(RICEPORT_HELPER_TASK_PREFIX "Riceport" CACHE STRING "Prefix of the scheduled task that starts the elevated window helper")
+
+    add_library(riceport-window-platform STATIC src/util.cpp src/elevated_helper/client.cpp)
+    add_library(Riceport::WindowPlatform ALIAS riceport-window-platform)
+    target_compile_features(riceport-window-platform PUBLIC cxx_std_20)
+    target_include_directories(riceport-window-platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(riceport-window-platform
+        PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN
+        PRIVATE RICEPORT_HELPER_TASK_PREFIX="${RICEPORT_HELPER_TASK_PREFIX}"
+    )
+    target_link_libraries(riceport-window-platform PUBLIC Qt6::Gui PRIVATE advapi32 user32 shell32 dwmapi ole32)
+
+    add_executable(riceport-window-helper WIN32 src/elevated_helper/helper_main.cpp)
+    set_target_properties(riceport-window-helper PROPERTIES OUTPUT_NAME qs-window-helper)
+    target_compile_features(riceport-window-helper PRIVATE cxx_std_20)
+    target_compile_definitions(riceport-window-helper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(riceport-window-helper PRIVATE advapi32 user32 ole32)
+endif()
+
 add_library(riceport-window-manager STATIC src/dim_plan.cpp src/window_snap.cpp)
 add_library(Riceport::WindowManager ALIAS riceport-window-manager)
 target_compile_features(riceport-window-manager PUBLIC cxx_std_20)
 target_include_directories(riceport-window-manager PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(riceport-window-manager PUBLIC Riceport::WindowLayout Qt6::Gui)
+if (WIN32)
+    target_link_libraries(riceport-window-manager PUBLIC Riceport::WindowPlatform)
+endif()
 
 option(RICEPORT_WINDOW_MANAGER_TESTS "Build the window layout tests" ${PROJECT_IS_TOP_LEVEL})
 if (RICEPORT_WINDOW_MANAGER_TESTS)
