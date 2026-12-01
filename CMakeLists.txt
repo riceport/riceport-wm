@@ -3,6 +3,7 @@ project(RiceportWindowManager LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui)
 
@@ -79,7 +80,29 @@ target_compile_features(riceport-window-manager PUBLIC cxx_std_20)
 target_include_directories(riceport-window-manager PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(riceport-window-manager PUBLIC Riceport::WindowLayout Qt6::Gui)
 if (WIN32)
-    target_link_libraries(riceport-window-manager PUBLIC Riceport::WindowPlatform)
+    target_sources(riceport-window-manager PRIVATE
+        src/desktop_slide.cpp
+        src/desktop_trimmer.cpp
+        src/dwindle_scene.cpp
+        src/focus_on_activate.cpp
+        src/inactive_dim.cpp
+        src/kill_mode.cpp
+        src/park_hook_host.cpp
+        src/scratchpad.cpp
+        src/super_drag.cpp
+        src/tiling.cpp
+        src/touchpad_move.cpp
+        src/virtual_desktops.cpp
+        src/window_decorations.cpp
+        src/window_manager.cpp
+        src/window_motion.cpp
+        src/window_rules.cpp
+        src/window_tracker.cpp
+    )
+    target_link_libraries(riceport-window-manager
+        PUBLIC Riceport::WindowPlatform
+        PRIVATE user32 shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
+    )
 endif()
 
 option(RICEPORT_WINDOW_MANAGER_TESTS "Build the window layout tests" ${PROJECT_IS_TOP_LEVEL})

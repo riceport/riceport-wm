@@ -47,6 +47,9 @@ public:
 	virtual void
 	setShellFullscreen(const QSet<HMONITOR>& monitors, const QHash<HMONITOR, HWND>& managed) = 0;
 
+	[[nodiscard]] virtual bool isCornerWindow(HWND hwnd) = 0;
+	[[nodiscard]] virtual HWND cornerStackingAnchor() = 0;
+
 	[[nodiscard]] virtual bool staysAbove(HWND hwnd) = 0;
 	virtual bool applyLayers(const QList<HWND>& chain) = 0;
 
