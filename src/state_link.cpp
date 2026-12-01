@@ -371,6 +371,8 @@ void StateLink::handle(const QCborMap& command) {
 			    static_cast<int>(command.value(QStringLiteral("ms")).toInteger())
 			);
 		}
+	} else if (type == QStringLiteral("dispatch")) {
+		Dispatcher::instance()->dispatch(command.value(QStringLiteral("r")).toString());
 	} else if (type == QStringLiteral("workArea")) {
 		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
 		if (tiling != nullptr) tiling->workAreaChanged();
