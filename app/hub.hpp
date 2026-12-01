@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,7 +43,7 @@ private:
 	std::mutex providerMutex;
 	HANDLE providerInput = INVALID_HANDLE_VALUE;
 	std::condition_variable replied;
-	std::map<unsigned long long, std::string> replies;
+	std::map<unsigned long long, std::optional<std::string>> replies;
 	std::atomic<unsigned long long> nextRequest = 1;
 };
 

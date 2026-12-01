@@ -2,6 +2,7 @@
 
 #include <functional>
 
+#include <qbytearray.h>
 #include <qcbormap.h>
 #include <qhash.h>
 #include <qset.h>
@@ -26,6 +27,7 @@ public:
 
 	void attach(Sink sink);
 	void handle(const QCborMap& command);
+	[[nodiscard]] QByteArray query(const QCborMap& command);
 
 private:
 	StateLink() = default;

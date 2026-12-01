@@ -1,0 +1,185 @@
+#include "hypr_options.hpp"
+
+#include <functional>
+#include <utility>
+
+#include <qcolor.h>
+#include <qhash.h>
+#include <qjsondocument.h>
+#include <qjsonobject.h>
+#include <qstring.h>
+#include <qstringlist.h>
+#include <qvariant.h>
+
+#include "tiling.hpp"
+#include "window_decorations.hpp"
+
+namespace qs::windows::hypr {
+
+namespace {
+
+enum class Kind : quint8 { Int, Float, String, Bool, Gaps, Color };
+
+struct Option {
+	Kind kind = Kind::Int;
+	QVariant value;
+	bool set = false;
+	std::function<void(const QVariant&)> apply;
+	std::function<QVariant()> current;
+	QVariant original;
+};
+
+QHash<QString, Option>& options() {
+	static QHash<QString, Option> table = [] {
+		auto* t = TilingManager::instance();
+		auto* d = DecorationManager::instance();
+		QHash<QString, Option> o;
+		auto add = [&o](const QString& name, Kind kind, QVariant value, std::function<void(const QVariant&)> apply = {},
+		                std::function<QVariant()> current = {}) {
+			o.insert(name, {.kind = kind, .value = std::move(value), .apply = std::move(apply), .current = std::move(current)});
+		};
+
+		add("general:layout", Kind::String, "dwindle", [t](const QVariant& v) { t->setLayout(v.toString()); }, [t] { return QVariant(t->layout()); });
+		add("general:gaps_in", Kind::Gaps, 5, [t](const QVariant& v) { t->setGapsIn(v.toInt()); }, [t] { return QVariant(t->gapsIn()); });
+		add("general:gaps_out", Kind::Gaps, 20, [t](const QVariant& v) { t->setGapsOut(v.toInt()); }, [t] { return QVariant(t->gapsOut()); });
+		add("general:border_size", Kind::Int, 1);
+		add("general:col.active_border", Kind::Color, {}, [d](const QVariant& v) { d->setActiveColor(QColor(v.toString())); }, [d] { return QVariant(d->activeColor().name(QColor::HexArgb)); });
+		add("general:col.inactive_border", Kind::Color, {}, [d](const QVariant& v) { d->setInactiveColor(QColor(v.toString())); }, [d] { return QVariant(d->inactiveColor().name(QColor::HexArgb)); });
+		add("general:allow_tearing", Kind::Bool, false);
+		add("general:resize_on_border", Kind::Bool, false);
+		add("decoration:rounding", Kind::Int, 0, [d](const QVariant& v) { d->setCornerRadius(v.toInt()); }, [d] { return QVariant(d->cornerRadius()); });
+		add("decoration:active_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setActiveOpacity(v.toDouble()); }, [d] { return QVariant(d->activeOpacity()); });
+		add("decoration:inactive_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setInactiveOpacity(v.toDouble()); }, [d] { return QVariant(d->inactiveOpacity()); });
+		add("decoration:dim_inactive", Kind::Bool, false);
+		add("decoration:dim_strength", Kind::Float, 0.5);
+		add("decoration:blur:enabled", Kind::Bool, true);
+		add("decoration:blur:size", Kind::Int, 8);
+		add("decoration:blur:passes", Kind::Int, 1);
+		add("decoration:shadow:enabled", Kind::Bool, true);
+		add("animations:enabled", Kind::Bool, true, [t](const QVariant& v) { t->setAnimateMoves(v.toBool()); }, [t] { return QVariant(t->animateMoves()); });
+		add("dwindle:preserve_split", Kind::Bool, false, [t](const QVariant& v) { t->setPreserveSplit(v.toBool()); }, [t] { return QVariant(t->preserveSplit()); });
+		add("dwindle:smart_split", Kind::Bool, false, [t](const QVariant& v) { t->setSmartSplit(v.toBool()); }, [t] { return QVariant(t->smartSplit()); });
+		add("dwindle:force_split", Kind::Int, 0, [t](const QVariant& v) { t->setForceSplit(v.toInt()); }, [t] { return QVariant(t->forceSplit()); });
+		add("dwindle:default_split_ratio", Kind::Float, 1.0, [t](const QVariant& v) { t->setDefaultSplitRatio(v.toDouble()); }, [t] { return QVariant(t->defaultSplitRatio()); });
+		add("master:new_status", Kind::String, "slave", [t](const QVariant& v) { t->setMasterNewStatus(v.toString()); }, [t] { return QVariant(t->masterNewStatus()); });
+		add("master:new_on_top", Kind::Bool, false, [t](const QVariant& v) { t->setMasterNewOnTop(v.toBool()); }, [t] { return QVariant(t->masterNewOnTop()); });
+		add("master:orientation", Kind::String, "left", [t](const QVariant& v) { t->setMasterOrientation(v.toString()); }, [t] { return QVariant(t->masterOrientation()); });
+		add("master:mfact", Kind::Float, 0.55, [t](const QVariant& v) { t->setMasterFactor(v.toDouble()); }, [t] { return QVariant(t->masterFactor()); });
+		add("input:kb_layout", Kind::String, "us");
+		add("input:follow_mouse", Kind::Int, 1);
+		add("misc:vfr", Kind::Bool, true);
+		add("misc:vrr", Kind::Int, 0);
+		add("cursor:no_warps", Kind::Bool, false);
+		add("binds:workspace_back_and_forth", Kind::Bool, false);
+		return o;
+	}();
+	return table;
+}
+
+QVariant parseValue(Kind kind, const QString& text) {
+	auto value = text.trimmed();
+	bool ok = false;
+	switch (kind) {
+	case Kind::Int:
+	case Kind::Gaps: {
+		const auto number = value.split(' ', Qt::SkipEmptyParts).value(0).toInt(&ok);
+		return ok ? QVariant(number) : QVariant();
+	}
+	case Kind::Float: {
+		const auto number = value.toDouble(&ok);
+		return ok ? QVariant(number) : QVariant();
+	}
+	case Kind::Bool:
+		value = value.toLower();
+		if (value == "1" || value == "true" || value == "yes" || value == "on") return true;
+		if (value == "0" || value == "false" || value == "no" || value == "off") return false;
+		return {};
+	case Kind::Color: {
+		auto color = value.split(' ', Qt::SkipEmptyParts).value(0);
+		if (color.startsWith("rgba(") && color.endsWith(')')) {
+			auto hex = color.mid(5, color.size() - 6);
+			color = "#" + hex.right(2) + hex.left(6);
+		}
+		if (color.startsWith("rgb(") && color.endsWith(')')) color = "#" + color.mid(4, color.size() - 5);
+		if (color.startsWith("0x")) color = "#" + color.mid(2);
+		return QColor::isValidColorName(color) ? QVariant(color) : QVariant();
+	}
+	case Kind::String: return value;
+	}
+	return value;
+}
+
+} // namespace
+
+QByteArray getOption(const QString& name, bool json) {
+	auto key = name;
+	key.replace('.', ':');
+	auto& table = options();
+	auto found = table.find(name);
+	if (found == table.end()) found = table.find(key);
+	if (found == table.end()) return json ? QByteArray(R"({"error": "no such option"})") : QByteArray("no such option");
+
+	auto value = found->current ? found->current() : found->value;
+	QJsonObject object {{"option", name}, {"set", found->set}};
+	QString text;
+	switch (found->kind) {
+	case Kind::Int:
+		object.insert("int", value.toInt());
+		text = "int: " + QString::number(value.toInt());
+		break;
+	case Kind::Bool:
+		object.insert("int", value.toBool() ? 1 : 0);
+		text = "int: " + QString::number(value.toBool() ? 1 : 0);
+		break;
+	case Kind::Float:
+		object.insert("float", value.toDouble());
+		text = "float: " + QString::number(value.toDouble(), 'f', 6);
+		break;
+	case Kind::String:
+		object.insert("str", value.toString());
+		text = "str: " + value.toString();
+		break;
+	case Kind::Gaps: {
+		auto n = QString::number(value.toInt());
+		object.insert("custom", n + " " + n + " " + n + " " + n);
+		text = "custom type: " + n + " " + n + " " + n + " " + n;
+		break;
+	}
+	case Kind::Color:
+		object.insert("custom", value.toString());
+		text = "custom type: " + value.toString();
+		break;
+	}
+	if (json) return QJsonDocument(object).toJson(QJsonDocument::Compact);
+	return (text + "\nset: " + (found->set ? "true" : "false")).toUtf8();
+}
+
+QByteArray keyword(const QString& name, const QString& value) {
+	auto& table = options();
+	auto found = table.find(name);
+	if (found == table.end()) {
+		auto key = name;
+		key.replace('.', ':');
+		found = table.find(key);
+	}
+	if (found == table.end()) return "no such option";
+	const auto parsed = parseValue(found->kind, value);
+	if (!parsed.isValid()) return "invalid value";
+	if (!found->set) found->original = found->current ? found->current() : found->value;
+	found->value = parsed;
+	found->set = true;
+	if (found->apply) found->apply(found->value);
+	return "ok";
+}
+
+QByteArray reloadOptions() {
+	for (auto& option: options()) {
+		if (!option.set) continue;
+		option.set = false;
+		option.value = std::exchange(option.original, QVariant {});
+		if (option.apply) option.apply(option.value);
+	}
+	return "ok";
+}
+
+} // namespace qs::windows::hypr

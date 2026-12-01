@@ -14,6 +14,7 @@
 #include <qstring.h>
 
 #include "dispatcher.hpp"
+#include "hypr_options.hpp"
 #include "mouse_hook.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -303,6 +304,19 @@ void StateLink::attach(Sink sink) {
 	for (auto* window: tracker->windows()) this->sendAdd(window);
 	this->send({{QStringLiteral("t"), QStringLiteral("active")}, {QStringLiteral("w"), addressOf(tracker->activeWindow())}});
 	this->send({{QStringLiteral("t"), QStringLiteral("ready")}});
+}
+
+QByteArray StateLink::query(const QCborMap& command) {
+	const auto type = command.value(QStringLiteral("t")).toString();
+	const auto name = command.value(QStringLiteral("name")).toString();
+	if (type == QStringLiteral("getoption")) {
+		return hypr::getOption(name, command.value(QStringLiteral("json")).toBool());
+	}
+	if (type == QStringLiteral("keyword")) {
+		return hypr::keyword(name, command.value(QStringLiteral("value")).toString());
+	}
+	if (type == QStringLiteral("reload")) return hypr::reloadOptions();
+	return "unknown request";
 }
 
 void StateLink::handle(const QCborMap& command) {

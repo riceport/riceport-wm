@@ -90,6 +90,7 @@ if (WIN32)
         src/touchpad_driver.cpp
         src/touchpad_reader.cpp
         src/state_link.cpp
+        src/hypr_options.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
         src/inactive_dim.cpp
@@ -132,4 +133,9 @@ if (WIN32)
     target_compile_features(riceport-wm PRIVATE cxx_std_20)
     target_compile_definitions(riceport-wm PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(riceport-wm PRIVATE advapi32 shell32)
+
+    add_executable(hyprctl app/hyprctl.cpp app/pipes.cpp)
+    target_compile_features(hyprctl PRIVATE cxx_std_20)
+    target_compile_definitions(hyprctl PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(hyprctl PRIVATE advapi32)
 endif()

@@ -12,11 +12,30 @@ namespace {
 constexpr size_t MAX_QUEUED_EVENTS = 4096;
 constexpr auto PROVIDER_TIMEOUT = std::chrono::seconds(2);
 
-std::string stripFlags(const std::string& text) {
-	const auto slash = text.find('/');
-	const auto space = text.find(' ');
-	if (slash != std::string::npos && (space == std::string::npos || slash < space)) return text.substr(slash + 1);
-	return text;
+std::string escapeLine(const std::string& text) {
+	std::string out;
+	out.reserve(text.size());
+	for (auto c: text) {
+		if (c == '\\') out += "\\\\";
+		else if (c == '\n') out += "\\n";
+		else if (c == '\r') out += "\\r";
+		else out += c;
+	}
+	return out;
+}
+
+std::string unescapeLine(const std::string& text) {
+	std::string out;
+	out.reserve(text.size());
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] != '\\' || i + 1 == text.size()) {
+			out += text[i];
+			continue;
+		}
+		auto next = text[++i];
+		out += next == 'n' ? '\n' : next == 'r' ? '\r' : next;
+	}
+	return out;
 }
 
 HANDLE acceptOne(const std::wstring& name, DWORD openMode) {
@@ -59,17 +78,16 @@ void Hub::broadcast(const std::string& line) {
 }
 
 std::string Hub::request(const std::string& text) {
-	const auto command = stripFlags(text);
-	if (command.rfind("dispatch ", 0) != 0) return "unknown request";
+	if (text.empty()) return "unknown request";
 	const auto id = this->nextRequest++;
 	std::unique_lock lock(this->providerMutex);
 	if (this->providerInput == INVALID_HANDLE_VALUE) return "shell not connected";
-	if (!writeAll(this->providerInput, "D " + std::to_string(id) + " " + command.substr(9) + "\n"))
+	if (!writeAll(this->providerInput, "Q " + std::to_string(id) + " " + escapeLine(text) + "\n"))
 		return "shell not connected";
-	if (!this->replied.wait_for(lock, PROVIDER_TIMEOUT, [&] { return this->replies.contains(id); }))
-		return "shell did not answer";
-	auto reply = std::move(this->replies[id]);
-	this->replies.erase(id);
+	const auto pending = this->replies.try_emplace(id).first;
+	const auto answered = this->replied.wait_for(lock, PROVIDER_TIMEOUT, [&] { return pending->second.has_value(); });
+	auto reply = answered ? std::move(*pending->second) : std::string("shell did not answer");
+	this->replies.erase(pending);
 	return reply;
 }
 
@@ -176,7 +194,9 @@ void Hub::readProvider(HANDLE pipe) {
 			}
 			{
 				std::lock_guard lock(this->providerMutex);
-				this->replies[id] = line.substr(space + 1);
+				auto pending = this->replies.find(id);
+				if (pending == this->replies.end()) continue;
+				pending->second = unescapeLine(line.substr(space + 1));
 			}
 			this->replied.notify_all();
 		}
