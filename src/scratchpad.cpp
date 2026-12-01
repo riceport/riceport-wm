@@ -16,7 +16,7 @@
 
 #include "desktop_slide.hpp"
 #include "dwindle_scene.hpp"
-#include "shell_bridge.hpp"
+#include "panel_stack.hpp"
 #include "tiling.hpp"
 #include "util.hpp"
 #include "virtual_desktops.hpp"
@@ -442,7 +442,7 @@ void Scratchpad::order() {
 		this->orderRetries = 0;
 		return;
 	}
-	if (!ShellBridge::instance()->applyLayers(this->layerChain())) {
+	if (!PanelStack::instance()->applyLayers(this->layerChain())) {
 		this->orderRetries = 0;
 		return;
 	}
@@ -683,7 +683,7 @@ void Scratchpad::openCover(bool show) {
 }
 
 void Scratchpad::placeCover() {
-	if (this->cover != nullptr) ShellBridge::instance()->applyLayers(this->layerChain());
+	if (this->cover != nullptr) PanelStack::instance()->applyLayers(this->layerChain());
 }
 
 void Scratchpad::layoutCover(double offset) {
@@ -937,7 +937,7 @@ void Scratchpad::placeDim() {
 	);
 	auto chain = this->layerChain();
 	if (!chain.contains(this->dim)) chain.append(this->dim);
-	ShellBridge::instance()->applyLayers(chain);
+	PanelStack::instance()->applyLayers(chain);
 	elevated::showWindow(this->dim, SW_SHOWNOACTIVATE);
 	this->order();
 }

@@ -1,0 +1,93 @@
+#pragma once
+
+#include <functional>
+
+#include <qhash.h>
+#include <qlist.h>
+#include <qset.h>
+#include <qt_windows.h>
+#include <qtclasshelpermacros.h>
+#include <qtypes.h>
+
+namespace qs::windows {
+
+class PanelStack {
+public:
+	enum class Layer : quint8 {
+		Background = 0,
+		Bottom = 1,
+		Top = 2,
+		Overlay = 3,
+	};
+
+	struct Panel {
+		qint64 id = 0;
+		HWND hwnd = nullptr;
+		Layer layer = Layer::Top;
+		bool bar = false;
+		bool embedded = false;
+	};
+
+	using LayerRequest = std::function<void(qint64 id)>;
+
+	static PanelStack* instance();
+
+	void setLayerRequest(LayerRequest request);
+
+	void updatePanel(const Panel& panel);
+	void forgetPanel(qint64 id);
+	void addPanel(qint64 id);
+	void removePanel(qint64 id);
+	void stack(qint64 id);
+	void setFullscreenAppActive(bool active);
+
+	[[nodiscard]] QList<HWND> aboveWindowHandles() const;
+	[[nodiscard]] HWND fullscreenBarHandle(HMONITOR monitor) const;
+	void prepareFullscreenBarHandoff(HMONITOR monitor);
+	void finishFullscreenBarHandoff(HMONITOR monitor, bool presenting);
+	void setDwindleBarAbove(HMONITOR monitor, bool above);
+	QList<HWND> raiseDemoted();
+	void restack(const QList<HWND>& hwnds);
+	void setCoverActive(bool active);
+	void setCoverOverPanels(bool active);
+	void recheckFullscreenApp();
+	void setShellFullscreen(const QSet<HMONITOR>& monitors, const QHash<HMONITOR, HWND>& managed);
+
+	[[nodiscard]] static bool isCornerWindow(HWND hwnd);
+	[[nodiscard]] static HWND cornerStackingAnchor();
+	[[nodiscard]] static bool staysAbove(HWND hwnd);
+	[[nodiscard]] HWND layerAnchor(const std::function<bool(HWND)>& skip = {}) const;
+	bool applyLayers(const QList<HWND>& chain);
+
+private:
+	PanelStack() = default;
+	Q_DISABLE_COPY_MOVE(PanelStack);
+
+	[[nodiscard]] QList<Panel> members() const;
+	void requestLayer(qint64 id) const;
+	void restackHwnd(HWND hwnd, HWND insertAfter, bool raiseOverlays);
+	void lowerBackgrounds();
+	[[nodiscard]] bool fullscreenAppActive() const;
+	[[nodiscard]] bool shellFullscreen(HWND hwnd) const;
+	[[nodiscard]] bool barLeavingScreen(const Panel& panel) const;
+	[[nodiscard]] HWND managedFullscreenForBar(const Panel& panel) const;
+	[[nodiscard]] bool holdingFullscreenBar(HWND hwnd) const;
+	[[nodiscard]] bool dwindleBarAbove(const Panel& panel) const;
+	void restackTop();
+
+	LayerRequest layerRequest;
+	QHash<qint64, Panel> info;
+	QList<qint64> order;
+	bool mCoverActive = false;
+	bool mCoverOverPanels = false;
+	bool mFullscreenApp = false;
+	bool mFullscreenBehind = false;
+	QSet<HMONITOR> mShellFullscreen;
+	QHash<HMONITOR, HWND> mManagedFullscreen;
+	QSet<HMONITOR> mFullscreenBarHandoffs;
+	QSet<HMONITOR> mFullscreenBarTransition;
+	QHash<HMONITOR, quint64> mBarTransitionGeneration;
+	QSet<HMONITOR> dwindleBarMonitors;
+};
+
+} // namespace qs::windows

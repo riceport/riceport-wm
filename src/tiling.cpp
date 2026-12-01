@@ -40,7 +40,7 @@
 
 #include "dwindle_scene.hpp"
 #include "focus_on_activate.hpp"
-#include "shell_bridge.hpp"
+#include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
 #include "tiling_target.hpp"
@@ -437,7 +437,7 @@ constexpr const wchar_t* TOPMOST_PROP = L"qs.topmost";
 constexpr const wchar_t* FLOAT_TOPMOST_PROP = L"qs.floatTopmost";
 constexpr const wchar_t* NO_MINIMUM_PROP = L"qs.nomin";
 HWND lowestTopPanel() {
-	const auto panels = ShellBridge::instance()->aboveWindowHandles();
+	const auto panels = PanelStack::instance()->aboveWindowHandles();
 	HWND lowest = nullptr;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (panels.contains(hwnd) && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) lowest = hwnd;
@@ -1126,7 +1126,7 @@ void TilingManager::expectBarSpace(const QString& screenName, bool top, int rese
 		QTimer::singleShot(0, this, [this] {
 			this->barRelayoutPending = false;
 			if (!this->mEnabled) return;
-			ShellBridge::instance()->raiseDemoted();
+			PanelStack::instance()->raiseDemoted();
 			this->barMoving = true;
 			this->relayout();
 			this->sync();
@@ -1352,7 +1352,7 @@ void TilingManager::stop() {
 	}
 
 	this->managed.clear();
-	ShellBridge::instance()->setShellFullscreen({}, {});
+	PanelStack::instance()->setShellFullscreen({}, {});
 	this->layouts.clear();
 	this->dirtyWindows.clear();
 	this->dirtyLayouts.clear();
@@ -2276,7 +2276,7 @@ void TilingManager::apply(Layout* layout) {
 		}
 		presenting = DwindleScene::presenting(monitor);
 	}
-	ShellBridge::instance()->finishFullscreenBarHandoff(monitorForScreen(layout->screen), presenting);
+	PanelStack::instance()->finishFullscreenBarHandoff(monitorForScreen(layout->screen), presenting);
 
 	auto* scroll = TilingManager::scrollingOf(layout);
 	auto in = toPhysical(this->mGapsIn, layout->screen->devicePixelRatio());
@@ -2690,7 +2690,7 @@ bool TilingManager::stageOccluding(HWND hwnd) {
 }
 
 void TilingManager::releaseStaged(const QList<HWND>& windows) {
-	QTimer::singleShot(VERIFY_DELAY_MS, this, [] { ShellBridge::instance()->recheckFullscreenApp(); });
+	QTimer::singleShot(VERIFY_DELAY_MS, this, [] { PanelStack::instance()->recheckFullscreenApp(); });
 	for (auto& [window, m]: this->managed) {
 		if (!windows.contains(window->hwnd())) continue;
 		if (std::exchange(m.fullscreenLookPending, false)) setFullscreenLook(window->hwnd(), m.fullscreen());
@@ -3857,7 +3857,7 @@ void TilingManager::onActiveWindowChanged() {
 	this->restackTimer.start();
 
 	auto& m = iter->second;
-	ShellBridge::instance()->recheckFullscreenApp();
+	PanelStack::instance()->recheckFullscreenApp();
 	m.focusStamp = ++this->focusCounter;
 	this->yieldFullscreenTo(m);
 	if (m.layout == nullptr) {
@@ -5137,7 +5137,7 @@ bool TilingManager::toggleFullscreen(TrackedWindow* window, bool follow) {
 		this->coverOthers(m);
 		if (floating) this->sendFloat(m);
 		this->updateFullscreenLook(m);
-		if (m.fullscreenTileRadius.has_value()) ShellBridge::instance()->prepareFullscreenBarHandoff(monitor);
+		if (m.fullscreenTileRadius.has_value()) PanelStack::instance()->prepareFullscreenBarHandoff(monitor);
 		this->markLayout(m.layout);
 		window->activate(follow);
 		rememberFullscreen(window, true);
@@ -5303,8 +5303,8 @@ void TilingManager::updateShellFullscreen() {
 		emit this->fullscreenScreensChanged();
 	}
 	this->mNativeFullscreen = nativeFullscreen;
-	ShellBridge::instance()->setShellFullscreen(fullscreenMonitors, managedFullscreenWindows);
-	ShellBridge::instance()->recheckFullscreenApp();
+	PanelStack::instance()->setShellFullscreen(fullscreenMonitors, managedFullscreenWindows);
+	PanelStack::instance()->recheckFullscreenApp();
 }
 
 bool TilingManager::toggleSplit(TrackedWindow* window) {

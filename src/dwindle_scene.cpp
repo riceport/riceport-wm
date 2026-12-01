@@ -26,7 +26,7 @@
 
 #include "dwindle_scene_geometry.hpp"
 #include "inactive_dim.hpp"
-#include "shell_bridge.hpp"
+#include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
 #include "util.hpp"
@@ -1547,7 +1547,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		}
 	}
 	auto* bar = fullscreen != nullptr
-	          ? ShellBridge::instance()->fullscreenBarHandle(MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL))
+	          ? PanelStack::instance()->fullscreenBarHandle(MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL))
 	          : nullptr;
 	if (!this->updateFullscreenBar(bar, start, instant && !continuing)) return false;
 	auto* front = fullscreen != nullptr ? fullscreen
@@ -1751,7 +1751,7 @@ void Scene::dropFloating() {
 
 bool Scene::staysAbove(HWND hwnd) const {
 	if (hwnd == this->host || this->tiles.contains(hwnd)) return false;
-	if (!ShellBridge::instance()->staysAbove(hwnd) && !floatsAboveTiles(hwnd)) return false;
+	if (!PanelStack::instance()->staysAbove(hwnd) && !floatsAboveTiles(hwnd)) return false;
 	if (Scratchpad::holds(WindowTracker::instance()->windowFor(hwnd))) return false;
 	return frame(hwnd).intersects(this->visibleWork);
 }
@@ -1759,18 +1759,18 @@ bool Scene::staysAbove(HWND hwnd) const {
 void Scene::keepBarAbove() {
 	if (this->barMonitor != nullptr) return;
 	this->barMonitor = MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL);
-	ShellBridge::instance()->setDwindleBarAbove(this->barMonitor, true);
+	PanelStack::instance()->setDwindleBarAbove(this->barMonitor, true);
 }
 
 bool Scene::raise() {
 	this->keepBarAbove();
-	auto panels = ShellBridge::instance()->aboveWindowHandles();
+	auto panels = PanelStack::instance()->aboveWindowHandles();
 	auto above = HWND_TOPMOST;
 	auto underTile = false;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;
 		if (this->tiles.contains(hwnd)) underTile = true;
-		if (panels.contains(hwnd) || ShellBridge::instance()->isCornerWindow(hwnd)
+		if (panels.contains(hwnd) || PanelStack::instance()->isCornerWindow(hwnd)
 		    || (!underTile && this->staysAbove(hwnd)))
 			above = hwnd;
 	}
@@ -2099,7 +2099,7 @@ void Scene::hide() {
 	this->holdUntil = 0;
 	this->coverFrame = {};
 	if (this->barMonitor != nullptr)
-		ShellBridge::instance()->setDwindleBarAbove(std::exchange(this->barMonitor, nullptr), false);
+		PanelStack::instance()->setDwindleBarAbove(std::exchange(this->barMonitor, nullptr), false);
 	if (this->target != nullptr) this->target->SetRoot(nullptr);
 	if (this->device != nullptr) this->device->Commit();
 	this->tiles.clear();

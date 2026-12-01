@@ -25,7 +25,7 @@
 #include "dim_plan.hpp"
 #include "dwindle_scene.hpp"
 #include "inactive_dim.hpp"
-#include "shell_bridge.hpp"
+#include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
 #include "touchpad_swipe.hpp"
@@ -435,8 +435,8 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->findPinned();
 	if (!this->hurried) this->captureDialogs(from);
 	this->prepareBackdrop();
-	ShellBridge::instance()->setCoverActive(true);
-	this->raised = ShellBridge::instance()->raiseDemoted();
+	PanelStack::instance()->setCoverActive(true);
+	this->raised = PanelStack::instance()->raiseDemoted();
 	this->placeUnderPanels();
 	this->bases.insert(from, 0);
 	this->target = from;
@@ -456,7 +456,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	InactiveDim::instance()->stepAside();
 	DwmFlush();
 	if (this->panelsCarried) {
-		ShellBridge::instance()->setCoverOverPanels(true);
+		PanelStack::instance()->setCoverOverPanels(true);
 		this->placeUnderPanels();
 	}
 	{
@@ -480,7 +480,7 @@ void DesktopSlide::retarget(qsizetype to) {
 		this->liftFullscreen(to);
 	} else if (this->worker.joinable() && this->carryPanels()) {
 		DwmFlush();
-		ShellBridge::instance()->setCoverOverPanels(true);
+		PanelStack::instance()->setCoverOverPanels(true);
 		this->placeUnderPanels();
 	}
 	{
@@ -611,7 +611,7 @@ bool DesktopSlide::carryPanels() {
 	}
 
 	QList<Thumb> added;
-	for (auto* hwnd: ShellBridge::instance()->aboveWindowHandles()) {
+	for (auto* hwnd: PanelStack::instance()->aboveWindowHandles()) {
 		auto rect = rectOf(hwnd).translated(-this->monitor.topLeft());
 		if (rect.isEmpty()) continue;
 		HTHUMBNAIL thumbnail = nullptr;
@@ -1182,7 +1182,7 @@ void DesktopSlide::placeUnderPanels() {
 	qCDebug(logSlide) << "Cover placed under" << lowest << QString::fromWCharArray(lowestClass) << "topmost"
 	                  << topmost(this->overlay) << "plain window over it" << over;
 	if (over != nullptr) {
-		SetWindowPos(this->overlay, ShellBridge::instance()->cornerStackingAnchor(), 0, 0, 0, 0, flags);
+		SetWindowPos(this->overlay, PanelStack::instance()->cornerStackingAnchor(), 0, 0, 0, 0, flags);
 		qCInfo(logSlide) << "A window was over the cover; raised the cover";
 	}
 }
@@ -1260,7 +1260,7 @@ void DesktopSlide::finish() {
 	this->stop.store(true);
 	if (this->worker.joinable()) this->worker.join();
 	if (this->panelsCarried) {
-		ShellBridge::instance()->setCoverOverPanels(false);
+		PanelStack::instance()->setCoverOverPanels(false);
 		this->panelsCarried = false;
 	}
 	if (this->overlay != nullptr) {
@@ -1280,8 +1280,8 @@ void DesktopSlide::finish() {
 	this->releaseBackdrop();
 	if (this->overlay == nullptr) return;
 	this->overlay = nullptr;
-	ShellBridge::instance()->setCoverActive(false);
-	ShellBridge::instance()->restack(this->raised);
+	PanelStack::instance()->setCoverActive(false);
+	PanelStack::instance()->restack(this->raised);
 	this->raised.clear();
 	if (this->liveWarmPending) this->liveWarmTimer.start(0);
 }

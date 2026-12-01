@@ -14,6 +14,7 @@
 #include <qstring.h>
 
 #include "dispatcher.hpp"
+#include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
 #include "tiling.hpp"
@@ -37,6 +38,16 @@ QScreen* screenNamed(const QString& name) {
 		if (screen->name() == name) return screen;
 	}
 	return nullptr;
+}
+
+PanelStack::Panel panelFrom(const QCborMap& command) {
+	return {
+	    .id = command.value(QStringLiteral("id")).toInteger(),
+	    .hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())), // NOLINT
+	    .layer = static_cast<PanelStack::Layer>(command.value(QStringLiteral("layer")).toInteger()),
+	    .bar = command.value(QStringLiteral("bar")).toBool(),
+	    .embedded = command.value(QStringLiteral("emb")).toBool(),
+	};
 }
 
 qint64 addressOf(const TrackedWindow* window) {
@@ -226,6 +237,10 @@ void StateLink::attach(Sink sink) {
 		QObject::connect(tiling, &TilingManager::enabledChanged, this, &StateLink::refreshAllTiling);
 
 		for (auto* window: tracker->windows()) this->watch(window);
+
+		PanelStack::instance()->setLayerRequest([this](qint64 id) {
+			this->send({{QStringLiteral("t"), QStringLiteral("panelLayer")}, {QStringLiteral("id"), id}});
+		});
 	}
 
 	this->shownSent = -2;
@@ -257,6 +272,22 @@ void StateLink::handle(const QCborMap& command) {
 		else if (op == QStringLiteral("maximize")) window->setMaximized(value.toBool());
 		else if (op == QStringLiteral("fullscreen")) window->setFullscreen(value.toBool());
 		else if (op == QStringLiteral("fullscreenOn")) window->fullscreenOn(screenNamed(value.toString()));
+	} else if (type == QStringLiteral("panelAdd")) {
+		auto* stack = PanelStack::instance();
+		auto panel = panelFrom(command);
+		stack->updatePanel(panel);
+		stack->addPanel(panel.id);
+	} else if (type == QStringLiteral("panelRemove")) {
+		PanelStack::instance()->removePanel(command.value(QStringLiteral("id")).toInteger());
+	} else if (type == QStringLiteral("panelForget")) {
+		PanelStack::instance()->forgetPanel(command.value(QStringLiteral("id")).toInteger());
+	} else if (type == QStringLiteral("panelStack")) {
+		auto* stack = PanelStack::instance();
+		auto panel = panelFrom(command);
+		stack->updatePanel(panel);
+		stack->stack(panel.id);
+	} else if (type == QStringLiteral("fullscreenApp")) {
+		PanelStack::instance()->setFullscreenAppActive(command.value(QStringLiteral("v")).toBool());
 	} else if (type == QStringLiteral("workArea")) {
 		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
 		if (tiling != nullptr) tiling->workAreaChanged();
