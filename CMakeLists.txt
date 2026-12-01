@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
-project(RiceportWindowManager LANGUAGES CXX)
+project(RiceportWindowManager LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui)
 
@@ -27,6 +30,47 @@ if (WIN32)
     target_compile_features(riceport-window-helper PRIVATE cxx_std_20)
     target_compile_definitions(riceport-window-helper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(riceport-window-helper PRIVATE advapi32 user32 ole32)
+
+    add_library(riceport-window-park SHARED src/park_hook/park_hook.cpp)
+    set_target_properties(riceport-window-park PROPERTIES OUTPUT_NAME qs-window-park)
+    string(TOLOWER "${CMAKE_C_COMPILER_ARCHITECTURE_ID}" riceport_arch)
+    if (riceport_arch STREQUAL "x64")
+        target_sources(riceport-window-park PRIVATE
+            src/park_hook/minhook/src/buffer.c
+            src/park_hook/minhook/src/hook.c
+            src/park_hook/minhook/src/trampoline.c
+            src/park_hook/minhook/src/hde/hde64.c
+        )
+        target_include_directories(riceport-window-park PRIVATE src/park_hook/minhook/include)
+        target_compile_definitions(riceport-window-park PRIVATE QS_PARK_HAS_MINHOOK)
+    endif()
+    target_compile_definitions(riceport-window-park PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(riceport-window-park PRIVATE user32 advapi32 comctl32)
+
+    if (riceport_arch STREQUAL "x64")
+        add_library(riceport-dwm-clip SHARED
+            src/dwm_clip/clip_dll.cpp
+            src/park_hook/minhook/src/buffer.c
+            src/park_hook/minhook/src/hook.c
+            src/park_hook/minhook/src/trampoline.c
+            src/park_hook/minhook/src/hde/hde64.c
+        )
+        set_target_properties(riceport-dwm-clip PROPERTIES OUTPUT_NAME qs-dwm-clip)
+        target_include_directories(riceport-dwm-clip PRIVATE
+            src/park_hook/minhook/include src/park_hook/minhook/src/hde)
+        target_compile_definitions(riceport-dwm-clip PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(riceport-dwm-clip PRIVATE user32 advapi32)
+
+        add_executable(riceport-dwm-clip-host
+            src/dwm_clip/clip_host.cpp src/dwm_clip/symbols.cpp src/park_hook/minhook/src/hde/hde64.c)
+        set_target_properties(riceport-dwm-clip-host PROPERTIES OUTPUT_NAME qs-dwm-clip-host)
+        target_include_directories(riceport-dwm-clip-host PRIVATE src/park_hook/minhook/src/hde)
+        target_compile_definitions(riceport-dwm-clip-host PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(riceport-dwm-clip-host PRIVATE dbghelp winhttp advapi32 shell32 ole32)
+
+        add_executable(riceport-dwm-clip-geometry-test src/dwm_clip/geometry_test.cpp)
+        target_compile_definitions(riceport-dwm-clip-geometry-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
 endif()
 
 add_library(riceport-window-manager STATIC src/dim_plan.cpp src/touchpad_swipe.cpp src/window_snap.cpp)
