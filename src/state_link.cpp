@@ -1,0 +1,261 @@
+#include "state_link.hpp"
+
+#include <utility>
+
+#include <qhash.h>
+
+#include <qcborarray.h>
+#include <qcbormap.h>
+#include <qcborvalue.h>
+#include <qguiapplication.h>
+#include <qobject.h>
+#include <qrect.h>
+#include <qscreen.h>
+#include <qstring.h>
+
+#include "scratchpad.hpp"
+#include "tiling.hpp"
+#include "virtual_desktops.hpp"
+#include "window_tracker.hpp"
+
+namespace qs::windows {
+
+namespace {
+
+QCborValue rectValue(const QRect& rect) {
+	if (rect.isEmpty()) return QCborValue();
+	return QCborArray {rect.x(), rect.y(), rect.width(), rect.height()};
+}
+
+QString screenName(QScreen* screen) { return screen == nullptr ? QString() : screen->name(); }
+
+QScreen* screenNamed(const QString& name) {
+	if (name.isEmpty()) return nullptr;
+	for (auto* screen: QGuiApplication::screens()) {
+		if (screen->name() == name) return screen;
+	}
+	return nullptr;
+}
+
+qint64 addressOf(const TrackedWindow* window) {
+	return window == nullptr ? 0 : static_cast<qint64>(window->address());
+}
+
+QCborMap tilingFields(TrackedWindow* window) {
+	auto* tiling = TilingManager::active();
+	auto tiled = tiling == nullptr ? -1 : (tiling->isTiled(window) ? 1 : 0);
+	auto overview = tiling == nullptr ? QRect() : tiling->overviewTileRect(window);
+	return {{QStringLiteral("tiled"), tiled}, {QStringLiteral("ov"), rectValue(overview)}};
+}
+
+} // namespace
+
+StateLink* StateLink::instance() {
+	static auto* link = new StateLink(); // NOLINT
+	return link;
+}
+
+void StateLink::send(const QCborMap& message) const {
+	if (this->sink) this->sink(message);
+}
+
+void StateLink::sendSet(TrackedWindow* window, const QCborMap& fields) const {
+	auto message = fields;
+	message.insert(QStringLiteral("t"), QStringLiteral("set"));
+	message.insert(QStringLiteral("w"), addressOf(window));
+	this->send(message);
+}
+
+void StateLink::refreshTiling(TrackedWindow* window) {
+	auto fields = tilingFields(window);
+	auto& sent = this->tilingSent[window];
+	if (sent == fields) return;
+	sent = fields;
+	this->sendSet(window, fields);
+}
+
+void StateLink::refreshAllTiling() {
+	for (auto* window: WindowTracker::instance()->windows()) this->refreshTiling(window);
+}
+
+void StateLink::refreshSpecial() {
+	auto* scratchpad = Scratchpad::instance();
+	for (auto* window: WindowTracker::instance()->windows()) {
+		auto special = scratchpad->contains(window);
+		auto& sent = this->specialSent[window];
+		if (sent == special) continue;
+		sent = special;
+		this->sendSet(window, {{QStringLiteral("special"), special}});
+	}
+}
+
+void StateLink::sendShown() {
+	auto shown = VirtualDesktops::instance()->shownIndex();
+	if (shown == this->shownSent) return;
+	this->shownSent = shown;
+	this->send({{QStringLiteral("t"), QStringLiteral("shown")}, {QStringLiteral("i"), shown}});
+}
+
+void StateLink::sendAdd(TrackedWindow* window) {
+	auto special = Scratchpad::instance()->contains(window);
+	auto tiling = tilingFields(window);
+	this->specialSent.insert(window, special);
+	this->tilingSent.insert(window, tiling);
+
+	QCborMap message {
+	    {QStringLiteral("t"), QStringLiteral("add")},
+	    {QStringLiteral("w"), addressOf(window)},
+	    {QStringLiteral("title"), window->title()},
+	    {QStringLiteral("app"), window->appId()},
+	    {QStringLiteral("exe"), window->exePath()},
+	    {QStringLiteral("pid"), window->pid()},
+	    {QStringLiteral("screen"), screenName(window->screen())},
+	    {QStringLiteral("rect"), QCborArray {window->rect().x(), window->rect().y(), window->rect().width(), window->rect().height()}},
+	    {QStringLiteral("min"), window->minimized()},
+	    {QStringLiteral("max"), window->maximized()},
+	    {QStringLiteral("fs"), window->fullscreen()},
+	    {QStringLiteral("act"), window->activated()},
+	    {QStringLiteral("desk"), window->desktop()},
+	    {QStringLiteral("special"), special},
+	};
+	for (const auto& [key, value]: tiling) message.insert(key, value);
+	this->send(message);
+}
+
+void StateLink::watch(TrackedWindow* window) {
+	auto property = [this, window](const QString& key, auto value, bool tiling) {
+		return [this, window, key, value, tiling]() {
+			QCborMap fields;
+			if (tiling) {
+				auto refreshed = tilingFields(window);
+				auto& sent = this->tilingSent[window];
+				if (sent != refreshed) {
+					sent = refreshed;
+					for (const auto& [k, v]: refreshed) fields.insert(k, v);
+				}
+			}
+			fields.insert(key, value(window));
+			this->sendSet(window, fields);
+		};
+	};
+
+	auto rect = [](TrackedWindow* w) {
+		auto r = w->rect();
+		return QCborValue(QCborArray {r.x(), r.y(), r.width(), r.height()});
+	};
+
+	// clang-format off
+	QObject::connect(window, &TrackedWindow::titleChanged, this, property(QStringLiteral("title"), [](TrackedWindow* w) { return QCborValue(w->title()); }, false));
+	QObject::connect(window, &TrackedWindow::appIdChanged, this, property(QStringLiteral("app"), [](TrackedWindow* w) { return QCborValue(w->appId()); }, false));
+	QObject::connect(window, &TrackedWindow::exePathChanged, this, property(QStringLiteral("exe"), [](TrackedWindow* w) { return QCborValue(w->exePath()); }, false));
+	QObject::connect(window, &TrackedWindow::pidChanged, this, property(QStringLiteral("pid"), [](TrackedWindow* w) { return QCborValue(w->pid()); }, false));
+	QObject::connect(window, &TrackedWindow::screenChanged, this, property(QStringLiteral("screen"), [](TrackedWindow* w) { return QCborValue(screenName(w->screen())); }, true));
+	QObject::connect(window, &TrackedWindow::rectChanged, this, property(QStringLiteral("rect"), rect, true));
+	QObject::connect(window, &TrackedWindow::minimizedChanged, this, property(QStringLiteral("min"), [](TrackedWindow* w) { return QCborValue(w->minimized()); }, true));
+	QObject::connect(window, &TrackedWindow::maximizedChanged, this, property(QStringLiteral("max"), [](TrackedWindow* w) { return QCborValue(w->maximized()); }, true));
+	QObject::connect(window, &TrackedWindow::fullscreenChanged, this, property(QStringLiteral("fs"), [](TrackedWindow* w) { return QCborValue(w->fullscreen()); }, true));
+	QObject::connect(window, &TrackedWindow::activatedChanged, this, property(QStringLiteral("act"), [](TrackedWindow* w) { return QCborValue(w->activated()); }, false));
+	QObject::connect(window, &TrackedWindow::desktopChanged, this, property(QStringLiteral("desk"), [](TrackedWindow* w) { return QCborValue(w->desktop()); }, true));
+	// clang-format on
+}
+
+void StateLink::attach(Sink sink) {
+	auto first = !this->sink;
+	this->sink = std::move(sink);
+	auto* tracker = WindowTracker::instance();
+	auto* desktops = VirtualDesktops::instance();
+	auto* scratchpad = Scratchpad::instance();
+	auto* tiling = TilingManager::instance();
+
+	if (first) {
+		QObject::connect(tracker, &WindowTracker::windowAdded, this, [this](TrackedWindow* window) {
+			this->watch(window);
+			this->sendAdd(window);
+		});
+		QObject::connect(tracker, &WindowTracker::windowRemoved, this, [this](TrackedWindow* window) {
+			this->tilingSent.remove(window);
+			this->specialSent.remove(window);
+			QObject::disconnect(window, nullptr, this, nullptr);
+			this->send({{QStringLiteral("t"), QStringLiteral("remove")}, {QStringLiteral("w"), addressOf(window)}});
+		});
+		QObject::connect(tracker, &WindowTracker::activeWindowChanged, this, [this, tracker]() {
+			this->send({{QStringLiteral("t"), QStringLiteral("active")}, {QStringLiteral("w"), addressOf(tracker->activeWindow())}});
+		});
+		QObject::connect(tracker, &WindowTracker::flushed, this, [this]() {
+			this->send({{QStringLiteral("t"), QStringLiteral("flushed")}});
+		});
+		QObject::connect(tracker, &WindowTracker::moveSizeStarted, this, [this](TrackedWindow* window) {
+			this->send({{QStringLiteral("t"), QStringLiteral("moveSizeStarted")}, {QStringLiteral("w"), addressOf(window)}});
+		});
+		QObject::connect(tracker, &WindowTracker::moveSizeEnded, this, [this](TrackedWindow* window) {
+			this->send({{QStringLiteral("t"), QStringLiteral("moveSizeEnded")}, {QStringLiteral("w"), addressOf(window)}});
+		});
+		QObject::connect(tracker, &WindowTracker::foregroundChanged, this, [this](HWND hwnd, quint32 time) {
+			this->send({
+			    {QStringLiteral("t"), QStringLiteral("foreground")},
+			    {QStringLiteral("h"), static_cast<qint64>(reinterpret_cast<quintptr>(hwnd))},
+			    {QStringLiteral("time"), static_cast<qint64>(time)},
+			});
+		});
+
+		QObject::connect(desktops, &VirtualDesktops::currentChanged, this, &StateLink::sendShown);
+		QObject::connect(desktops, &VirtualDesktops::shownChanged, this, &StateLink::sendShown);
+
+		QObject::connect(scratchpad, &Scratchpad::shownChanged, this, [this, scratchpad]() {
+			this->send({
+			    {QStringLiteral("t"), QStringLiteral("special")},
+			    {QStringLiteral("shown"), scratchpad->shown()},
+			    {QStringLiteral("mon"), static_cast<qint64>(reinterpret_cast<quintptr>(scratchpad->monitor()))},
+			});
+		});
+		QObject::connect(scratchpad, &Scratchpad::membershipChanged, this, [this]() {
+			this->refreshSpecial();
+			this->send({{QStringLiteral("t"), QStringLiteral("members")}});
+		});
+
+		QObject::connect(tiling, &TilingManager::windowTilingChanged, this, [this](TrackedWindow* window) {
+			this->refreshTiling(window);
+			this->send({{QStringLiteral("t"), QStringLiteral("tiling")}, {QStringLiteral("w"), addressOf(window)}});
+		});
+		QObject::connect(tiling, &TilingManager::layoutApplied, this, [this]() {
+			this->refreshAllTiling();
+			this->send({{QStringLiteral("t"), QStringLiteral("layout")}});
+		});
+		QObject::connect(tiling, &TilingManager::enabledChanged, this, &StateLink::refreshAllTiling);
+
+		for (auto* window: tracker->windows()) this->watch(window);
+	}
+
+	this->shownSent = -2;
+	this->sendShown();
+	this->send({
+	    {QStringLiteral("t"), QStringLiteral("special")},
+	    {QStringLiteral("shown"), scratchpad->shown()},
+	    {QStringLiteral("mon"), static_cast<qint64>(reinterpret_cast<quintptr>(scratchpad->monitor()))},
+	    {QStringLiteral("initial"), true},
+	});
+	for (auto* window: tracker->windows()) this->sendAdd(window);
+	this->send({{QStringLiteral("t"), QStringLiteral("active")}, {QStringLiteral("w"), addressOf(tracker->activeWindow())}});
+	this->send({{QStringLiteral("t"), QStringLiteral("ready")}});
+}
+
+void StateLink::handle(const QCborMap& command) {
+	auto type = command.value(QStringLiteral("t")).toString();
+
+	if (type == QStringLiteral("win")) {
+		auto address = static_cast<quintptr>(command.value(QStringLiteral("w")).toInteger());
+		auto* window = WindowTracker::instance()->windowFor(reinterpret_cast<HWND>(address)); // NOLINT
+		if (window == nullptr) return;
+
+		auto op = command.value(QStringLiteral("op")).toString();
+		auto value = command.value(QStringLiteral("v"));
+		if (op == QStringLiteral("activate")) window->activate(value.toBool(true));
+		else if (op == QStringLiteral("close")) window->close();
+		else if (op == QStringLiteral("minimize")) window->setMinimized(value.toBool());
+		else if (op == QStringLiteral("maximize")) window->setMaximized(value.toBool());
+		else if (op == QStringLiteral("fullscreen")) window->setFullscreen(value.toBool());
+		else if (op == QStringLiteral("fullscreenOn")) window->fullscreenOn(screenNamed(value.toString()));
+	}
+}
+
+} // namespace qs::windows

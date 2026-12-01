@@ -84,6 +84,7 @@ if (WIN32)
         src/desktop_slide.cpp
         src/desktop_trimmer.cpp
         src/dispatcher.cpp
+        src/state_link.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
         src/inactive_dim.cpp
