@@ -1107,8 +1107,6 @@ void TestTilingLayout::oversizedWindowMustBeAnchoredBeforeClipping() {
 	QVERIFY(canClipOversizedTile(QRect(100, 40, 500, 450), tile));
 	QVERIFY(canClipOversizedTile(QRect(101, 42, 800, 300), tile));
 
-	// This previously passed because its center lies inside the tile, but a
-	// right/bottom-only clip would draw outside the cell on the left.
 	QVERIFY(!canClipOversizedTile(QRect(80, 40, 800, 300), tile));
 	QVERIFY(!canClipOversizedTile(QRect(100, 15, 500, 450), tile));
 	QVERIFY(!canClipOversizedTile(QRect(103, 40, 800, 300), tile));

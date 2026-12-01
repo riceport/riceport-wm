@@ -11,9 +11,6 @@
 
 namespace qs::windows::tiling {
 
-// DWM's oversized-tile clip trims the right and bottom edges only. A window
-// centered inside its tile cannot use that clip: the visible portion would
-// overhang the left/top edges and leave an empty strip on the opposite side.
 [[nodiscard]] inline bool canClipOversizedTile(const QRect& frame, const QRect& tile, int tolerance = 2) {
 	if (!frame.isValid() || !tile.isValid()) return false;
 	return qAbs(frame.left() - tile.left()) <= tolerance
