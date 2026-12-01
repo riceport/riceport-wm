@@ -29,7 +29,7 @@ if (WIN32)
     target_link_libraries(riceport-window-helper PRIVATE advapi32 user32 ole32)
 endif()
 
-add_library(riceport-window-manager STATIC src/dim_plan.cpp src/window_snap.cpp)
+add_library(riceport-window-manager STATIC src/dim_plan.cpp src/touchpad_swipe.cpp src/window_snap.cpp)
 add_library(Riceport::WindowManager ALIAS riceport-window-manager)
 target_compile_features(riceport-window-manager PUBLIC cxx_std_20)
 target_include_directories(riceport-window-manager PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -42,7 +42,7 @@ option(RICEPORT_WINDOW_MANAGER_TESTS "Build the window layout tests" ${PROJECT_I
 if (RICEPORT_WINDOW_MANAGER_TESTS)
     enable_testing()
     find_package(Qt6 6.11 REQUIRED COMPONENTS Test)
-    foreach(test_name IN ITEMS tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test)
+    foreach(test_name IN ITEMS tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test touchpad_swipe_test)
         add_executable(${test_name} "test/${test_name}.cpp")
         set_target_properties(${test_name} PROPERTIES
             AUTOMOC ON
