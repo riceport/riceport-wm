@@ -74,6 +74,16 @@ if (WIN32)
     endif()
 endif()
 
+if (WIN32)
+    file(GLOB riceport_lua_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
+    add_library(riceport-lua STATIC ${riceport_lua_sources})
+    target_include_directories(riceport-lua PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua")
+    set_target_properties(riceport-lua PROPERTIES LINKER_LANGUAGE C)
+    if (MSVC)
+        target_compile_options(riceport-lua PRIVATE /W0)
+    endif()
+endif()
+
 add_library(riceport-window-manager STATIC src/dim_plan.cpp src/layer_plan.cpp src/touchpad_swipe.cpp src/window_snap.cpp)
 add_library(Riceport::WindowManager ALIAS riceport-window-manager)
 target_compile_features(riceport-window-manager PUBLIC cxx_std_20)
@@ -91,6 +101,7 @@ if (WIN32)
         src/touchpad_reader.cpp
         src/state_link.cpp
         src/hypr_options.cpp
+        src/lua_config.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
         src/inactive_dim.cpp
@@ -109,7 +120,7 @@ if (WIN32)
     )
     target_link_libraries(riceport-window-manager
         PUBLIC Riceport::WindowPlatform
-        PRIVATE user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
+        PRIVATE riceport-lua user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
     )
 endif()
 

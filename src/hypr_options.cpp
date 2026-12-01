@@ -109,14 +109,24 @@ QVariant parseValue(Kind kind, const QString& text) {
 	return value;
 }
 
+QHash<QString, Option>::iterator findOption(const QString& name) {
+	auto& table = options();
+	auto found = table.find(name);
+	for (qsizetype dot = name.indexOf('.'); found == table.end() && dot != -1; dot = name.indexOf('.', dot + 1)) {
+		auto key = name;
+		for (qsizetype i = 0; i <= dot; ++i) {
+			if (key[i] == '.') key[i] = ':';
+		}
+		found = table.find(key);
+	}
+	return found;
+}
+
 } // namespace
 
 QByteArray getOption(const QString& name, bool json) {
-	auto key = name;
-	key.replace('.', ':');
 	auto& table = options();
-	auto found = table.find(name);
-	if (found == table.end()) found = table.find(key);
+	auto found = findOption(name);
 	if (found == table.end()) return json ? QByteArray(R"({"error": "no such option"})") : QByteArray("no such option");
 
 	auto value = found->current ? found->current() : found->value;
@@ -156,12 +166,7 @@ QByteArray getOption(const QString& name, bool json) {
 
 QByteArray keyword(const QString& name, const QString& value) {
 	auto& table = options();
-	auto found = table.find(name);
-	if (found == table.end()) {
-		auto key = name;
-		key.replace('.', ':');
-		found = table.find(key);
-	}
+	auto found = findOption(name);
 	if (found == table.end()) return "no such option";
 	const auto parsed = parseValue(found->kind, value);
 	if (!parsed.isValid()) return "invalid value";

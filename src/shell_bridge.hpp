@@ -30,6 +30,9 @@ public:
 	virtual void screenZoom(const QString& action) = 0;
 	virtual void submap(const QString& name) = 0;
 	virtual void publishEvent(const QByteArray& name, const QByteArray& data) = 0;
+	virtual void spawn(const QString& command, const QHash<QString, QString>& environment, bool session) = 0;
+	virtual int run(const QString& command, const QHash<QString, QString>& environment) = 0;
+	[[nodiscard]] virtual QString environmentValue(const QString& name) = 0;
 };
 
 } // namespace qs::windows

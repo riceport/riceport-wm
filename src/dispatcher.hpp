@@ -16,7 +16,6 @@ public:
 
 	void dispatch(const QString& request);
 
-private:
 	struct LuaCall {
 		QString function;
 		QString scalar;
@@ -25,10 +24,12 @@ private:
 		bool ok = false;
 	};
 
+	void dispatchLua(const LuaCall& call);
+
+private:
 	static LuaCall parseLua(const QString& request);
 	static QString unquote(QString value);
 
-	void dispatchLua(const LuaCall& call);
 	void dispatchClassic(const QString& name, const QString& args);
 
 	[[nodiscard]] qsizetype resolveWorkspace(const QString& arg, bool& create) const;
