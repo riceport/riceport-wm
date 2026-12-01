@@ -46,10 +46,12 @@ bool touches(const QRect& a, const QRect& b) {
 void setup(
     ScrollingLayout& layout,
     const QList<QRect>& others = {},
-    CenterMode mode = CenterMode::Overflow
+    CenterMode mode = CenterMode::Overflow,
+    bool fullscreenOnOneColumn = true
 ) {
 	auto options = Options();
 	options.centerMode = mode;
+	options.fullscreenOnOneColumn = fullscreenOnOneColumn;
 	layout.configure(options);
 	layout.setGaps(0, 0);
 	layout.setMonitors(AREA, others);
@@ -332,7 +334,7 @@ void TestTilingLayout::centersWhenTheNeighbourDoesNotFit() {
 
 void TestTilingLayout::alwaysAndNeverCenter() {
 	ScrollingLayout always;
-	setup(always, {}, CenterMode::Always);
+	setup(always, {}, CenterMode::Always, false);
 	fill(always, {A, B, C});
 	QCOMPARE(always.view(), -250);
 	always.activate(B);
@@ -439,7 +441,7 @@ void TestTilingLayout::removingAColumnClosesTheGap() {
 	layout.remove(A);
 	layout.compute(AREA);
 	QCOMPARE(layout.active(), C);
-	QCOMPARE(layout.box(C), QRect(0, 0, 500, 800));
+	QCOMPARE(layout.box(C), QRect(0, 0, 1000, 800));
 }
 
 void TestTilingLayout::removingAColumnLeftOfTheViewKeepsTheView() {
