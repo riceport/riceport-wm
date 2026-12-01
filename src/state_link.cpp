@@ -17,6 +17,7 @@
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
+#include "touchpad_driver.hpp"
 #include "tiling.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
@@ -351,6 +352,25 @@ void StateLink::handle(const QCborMap& command) {
 		    command.value(QStringLiteral("top")).toBool(),
 		    static_cast<int>(command.value(QStringLiteral("reserved")).toInteger())
 		);
+	} else if (type == QStringLiteral("touchpad") || type == QStringLiteral("simulateSwipe")) {
+		auto* driver = TouchpadDriver::instance();
+		if (!this->touchpadWatched) {
+			this->touchpadWatched = true;
+			QObject::connect(driver, &TouchpadDriver::verticalSwiped, this, [this]() {
+				this->send({{QStringLiteral("t"), QStringLiteral("verticalSwiped")}});
+			});
+			QObject::connect(driver, &TouchpadDriver::pinched, this, [this]() {
+				this->send({{QStringLiteral("t"), QStringLiteral("pinched")}});
+			});
+		}
+		if (type == QStringLiteral("touchpad")) {
+			driver->setFingers(command.value(QStringLiteral("four")).toBool(), command.value(QStringLiteral("three")).toBool());
+		} else {
+			driver->simulateSwipe(
+			    command.value(QStringLiteral("distance")).toDouble(),
+			    static_cast<int>(command.value(QStringLiteral("ms")).toInteger())
+			);
+		}
 	} else if (type == QStringLiteral("workArea")) {
 		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
 		if (tiling != nullptr) tiling->workAreaChanged();

@@ -48,6 +48,7 @@ private:
 	qsizetype shownSent = -2;
 	QHash<QString, SettingEntry> settings;
 	QSet<QString> settingGroups;
+	bool touchpadWatched = false;
 };
 
 } // namespace qs::windows

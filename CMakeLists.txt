@@ -86,6 +86,8 @@ if (WIN32)
         src/dispatcher.cpp
         src/panel_stack.cpp
         src/settings_table.cpp
+        src/touchpad_driver.cpp
+        src/touchpad_reader.cpp
         src/state_link.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
@@ -105,7 +107,7 @@ if (WIN32)
     )
     target_link_libraries(riceport-window-manager
         PUBLIC Riceport::WindowPlatform
-        PRIVATE user32 shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
+        PRIVATE user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
     )
 endif()
 
