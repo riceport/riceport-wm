@@ -20,7 +20,7 @@
 #include <qtimer.h>
 
 #include "key_input.hpp"
-#include "shell_bridge.hpp"
+#include "mouse_hook.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
 #include "window_motion.hpp"
@@ -713,15 +713,15 @@ void SuperDragManager::setEnabled(bool enabled) {
 	this->mEnabled = enabled;
 	gEnabled.store(enabled);
 
-	auto* shell = ShellBridge::instance();
+	auto* shell = MouseHook::instance();
 
 	if (enabled) {
-		shell->acquireMouseHook();
-		if (!shell->mouseHookActive()) {
+		shell->acquire();
+		if (!shell->active()) {
 			qCWarning(logSuperDrag) << "Mouse hook unavailable, Super drags won't work.";
 		}
 	} else {
-		shell->releaseMouseHook();
+		shell->release();
 	}
 
 	emit this->enabledChanged();
@@ -734,9 +734,9 @@ void SuperDragManager::setWheelColumns(bool enabled) {
 	this->wheelColumns = enabled;
 	gWheelColumns.store(enabled);
 
-	auto* shell = ShellBridge::instance();
-	if (enabled) shell->acquireMouseHook();
-	else shell->releaseMouseHook();
+	auto* shell = MouseHook::instance();
+	if (enabled) shell->acquire();
+	else shell->release();
 }
 
 void SuperDragManager::setWorkspaceWheel(std::function<void(int, WheelBind)> handler) {
@@ -746,9 +746,9 @@ void SuperDragManager::setWorkspaceWheel(std::function<void(int, WheelBind)> han
 	if (had == has) return;
 	gWheelWorkspaces.store(has);
 
-	auto* shell = ShellBridge::instance();
-	if (has) shell->acquireMouseHook();
-	else shell->releaseMouseHook();
+	auto* shell = MouseHook::instance();
+	if (has) shell->acquire();
+	else shell->release();
 }
 
 void SuperDragManager::setFocusFollowsMouse(bool enabled) {
@@ -756,9 +756,9 @@ void SuperDragManager::setFocusFollowsMouse(bool enabled) {
 	this->mFocusFollowsMouse = enabled;
 	gFocusFollows.store(enabled);
 
-	auto* shell = ShellBridge::instance();
-	if (enabled) shell->acquireMouseHook();
-	else shell->releaseMouseHook();
+	auto* shell = MouseHook::instance();
+	if (enabled) shell->acquire();
+	else shell->release();
 	emit this->focusFollowsMouseChanged();
 }
 

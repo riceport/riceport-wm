@@ -14,6 +14,7 @@
 #include <qstring.h>
 
 #include "dispatcher.hpp"
+#include "mouse_hook.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
@@ -371,6 +372,8 @@ void StateLink::handle(const QCborMap& command) {
 			    static_cast<int>(command.value(QStringLiteral("ms")).toInteger())
 			);
 		}
+	} else if (type == QStringLiteral("shellMouseHook")) {
+		MouseHook::instance()->moveToFront();
 	} else if (type == QStringLiteral("dispatch")) {
 		Dispatcher::instance()->dispatch(command.value(QStringLiteral("r")).toString());
 	} else if (type == QStringLiteral("workArea")) {

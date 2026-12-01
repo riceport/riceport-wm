@@ -84,6 +84,7 @@ if (WIN32)
         src/desktop_slide.cpp
         src/desktop_trimmer.cpp
         src/dispatcher.cpp
+        src/mouse_hook.cpp
         src/panel_stack.cpp
         src/settings_table.cpp
         src/touchpad_driver.cpp

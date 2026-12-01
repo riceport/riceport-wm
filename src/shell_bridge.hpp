@@ -21,9 +21,6 @@ public:
 	static ShellBridge* instance();
 	static void install(ShellBridge* bridge);
 
-	virtual void acquireMouseHook() = 0;
-	virtual void releaseMouseHook() = 0;
-	[[nodiscard]] virtual bool mouseHookActive() = 0;
 
 	virtual void noteWindowExe(const QString& appId, const QString& exePath) = 0;
 

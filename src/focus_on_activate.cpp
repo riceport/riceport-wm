@@ -7,7 +7,7 @@
 #include <qobject.h>
 
 #include "key_input.hpp"
-#include "shell_bridge.hpp"
+#include "mouse_hook.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
 
@@ -119,10 +119,8 @@ void setEnabled(bool enabled) {
 	if (enabled == (gWindow != nullptr)) return;
 	if (enabled) {
 		if (!start()) return;
-		if (auto* shell = ShellBridge::instance()) {
-			shell->acquireMouseHook();
-			gHoldsMouseHook = true;
-		}
+		MouseHook::instance()->acquire();
+		gHoldsMouseHook = true;
 		if (auto* desktops = WindowTracker::instance()->desktops()) {
 			auto stamp = []() { gDesktopChanged = GetTickCount(); };
 			gConnections.append(QObject::connect(desktops, &VirtualDesktops::currentChanged, stamp));
@@ -137,7 +135,7 @@ void setEnabled(bool enabled) {
 	DestroyWindow(gWindow);
 	gWindow = nullptr;
 	if (gHoldsMouseHook) {
-		ShellBridge::instance()->releaseMouseHook();
+		MouseHook::instance()->release();
 		gHoldsMouseHook = false;
 	}
 }
