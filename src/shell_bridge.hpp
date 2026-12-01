@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include <qbytearray.h>
 #include <qhash.h>
 #include <qlist.h>
 #include <qset.h>
@@ -54,6 +55,13 @@ public:
 	virtual bool applyLayers(const QList<HWND>& chain) = 0;
 
 	virtual void noteWindowExe(const QString& appId, const QString& exePath) = 0;
+
+	[[nodiscard]] virtual bool isShellWindow(HWND hwnd) = 0;
+	virtual void triggerGlobal(const QString& name) = 0;
+	virtual void exec(const QString& commandLine) = 0;
+	virtual void screenZoom(const QString& action) = 0;
+	virtual void submap(const QString& name) = 0;
+	virtual void publishEvent(const QByteArray& name, const QByteArray& data) = 0;
 };
 
 } // namespace qs::windows
