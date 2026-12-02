@@ -107,6 +107,19 @@ private slots:
 		for (qsizetype i = 0; i < history.size(); ++i) QCOMPARE(history[i], i);
 	}
 
+	void devicesListTheMainKeyboardWithItsLayouts() {
+		HyprModel model({});
+		const auto devices = QJsonDocument::fromJson(*model.answer({.text = QStringLiteral("devices"), .json = true})).object();
+		const auto keyboards = devices.value("keyboards").toArray();
+		QCOMPARE(keyboards.size(), 1);
+		const auto keyboard = keyboards[0].toObject();
+		QVERIFY(keyboard.value("main").toBool());
+		QVERIFY(!keyboard.value("layout").toString().isEmpty());
+		QVERIFY(!keyboard.value("active_keymap").toString().isEmpty());
+		const auto codes = keyboard.value("layout").toString().split(u',');
+		QVERIFY(keyboard.value("active_layout_index").toInt() < codes.size());
+	}
+
 	void shellRequestsAreLeftForTheShell() {
 		HyprModel model({});
 		QVERIFY(!model.answer({.text = QStringLiteral("layers"), .json = true}).has_value());

@@ -24,6 +24,8 @@ namespace {
 constexpr int TITLE_EVENT_MS = 200;
 constexpr int GEOMETRY_EVENT_MS = 500;
 constexpr int CURSOR_POLL_MS = 100;
+constexpr int LAYOUT_POLL_MS = 500;
+constexpr auto KEYBOARD_NAME = "windows-keyboard";
 constexpr qint32 SPECIAL_ID = -98;
 constexpr QLatin1StringView BatchPrefix("[[BATCH]]");
 
@@ -85,6 +87,36 @@ QByteArray render(const QString& command, const QJsonArray& objects, bool json) 
 
 QJsonArray pair(int a, int b) { return QJsonArray {a, b}; }
 
+QString localeName(HKL layout) {
+	const auto language = LOWORD(reinterpret_cast<quintptr>(layout)); // NOLINT
+	wchar_t buffer[LOCALE_NAME_MAX_LENGTH] {};
+	if (LCIDToLocaleName(MAKELCID(language, SORT_DEFAULT), buffer, LOCALE_NAME_MAX_LENGTH, 0) == 0) return {};
+	return QString::fromWCharArray(buffer);
+}
+
+QString displayName(const QString& locale) {
+	if (locale.isEmpty()) return {};
+	wchar_t buffer[256] {};
+	const auto name = locale.toStdWString();
+	if (GetLocaleInfoEx(name.c_str(), LOCALE_SLOCALIZEDDISPLAYNAME, buffer, 256) > 0) return QString::fromWCharArray(buffer);
+	if (GetLocaleInfoEx(name.c_str(), LOCALE_SENGLISHLANGUAGENAME, buffer, 256) > 0) return QString::fromWCharArray(buffer);
+	return locale;
+}
+
+QList<HKL> installedLayouts() {
+	const auto count = GetKeyboardLayoutList(0, nullptr);
+	if (count <= 0) return {};
+	QList<HKL> layouts(count);
+	layouts.resize(std::max(GetKeyboardLayoutList(count, layouts.data()), 0));
+	return layouts;
+}
+
+HKL currentLayout() {
+	auto* foreground = GetForegroundWindow();
+	const auto thread = foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
+	return GetKeyboardLayout(thread);
+}
+
 } // namespace
 
 HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish(std::move(publish)) {
@@ -140,6 +172,43 @@ HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish
 	if (this->lastActive != nullptr) this->focusOrder.move(std::max<qsizetype>(0, this->focusOrder.indexOf(this->lastActive)), 0);
 	this->syncVisibleWorkspaces(false);
 	this->cursorTimer.start();
+	this->lastLayout = displayName(localeName(currentLayout()));
+	this->layoutTimer.setInterval(LAYOUT_POLL_MS);
+	QObject::connect(&this->layoutTimer, &QTimer::timeout, this, &HyprModel::checkKeyboardLayout);
+	QObject::connect(tracker, &WindowTracker::activeWindowChanged, this, &HyprModel::checkKeyboardLayout);
+	this->layoutTimer.start();
+}
+
+QJsonObject HyprModel::keyboard() const {
+	const auto layouts = installedLayouts();
+	const auto active = currentLayout();
+	QStringList codes;
+	auto index = 0;
+	for (qsizetype i = 0; i < layouts.size(); ++i) {
+		codes.append(localeName(layouts[i]).section(u'-', 0, 0).toLower());
+		if (layouts[i] == active) index = static_cast<int>(i);
+	}
+	return {
+	    {"address", QString::fromLatin1("0x" + QByteArray::number(reinterpret_cast<quintptr>(active), 16))}, // NOLINT
+	    {"name", QString::fromLatin1(KEYBOARD_NAME)},
+	    {"rules", QString()},
+	    {"model", QString()},
+	    {"layout", codes.join(u',')},
+	    {"variant", QString()},
+	    {"options", QString()},
+	    {"active_keymap", displayName(localeName(active))},
+	    {"active_layout_index", index},
+	    {"capsLock", (GetKeyState(VK_CAPITAL) & 1) != 0},
+	    {"numLock", (GetKeyState(VK_NUMLOCK) & 1) != 0},
+	    {"main", true},
+	};
+}
+
+void HyprModel::checkKeyboardLayout() {
+	const auto name = displayName(localeName(currentLayout()));
+	if (name.isEmpty() || name == this->lastLayout) return;
+	this->lastLayout = name;
+	this->publishEvent("activelayout", QByteArray(KEYBOARD_NAME) + "," + name.toUtf8());
 }
 
 qint32 HyprModel::focusedWorkspace() const {
@@ -518,6 +587,12 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		if (!GetCursorPos(&position)) return QByteArray("could not read cursor position");
 		if (!json) return QByteArray::number(position.x) + ", " + QByteArray::number(position.y);
 		return render(command, QJsonObject {{"x", static_cast<int>(position.x)}, {"y", static_cast<int>(position.y)}}, true);
+	}
+	if (command == "devices") {
+		const auto keys = this->keyboard();
+		if (!json) return "mice:\n\nKeyboards:\n" + describe(command, keys).toUtf8() + "\nTablets:\n\nTouch:\n\nSwitches:\n";
+		return render(command, QJsonObject {{"mice", QJsonArray {}}, {"keyboards", QJsonArray {keys}}, {"tablets", QJsonArray {}},
+		                                    {"touch", QJsonArray {}}, {"switches", QJsonArray {}}}, true);
 	}
 	if (command == "dispatch" && !args.isEmpty()) {
 		Dispatcher::instance()->dispatch(args);

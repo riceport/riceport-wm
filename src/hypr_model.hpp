@@ -44,6 +44,7 @@ public:
 	[[nodiscard]] QJsonObject workspace(qint32 id) const;
 	[[nodiscard]] QJsonArray monitors() const;
 	[[nodiscard]] QJsonObject monitor(QScreen* screen) const;
+	[[nodiscard]] QJsonObject keyboard() const;
 
 	[[nodiscard]] qint32 focusedWorkspace() const;
 	[[nodiscard]] QScreen* focusedMonitor() const { return this->mFocusedMonitor; }
@@ -64,6 +65,7 @@ private:
 	void emitTitles();
 	void scheduleGeometry(bool prompt);
 	void sortFocusByStacking();
+	void checkKeyboardLayout();
 	[[nodiscard]] QByteArray monitorName(QScreen* screen) const;
 
 	Publish publish;
@@ -80,6 +82,8 @@ private:
 	QTimer titleTimer;
 	QTimer geometryTimer;
 	QTimer cursorTimer;
+	QTimer layoutTimer;
+	QString lastLayout;
 };
 
 } // namespace qs::windows
