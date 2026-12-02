@@ -97,6 +97,18 @@ bool copyTree(const QString& from, const QString& to) {
 	return true;
 }
 
+void adoptFolder(const QString& path, const QString& legacy) {
+	const auto native = QDir::toNativeSeparators(path).toStdWString();
+	const auto attributes = GetFileAttributesW(native.c_str());
+	if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+		if (!RemoveDirectoryW(native.c_str())) return;
+		QDir().mkpath(path);
+		copyTree(legacy, path);
+		return;
+	}
+	QDir().mkpath(path);
+}
+
 QString userDirsFile(const QHash<QString, QString>& dirs) {
 	QString text;
 	for (auto it = dirs.cbegin(); it != dirs.cend(); ++it) {
@@ -143,15 +155,9 @@ QHash<QString, QString> linuxProfilePaths(const QString& root, const QString& pr
 	for (const auto& dir: {config, state, cache, data}) QDir().mkpath(dir);
 	writeDefault(QDir(config).filePath(QStringLiteral("user-dirs.dirs")), userDirsFile(userDirs).toUtf8());
 
-	const QDir quickshellConfig(product);
-	const QDir quickshellState(QDir(product).filePath(QStringLiteral("State")));
-	const QDir quickshellCache(QDir(product).filePath(QStringLiteral("cache")));
-	QDir().mkpath(quickshellState.filePath(QStringLiteral("user/generated")));
-	QDir().mkpath(quickshellCache.path());
-	QDir().mkpath(quickshellConfig.filePath(QStringLiteral("illogical-impulse")));
-	junction(state + QStringLiteral("/quickshell"), quickshellState.path());
-	junction(cache + QStringLiteral("/quickshell"), quickshellCache.path());
-	junction(config + QStringLiteral("/illogical-impulse"), quickshellConfig.filePath(QStringLiteral("illogical-impulse")));
+	adoptFolder(state + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("State")));
+	adoptFolder(cache + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("cache")));
+	adoptFolder(config + QStringLiteral("/illogical-impulse"), QDir(product).filePath(QStringLiteral("illogical-impulse")));
 
 	if (!configPath.isEmpty()) {
 		const QFileInfo shell(QFileInfo(configPath).absolutePath());

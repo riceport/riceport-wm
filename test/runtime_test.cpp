@@ -5,6 +5,7 @@
 #include <qtest.h>
 
 #include "file_engine.hpp"
+#include "profile.hpp"
 #include "runtime.hpp"
 
 namespace runtime = riceport::runtime;
@@ -138,6 +139,33 @@ private slots:
 		QVERIFY(QDir(QStringLiteral("/home/tester/.config/probe")).entryList(QDir::Files).contains(QStringLiteral("a.txt")));
 
 		QVERIFY(QFileInfo(QStringLiteral("C:/Windows")).isDir());
+	}
+
+	void junctionedFoldersBecomeRealCopies() {
+		QTemporaryDir rootDir;
+		QTemporaryDir productDir;
+		const QDir product(productDir.path());
+		QVERIFY(product.mkpath(QStringLiteral("State/user")));
+		QFile legacy(product.filePath(QStringLiteral("State/user/todo.json")));
+		QVERIFY(legacy.open(QIODevice::WriteOnly));
+		legacy.write("[]");
+		legacy.close();
+
+		const QDir home(rootDir.filePath(QStringLiteral("home/tester")));
+		QVERIFY(home.mkpath(QStringLiteral(".local/state")));
+		const auto link = home.filePath(QStringLiteral(".local/state/quickshell"));
+		QProcess mklink;
+		mklink.start(QStringLiteral("cmd.exe"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+		                                         QDir::toNativeSeparators(link), QDir::toNativeSeparators(product.filePath(QStringLiteral("State")))});
+		QVERIFY(mklink.waitForFinished(10000));
+		QVERIFY(QFileInfo(link).isJunction());
+
+		const auto paths = runtime::linuxProfilePaths(rootDir.path(), productDir.path(), {});
+		QCOMPARE(QDir::fromNativeSeparators(paths.value(QStringLiteral("XDG_STATE_HOME"))), home.filePath(QStringLiteral(".local/state")));
+		QVERIFY(!QFileInfo(link).isJunction());
+		QVERIFY(QFileInfo(link).isDir());
+		QVERIFY(QFileInfo::exists(link + QStringLiteral("/user/todo.json")));
+		QVERIFY(QFileInfo::exists(product.filePath(QStringLiteral("State/user/todo.json"))));
 	}
 
 	void nativeProgramsGetTheWindowsHome() {
