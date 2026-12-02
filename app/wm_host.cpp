@@ -56,7 +56,9 @@ public:
 		this->send({{QStringLiteral("t"), QStringLiteral("global")}, {QStringLiteral("name"), name}});
 	}
 
-	void exec(const QString& commandLine) override { this->spawn(commandLine, {}, false); }
+	void exec(const QString& commandLine) override {
+		this->spawn(commandLine, qs::windows::LuaConfig::instance()->environment(), false);
+	}
 
 	void screenZoom(const QString& action) override {
 		this->send({{QStringLiteral("t"), QStringLiteral("screenZoom")}, {QStringLiteral("action"), action}});
