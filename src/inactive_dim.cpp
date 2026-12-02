@@ -43,7 +43,6 @@ using Microsoft::WRL::ComPtr;
 Q_LOGGING_CATEGORY(logDim, "quickshell.windows.dim", QtWarningMsg);
 
 constexpr auto* DIM_CLASS = L"QuickshellInactiveDim";
-constexpr float STRENGTH = 0.05f;
 constexpr double FADE_SECONDS = 0.8;
 constexpr int FADE_STEPS = 24;
 constexpr int REFRESH_MS = 8;
@@ -432,6 +431,13 @@ void InactiveDim::setEnabled(bool enabled) {
 	emit this->enabledChanged();
 }
 
+void InactiveDim::setStrength(float strength) {
+	strength = std::clamp(strength, 0.0f, 1.0f);
+	if (qFuzzyCompare(strength + 1.0f, this->mStrength + 1.0f)) return;
+	this->mStrength = strength;
+	if (this->mEnabled) this->schedule(REFRESH_MS);
+}
+
 void InactiveDim::watch() {
 	if (this->watching) return;
 	auto* tracker = WindowTracker::instance();
@@ -529,7 +535,7 @@ void InactiveDim::updateLevels(const QList<HWND>& shown) {
 	std::erase_if(this->levels, [](const auto& entry) { return !IsWindow(entry.first); });
 	if (!shown.contains(this->focused)) return;
 	for (auto* hwnd: shown) {
-		auto goal = hwnd == this->focused ? 0.0f : STRENGTH;
+		auto goal = hwnd == this->focused ? 0.0f : this->mStrength;
 		auto [entry, added] = this->levels.try_emplace(hwnd, DimLevel {.from = goal, .to = goal});
 		if (!added) entry->second = entry->second.toward(goal);
 	}

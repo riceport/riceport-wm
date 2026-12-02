@@ -11,6 +11,7 @@
 #include <qstringlist.h>
 #include <qvariant.h>
 
+#include "inactive_dim.hpp"
 #include "tiling.hpp"
 #include "window_decorations.hpp"
 
@@ -50,8 +51,8 @@ QHash<QString, Option>& options() {
 		add("decoration:rounding", Kind::Int, 0, [d](const QVariant& v) { d->setCornerRadius(v.toInt()); }, [d] { return QVariant(d->cornerRadius()); });
 		add("decoration:active_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setActiveOpacity(v.toDouble()); }, [d] { return QVariant(d->activeOpacity()); });
 		add("decoration:inactive_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setInactiveOpacity(v.toDouble()); }, [d] { return QVariant(d->inactiveOpacity()); });
-		add("decoration:dim_inactive", Kind::Bool, false);
-		add("decoration:dim_strength", Kind::Float, 0.5);
+		add("decoration:dim_inactive", Kind::Bool, false, [](const QVariant& v) { InactiveDim::instance()->setEnabled(v.toBool()); }, [] { return QVariant(InactiveDim::instance()->enabled()); });
+		add("decoration:dim_strength", Kind::Float, 0.5, [](const QVariant& v) { InactiveDim::instance()->setStrength(static_cast<float>(v.toDouble())); }, [] { return QVariant(InactiveDim::instance()->strength()); });
 		add("decoration:blur:enabled", Kind::Bool, true);
 		add("decoration:blur:size", Kind::Int, 8);
 		add("decoration:blur:passes", Kind::Int, 1);

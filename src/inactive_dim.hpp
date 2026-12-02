@@ -34,6 +34,8 @@ public:
 
 	[[nodiscard]] bool enabled() const { return this->mEnabled; }
 	void setEnabled(bool enabled);
+	[[nodiscard]] float strength() const { return this->mStrength; }
+	void setStrength(float strength);
 
 	[[nodiscard]] static DimLevel levelOf(HWND hwnd);
 	static bool applyLevel(
@@ -67,6 +69,7 @@ private:
 	QTimer timer;
 	HWND focused = nullptr;
 	bool mEnabled = false;
+	float mStrength = 0.5f;
 	bool ignoreScene = false;
 	bool watching = false;
 };
