@@ -70,7 +70,6 @@ public:
 
 	void publishEvent(const QByteArray& name, const QByteArray& data) override {
 		this->broadcast(name, data);
-		this->send({{QStringLiteral("t"), QStringLiteral("event")}, {QStringLiteral("name"), name}, {QStringLiteral("data"), data}});
 	}
 
 	void spawn(const QString& command, const QHash<QString, QString>& environment, bool session) override {
