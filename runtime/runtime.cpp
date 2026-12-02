@@ -1,0 +1,476 @@
+#include "runtime.hpp"
+
+#include <qbytearray.h>
+#include <qcoreapplication.h>
+#include <qdatetime.h>
+#include <qdir.h>
+#include <qfile.h>
+#include <qfileinfo.h>
+#include <qhash.h>
+#include <qlist.h>
+#include <qregularexpression.h>
+#include <qsysinfo.h>
+#include <qurl.h>
+
+#include <winsock2.h>
+#include <ws2ipdef.h>
+#include <qt_windows.h>
+
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <psapi.h>
+#include <winternl.h>
+
+#include "profile.hpp"
+
+namespace riceport::runtime {
+
+namespace {
+
+bool isDriveLetter(QChar c) { return c.isLetter() && c.unicode() < 128; }
+
+Settings& settings() {
+	static Settings value;
+	return value;
+}
+
+} // namespace
+
+void configure(const Settings& value) {
+	settings() = value;
+	if (settings().product.isEmpty()) settings().product = QStringLiteral("Riceport");
+	if (settings().initialEnvironment.isEmpty()) settings().initialEnvironment = QProcessEnvironment::systemEnvironment();
+}
+
+QString productRoot() {
+	const auto product = settings().product.isEmpty() ? QStringLiteral("Riceport") : settings().product;
+	return QDir(QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"))).filePath(product);
+}
+
+QProcessEnvironment initialEnvironment() {
+	if (settings().initialEnvironment.isEmpty()) settings().initialEnvironment = QProcessEnvironment::systemEnvironment();
+	return settings().initialEnvironment;
+}
+
+QString linuxRoot() {
+	static const QString root = [] {
+		auto env = qEnvironmentVariable("RICEPORT_ROOT");
+		if (!env.isEmpty()) return QDir::fromNativeSeparators(env);
+		return QDir(productRoot()).filePath(QStringLiteral("root"));
+	}();
+	return root;
+}
+
+bool isVirtualPath(const QString& path) { return path.startsWith(QStringLiteral("/proc/")); }
+
+QString localPath(const QString& path) {
+	if (path.startsWith(QStringLiteral("file://"))) return localPath(QUrl(path).toLocalFile());
+	if (path.isEmpty() || path[0] != '/' || path.startsWith(QStringLiteral("//"))) return path;
+
+	if (path.size() >= 3 && isDriveLetter(path[1]) && path[2] == ':') return path.sliced(1);
+	if (path.size() >= 2 && isDriveLetter(path[1]) && (path.size() == 2 || path[2] == '/')) {
+		return path[1].toUpper() + QStringLiteral(":/") + path.mid(3);
+	}
+
+	if (isVirtualPath(path)) return path;
+	if (path == QStringLiteral("/dev/null")) return QStringLiteral("NUL");
+	return linuxRoot() + path;
+}
+
+namespace {
+
+qulonglong fileTimeValue(const FILETIME& time) {
+	return (static_cast<qulonglong>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+}
+
+QByteArray uptime() {
+	auto ms = GetTickCount64();
+	FILETIME idle {};
+	FILETIME kernel {};
+	FILETIME user {};
+	double idleSeconds = 0;
+	if (GetSystemTimes(&idle, &kernel, &user)) idleSeconds = static_cast<double>(fileTimeValue(idle)) / 1e7;
+	return QByteArray::number(static_cast<double>(ms) / 1000.0, 'f', 2) + ' '
+	     + QByteArray::number(idleSeconds, 'f', 2) + '\n';
+}
+
+QByteArray meminfo() {
+	MEMORYSTATUSEX status {.dwLength = sizeof(MEMORYSTATUSEX)};
+	GlobalMemoryStatusEx(&status);
+	PERFORMANCE_INFORMATION perf {.cb = sizeof(PERFORMANCE_INFORMATION)};
+	GetPerformanceInfo(&perf, sizeof(perf));
+
+	auto kb = [](qulonglong bytes) { return QByteArray::number(bytes / 1024); };
+	auto line = [](const char* name, const QByteArray& value) {
+		auto label = QByteArray(name) + ':';
+		return label.leftJustified(16, ' ') + value.rightJustified(8, ' ') + " kB\n";
+	};
+
+	auto cached = static_cast<qulonglong>(perf.SystemCache) * perf.PageSize;
+	auto swapTotal = status.ullTotalPageFile > status.ullTotalPhys ? status.ullTotalPageFile - status.ullTotalPhys : 0;
+	auto swapUsed = (status.ullTotalPageFile - status.ullAvailPageFile) > (status.ullTotalPhys - status.ullAvailPhys)
+	                  ? (status.ullTotalPageFile - status.ullAvailPageFile) - (status.ullTotalPhys - status.ullAvailPhys)
+	                  : 0;
+	auto swapFree = swapTotal > swapUsed ? swapTotal - swapUsed : 0;
+
+	QByteArray out;
+	out += line("MemTotal", kb(status.ullTotalPhys));
+	out += line("MemFree", kb(status.ullAvailPhys > cached ? status.ullAvailPhys - cached : 0));
+	out += line("MemAvailable", kb(status.ullAvailPhys));
+	out += line("Buffers", "0");
+	out += line("Cached", kb(cached));
+	out += line("SwapCached", "0");
+	out += line("SwapTotal", kb(swapTotal));
+	out += line("SwapFree", kb(swapFree));
+	return out;
+}
+
+struct ProcessorTimes {
+	LARGE_INTEGER idle;
+	LARGE_INTEGER kernel;
+	LARGE_INTEGER user;
+	LARGE_INTEGER dpc;
+	LARGE_INTEGER interrupt;
+	ULONG interruptCount;
+};
+
+QByteArray stat() {
+	SYSTEM_INFO info {};
+	GetSystemInfo(&info);
+	auto count = static_cast<int>(info.dwNumberOfProcessors);
+	QList<ProcessorTimes> times(count);
+
+	using Query = LONG(WINAPI*)(int, PVOID, ULONG, PULONG);
+	static auto query = reinterpret_cast<Query>( // NOLINT
+	    GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation")
+	);
+	constexpr int SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION = 8;
+	ULONG length = 0;
+	if (query == nullptr
+	    || query(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION, times.data(), static_cast<ULONG>(times.size() * sizeof(ProcessorTimes)), &length) != 0)
+	{
+		times.fill({});
+	}
+
+	auto ticks = [](const LARGE_INTEGER& value) { return static_cast<qulonglong>(value.QuadPart) / 100000; };
+	auto cpuLine = [&ticks](const QByteArray& name, const ProcessorTimes& t) {
+		auto idle = ticks(t.idle);
+		auto kernel = ticks(t.kernel);
+		auto system = kernel > idle ? kernel - idle : 0;
+		auto irq = ticks(t.interrupt);
+		auto softirq = ticks(t.dpc);
+		system = system > irq + softirq ? system - irq - softirq : 0;
+		return name + ' ' + QByteArray::number(ticks(t.user)) + " 0 " + QByteArray::number(system) + ' '
+		     + QByteArray::number(idle) + " 0 " + QByteArray::number(irq) + ' ' + QByteArray::number(softirq)
+		     + " 0 0 0\n";
+	};
+
+	ProcessorTimes total {};
+	for (const auto& t: times) {
+		total.idle.QuadPart += t.idle.QuadPart;
+		total.kernel.QuadPart += t.kernel.QuadPart;
+		total.user.QuadPart += t.user.QuadPart;
+		total.dpc.QuadPart += t.dpc.QuadPart;
+		total.interrupt.QuadPart += t.interrupt.QuadPart;
+	}
+
+	QByteArray out = cpuLine("cpu ", total);
+	for (int i = 0; i < count; i++) out += cpuLine("cpu" + QByteArray::number(i), times[i]);
+	out += "btime " + QByteArray::number((QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(GetTickCount64())) / 1000) + '\n';
+	return out;
+}
+
+QByteArray netdev() {
+	QByteArray out = "Inter-|   Receive                                                |  Transmit\n"
+	                 " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+	MIB_IF_TABLE2* table = nullptr;
+	if (GetIfTable2(&table) != NO_ERROR || table == nullptr) return out;
+
+	for (ULONG i = 0; i < table->NumEntries; i++) {
+		const auto& row = table->Table[i];
+		if (!row.InterfaceAndOperStatusFlags.HardwareInterface && row.Type != IF_TYPE_SOFTWARE_LOOPBACK) continue;
+		auto name = row.Type == IF_TYPE_SOFTWARE_LOOPBACK ? QByteArray("lo")
+		          : row.Type == IF_TYPE_IEEE80211     ? QByteArray("wlan") + QByteArray::number(row.InterfaceIndex)
+		                                               : QByteArray("eth") + QByteArray::number(row.InterfaceIndex);
+		auto num = [](qulonglong v, int w) { return QByteArray::number(v).rightJustified(w, ' '); };
+		out += name.rightJustified(6, ' ') + ':' + num(row.InOctets, 8) + ' ' + num(row.InUcastPkts + row.InNUcastPkts, 7) + ' '
+		     + num(row.InErrors, 4) + ' ' + num(row.InDiscards, 4) + "    0     0          0 " + num(row.InNUcastPkts, 9) + ' '
+		     + num(row.OutOctets, 8) + ' ' + num(row.OutUcastPkts + row.OutNUcastPkts, 7) + ' ' + num(row.OutErrors, 4) + ' '
+		     + num(row.OutDiscards, 4) + "    0     0       0          0\n";
+	}
+	FreeMibTable(table);
+	return out;
+}
+
+QByteArray loadavg() {
+	static qulonglong lastIdle = 0;
+	static qulonglong lastTotal = 0;
+	FILETIME idle {};
+	FILETIME kernel {};
+	FILETIME user {};
+	double load = 0;
+	SYSTEM_INFO info {};
+	GetSystemInfo(&info);
+	if (GetSystemTimes(&idle, &kernel, &user)) {
+		auto i = fileTimeValue(idle);
+		auto t = fileTimeValue(kernel) + fileTimeValue(user);
+		if (lastTotal != 0 && t > lastTotal) {
+			load = (1.0 - static_cast<double>(i - lastIdle) / static_cast<double>(t - lastTotal)) * info.dwNumberOfProcessors;
+		}
+		lastIdle = i;
+		lastTotal = t;
+	}
+	auto v = QByteArray::number(load, 'f', 2);
+	return v + ' ' + v + ' ' + v + " 1/1 1\n";
+}
+
+} // namespace
+
+namespace {
+
+QString nativeRoot(const QString& sub) { return QDir::toNativeSeparators(linuxRoot() + sub); }
+
+QString windowsUser() { return qEnvironmentVariable("USERNAME"); }
+
+QHash<QString, QString> linuxVariables() {
+	static const QHash<QString, QString> variables = [] {
+		auto home = QDir::toNativeSeparators(QDir::homePath());
+		auto appData = productRoot();
+		auto runtime = linuxRoot() + QStringLiteral("/run/user/1000");
+		QDir().mkpath(runtime);
+		QDir().mkpath(linuxRoot() + QStringLiteral("/tmp"));
+		const auto hostName = QSysInfo::machineHostName().toUtf8();
+		if (!hostName.isEmpty()) {
+			const QDir etc(linuxRoot() + QStringLiteral("/etc"));
+			QFile hostname(etc.filePath(QStringLiteral("hostname")));
+			if (etc.exists() && hostname.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+				hostname.write(hostName + '\n');
+			}
+		}
+		QHash<QString, QString> result {
+		    {QStringLiteral("RICEPORT_ROOT"), QDir::toNativeSeparators(linuxRoot())},
+		    {QStringLiteral("HOME"), home},
+		    {QStringLiteral("USER"), windowsUser()},
+		    {QStringLiteral("LOGNAME"), windowsUser()},
+		    {QStringLiteral("SHELL"), QStringLiteral("/usr/bin/bash")},
+		    {QStringLiteral("XDG_CONFIG_HOME"), QDir::toNativeSeparators(appData)},
+		    {QStringLiteral("XDG_STATE_HOME"), QDir::toNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("State")))},
+		    {QStringLiteral("XDG_CACHE_HOME"), QDir::toNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("cache")))},
+		    {QStringLiteral("XDG_DATA_HOME"), QDir::toNativeSeparators(productRoot() + QStringLiteral("/share"))},
+		    {QStringLiteral("XDG_RUNTIME_DIR"), QDir::toNativeSeparators(runtime)},
+		    {QStringLiteral("XDG_CURRENT_DESKTOP"), QStringLiteral("Hyprland")},
+		    {QStringLiteral("XDG_SESSION_DESKTOP"), QStringLiteral("Hyprland")},
+		    {QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland")},
+		    {QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("wayland-1")},
+		    {QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE"), QStringLiteral("riceport")},
+		};
+		const auto venv = QStringLiteral("/riceport/python-venv");
+		if (QFileInfo::exists(linuxRoot() + venv + QStringLiteral("/bin/activate"))) {
+			result.insert(QStringLiteral("ILLOGICAL_IMPULSE_VIRTUAL_ENV"), venv);
+		}
+		const auto profile = linuxProfilePaths(linuxRoot(), productRoot(), settings().shellConfigPath);
+		for (auto it = profile.cbegin(); it != profile.cend(); ++it) result.insert(it.key(), it.value());
+		return result;
+	}();
+	return variables;
+}
+
+QStringList linuxPathDirectories() {
+	return {
+	    nativeRoot(QStringLiteral("/riceport/bin")),
+	    nativeRoot(QStringLiteral("/usr/bin")),
+	    nativeRoot(QStringLiteral("/ucrt64/bin")),
+	    QDir::toNativeSeparators(QCoreApplication::applicationDirPath()),
+	};
+}
+
+} // namespace
+
+QProcessEnvironment linuxEnvironment(const QProcessEnvironment& base) {
+	auto env = base;
+	const auto variables = linuxVariables();
+	for (auto it = variables.begin(); it != variables.end(); ++it) {
+		if (!env.contains(it.key())) env.insert(it.key(), it.value());
+	}
+	auto path = env.value(QStringLiteral("PATH"));
+	env.insert(QStringLiteral("PATH"), linuxPathDirectories().join(';') + (path.isEmpty() ? QString() : ';' + path));
+	return env;
+}
+
+QString environmentValue(const QString& name) { return linuxVariables().value(name); }
+
+namespace {
+
+QString findProgram(const QString& name, const QProcessEnvironment& env) {
+	if (name.contains('/') || name.contains('\\')) return {};
+	auto extensions = env.value(QStringLiteral("PATHEXT"), QStringLiteral(".COM;.EXE;.BAT;.CMD")).split(';', Qt::SkipEmptyParts);
+	for (const auto& dir: env.value(QStringLiteral("PATH")).split(';', Qt::SkipEmptyParts)) {
+		QDir directory(dir);
+		if (name.contains('.') && QFileInfo(directory.filePath(name)).isFile()) return directory.filePath(name);
+		for (const auto& ext: extensions) {
+			auto candidate = directory.filePath(name + ext.toLower());
+			if (QFileInfo(candidate).isFile()) return candidate;
+		}
+	}
+	return {};
+}
+
+bool isNativeProgram(const QString& path) {
+	auto suffix = QFileInfo(path).suffix().toLower();
+	return suffix == QStringLiteral("exe") || suffix == QStringLiteral("com") || suffix == QStringLiteral("bat")
+	    || suffix == QStringLiteral("cmd");
+}
+
+} // namespace
+
+void resolveCommand(QString& program, QStringList& arguments, const QProcessEnvironment& env) {
+	for (auto& argument: arguments) {
+		if (argument.size() >= 4 && argument[0] == '/' && isDriveLetter(argument[1])
+		    && argument[2] == ':' && argument[3] == '/') argument.remove(0, 1);
+	}
+	if (auto found = findProgram(program, env); !found.isEmpty()) {
+		program = found;
+		return;
+	}
+
+	program = localPath(program);
+	if (isNativeProgram(program) || !QFileInfo(program).isFile()) return;
+
+	QFile script(program);
+	if (!script.open(QFile::ReadOnly)) return;
+	auto line = QString::fromUtf8(script.readLine(256)).trimmed();
+	QStringList interpreter = {QStringLiteral("bash")};
+	if (line.startsWith(QStringLiteral("#!"))) {
+		auto parts = line.sliced(2).trimmed().split(' ', Qt::SkipEmptyParts);
+		if (!parts.isEmpty() && parts.first().endsWith(QStringLiteral("/env"))) parts.removeFirst();
+		if (!parts.isEmpty() && parts.first().startsWith(QStringLiteral("-"))) parts.removeFirst();
+		if (!parts.isEmpty()) {
+			parts.first() = QFileInfo(parts.first()).fileName();
+			interpreter = parts;
+		}
+	}
+
+	auto resolved = findProgram(interpreter.first(), env);
+	if (resolved.isEmpty()) return;
+	arguments = interpreter.sliced(1) + QStringList {program} + arguments;
+	program = resolved;
+}
+
+void prepareCommand(QProcess& process, QString& program, QStringList& arguments) {
+	auto env = process.processEnvironment();
+	resolveCommand(program, arguments, env);
+	const auto resolved = QDir::cleanPath(QFileInfo(program).absoluteFilePath());
+	const auto inside = [&resolved](const QString& dir) {
+		return resolved.startsWith(QDir::cleanPath(dir) + u'/', Qt::CaseInsensitive);
+	};
+	if (!QFileInfo(program).isAbsolute() || inside(linuxRoot()) || inside(QCoreApplication::applicationDirPath())) return;
+	const auto initial = initialEnvironment();
+	for (const auto& name: {QStringLiteral("HOME"), QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("XDG_STATE_HOME"),
+	                        QStringLiteral("XDG_CACHE_HOME"), QStringLiteral("XDG_DATA_HOME")})
+	{
+		if (env.value(name) != environmentValue(name)) continue;
+		if (initial.contains(name)) env.insert(name, initial.value(name));
+		else env.remove(name);
+	}
+	process.setProcessEnvironment(env);
+}
+
+bool readVirtualFile(const QString& path, QByteArray& data) {
+	if (path == QStringLiteral("/proc/uptime")) data = uptime();
+	else if (path == QStringLiteral("/proc/meminfo")) data = meminfo();
+	else if (path == QStringLiteral("/proc/stat")) data = stat();
+	else if (path == QStringLiteral("/proc/net/dev")) data = netdev();
+	else if (path == QStringLiteral("/proc/loadavg")) data = loadavg();
+	else return false;
+	return true;
+}
+
+namespace {
+
+HANDLE sessionJob() {
+	static auto* job = [] {
+		auto* handle = CreateJobObjectW(nullptr, nullptr);
+		if (handle == nullptr) return handle;
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+		SetInformationJobObject(handle, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+		return handle;
+	}();
+	return job;
+}
+
+QString quoteArgument(const QString& argument) {
+	if (!argument.isEmpty() && !argument.contains(QRegularExpression(QStringLiteral(R"([\s"])")))) return argument;
+	QString quoted = QStringLiteral("\"");
+	qsizetype backslashes = 0;
+	for (const auto c: argument) {
+		if (c == '\\') {
+			++backslashes;
+			continue;
+		}
+		if (c == '"') quoted += QString(backslashes * 2 + 1, '\\');
+		else quoted += QString(backslashes, '\\');
+		backslashes = 0;
+		quoted += c;
+	}
+	quoted += QString(backslashes * 2, '\\');
+	quoted += '"';
+	return quoted;
+}
+
+} // namespace
+
+void prepareShellCommand(QProcess& process, const QString& command, const QHash<QString, QString>& environment) {
+	auto env = linuxEnvironment(initialEnvironment());
+	for (auto it = environment.cbegin(); it != environment.cend(); ++it) env.insert(it.key(), it.value());
+	process.setProcessEnvironment(env);
+	QString program = QStringLiteral("bash");
+	QStringList arguments {QStringLiteral("-c"), command};
+	prepareCommand(process, program, arguments);
+	process.setProgram(program);
+	process.setArguments(arguments);
+	process.setWorkingDirectory(env.value(QStringLiteral("HOME")));
+	process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+		args->flags &= ~static_cast<DWORD>(CREATE_NEW_CONSOLE);
+		args->flags |= CREATE_NO_WINDOW;
+	});
+}
+
+bool spawn(const QProcess& process, bool session) {
+	auto commandLine = quoteArgument(QDir::toNativeSeparators(process.program()));
+	for (const auto& argument: process.arguments()) commandLine += ' ' + quoteArgument(argument);
+	std::wstring environment;
+	for (const auto& entry: process.processEnvironment().toStringList()) environment += entry.toStdWString() + L'\0';
+	environment += L'\0';
+	auto command = commandLine.toStdWString();
+	const auto directory = QDir::toNativeSeparators(process.workingDirectory()).toStdWString();
+
+	STARTUPINFOW startup {};
+	startup.cb = sizeof(startup);
+	PROCESS_INFORMATION info {};
+	const auto flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
+	if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, flags, environment.data(),
+	                    directory.empty() ? nullptr : directory.c_str(), &startup, &info))
+	{
+		return false;
+	}
+	if (auto* job = session ? sessionJob() : nullptr) AssignProcessToJobObject(job, info.hProcess);
+	ResumeThread(info.hThread);
+	CloseHandle(info.hThread);
+	CloseHandle(info.hProcess);
+	return true;
+}
+
+int run(const QString& command, const QHash<QString, QString>& environment, int timeoutMs) {
+	QProcess process;
+	prepareShellCommand(process, command, environment);
+	process.setStandardInputFile(QProcess::nullDevice());
+	process.start();
+	if (!process.waitForFinished(timeoutMs)) {
+		process.kill();
+		return -1;
+	}
+	return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+}
+
+} // namespace riceport::runtime
