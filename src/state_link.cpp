@@ -12,9 +12,11 @@
 #include <qrect.h>
 #include <qscreen.h>
 #include <qstring.h>
+#include <qtimer.h>
 
 #include "dispatcher.hpp"
 #include "hypr_options.hpp"
+#include "lua_config.hpp"
 #include "mouse_hook.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -134,6 +136,43 @@ void StateLink::sendDesktops() {
 	    {QStringLiteral("cur"), desktops->currentIndex()},
 	    {QStringLiteral("acc"), desktops->accessorLoaded()},
 	});
+}
+
+void StateLink::sendBinds() {
+	auto* lua = LuaConfig::instance();
+	QCborArray list;
+	for (const auto& bind: lua->binds()) {
+		list.append(QCborMap {
+		    {QStringLiteral("keys"), bind.keys},
+		    {QStringLiteral("desc"), bind.description},
+		    {QStringLiteral("submap"), bind.submap},
+		    {QStringLiteral("handler"), bind.handler},
+		    {QStringLiteral("disp"), bind.dispatcher},
+		    {QStringLiteral("arg"), bind.argument},
+		    {QStringLiteral("fn"), bind.function},
+		    {QStringLiteral("release"), bind.release},
+		    {QStringLiteral("repeat"), bind.repeating},
+		    {QStringLiteral("mouse"), bind.mouse},
+		});
+	}
+	this->send({
+	    {QStringLiteral("t"), QStringLiteral("binds")},
+	    {QStringLiteral("loaded"), lua->loaded()},
+	    {QStringLiteral("path"), LuaConfig::configPath()},
+	    {QStringLiteral("list"), list},
+	});
+}
+
+void StateLink::loadHyprlandConfig() {
+	if (this->hyprlandConfig) {
+		this->sendBinds();
+		return;
+	}
+	this->hyprlandConfig = true;
+	auto* lua = LuaConfig::instance();
+	lua->setBindsChangedCallback([this] { this->sendBinds(); });
+	if (lua->load()) QTimer::singleShot(0, this, [lua] { lua->start(); });
+	this->sendBinds();
 }
 
 void StateLink::publishSetting(const QString& key, bool changed) const {
@@ -322,6 +361,7 @@ void StateLink::attach(Sink sink) {
 	}
 
 	this->sendDesktops();
+	if (this->hyprlandConfig) this->sendBinds();
 	this->shownSent = -2;
 	this->sendShown();
 	this->send({
@@ -385,6 +425,10 @@ void StateLink::handle(const QCborMap& command) {
 		auto panel = panelFrom(command);
 		stack->updatePanel(panel);
 		stack->stack(panel.id);
+	} else if (type == QStringLiteral("hyprConfig")) {
+		this->loadHyprlandConfig();
+	} else if (type == QStringLiteral("luaInvoke")) {
+		LuaConfig::instance()->invoke(static_cast<int>(command.value(QStringLiteral("fn")).toInteger(-1)));
 	} else if (type == QStringLiteral("deskMove")) {
 		VirtualDesktops::instance()->moveWindow(
 		    reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())), // NOLINT

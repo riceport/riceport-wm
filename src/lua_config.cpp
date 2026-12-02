@@ -234,7 +234,7 @@ void LuaConfig::emitEvent(const QString& event) {
 }
 
 void LuaConfig::invoke(int function) {
-	if (this->state == nullptr) return;
+	if (this->state == nullptr || function < 0) return;
 	lua_rawgeti(this->state, LUA_REGISTRYINDEX, function);
 	this->call(0, QStringLiteral("hl.bind callback"));
 }

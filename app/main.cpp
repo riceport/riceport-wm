@@ -6,8 +6,6 @@
 
 #include "hub.hpp"
 #include "pipes.hpp"
-#include "state_channel.hpp"
-#include "supervisor.hpp"
 #include "wm_host.hpp"
 
 namespace {
@@ -98,10 +96,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 	if (!hub.start()) return 3;
 
 	const auto shell = shellCommandLine();
-	if (riceport::state::outOfProcess()) return runWindowManager(shell);
-	if (!shell.empty()) {
-		superviseShell(shell);
-		return 0;
-	}
-	for (;;) Sleep(INFINITE);
+	return runWindowManager(shell);
 }

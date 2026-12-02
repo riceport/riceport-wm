@@ -19,6 +19,7 @@ namespace {
 constexpr qsizetype MAX_FRAME = 64 * 1024 * 1024;
 constexpr qsizetype MAX_OUTBOX = 8192;
 constexpr int RETRY_MS = 250;
+constexpr qint64 SENT_MESSAGE_SLICE_MS = 5;
 
 enum Kind : qint64 {
 	Message = 0,
@@ -39,8 +40,6 @@ QCborMap bodyOf(const QCborMap& envelope) { return envelope.value(QStringLiteral
 } // namespace
 
 QString pipeName() { return QString::fromStdWString(riceport::wm::pipeBase() + L".state"); }
-
-bool outOfProcess() { return qEnvironmentVariableIntValue("RICEPORT_WM_OUT_OF_PROCESS") == 1; }
 
 QByteArray FrameReader::encode(const QCborMap& envelope) {
 	const auto payload = envelope.toCborValue().toCbor();
@@ -210,7 +209,10 @@ QByteArray Client::query(const QCborMap& request, int timeoutMs) {
 		}
 		if (deadline.hasExpired() || !this->isConnected()) break;
 		if (this->socket->bytesAvailable() == 0) {
-			this->socket->waitForReadyRead(static_cast<int>(qMax<qint64>(1, deadline.remainingTime())));
+			MSG sent;
+			PeekMessageW(&sent, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+			const auto slice = qMin<qint64>(SENT_MESSAGE_SLICE_MS, qMax<qint64>(1, deadline.remainingTime()));
+			this->socket->waitForReadyRead(static_cast<int>(slice));
 		}
 		this->reader.append(this->socket->readAll());
 	}

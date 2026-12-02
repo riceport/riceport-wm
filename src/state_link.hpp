@@ -43,6 +43,8 @@ private:
 	void refreshSpecial();
 	void sendShown();
 	void sendDesktops();
+	void sendBinds();
+	void loadHyprlandConfig();
 	void watchSettings(const QString& group);
 	void publishSetting(const QString& key, bool changed) const;
 
@@ -53,6 +55,7 @@ private:
 	QHash<QString, SettingEntry> settings;
 	QSet<QString> settingGroups;
 	bool touchpadWatched = false;
+	bool hyprlandConfig = false;
 };
 
 } // namespace qs::windows

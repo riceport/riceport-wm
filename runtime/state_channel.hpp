@@ -18,7 +18,6 @@ class QTimer;
 namespace riceport::state {
 
 QString pipeName();
-bool outOfProcess();
 
 class FrameReader {
 public:

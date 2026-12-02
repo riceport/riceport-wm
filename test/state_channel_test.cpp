@@ -6,6 +6,7 @@
 #include <qtest.h>
 #include <qthread.h>
 #include <quuid.h>
+#include <windows.h>
 
 #include "state_channel.hpp"
 
@@ -106,6 +107,32 @@ private slots:
 
 		thread.quit();
 		thread.wait();
+	}
+
+	void queriesKeepAnsweringWindowsWhileWaiting() {
+		const auto name = uniqueName();
+		auto* probe = CreateWindowExW(0, L"STATIC", L"probe", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+		QVERIFY(probe != nullptr);
+		QThread thread;
+		auto* server = new state::Server({}, [probe](const QCborMap&) {
+			wchar_t title[16] {};
+			SendMessageW(probe, WM_GETTEXT, 16, reinterpret_cast<LPARAM>(title));
+			return QString::fromWCharArray(title).toUtf8();
+		});
+		server->moveToThread(&thread);
+		QObject::connect(&thread, &QThread::finished, server, &QObject::deleteLater);
+		thread.start();
+		bool listening = false;
+		QMetaObject::invokeMethod(server, [&]() { listening = server->listen(name); }, Qt::BlockingQueuedConnection);
+		QVERIFY(listening);
+
+		state::Client client(name, {});
+		QTRY_VERIFY(client.isConnected());
+		QCOMPARE(client.query(message("title"), 3000), QByteArray("probe"));
+
+		thread.quit();
+		thread.wait();
+		DestroyWindow(probe);
 	}
 
 	void clientReconnectsAfterTheManagerRestarts() {
