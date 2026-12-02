@@ -23,6 +23,7 @@ namespace {
 
 constexpr DWORD WINDOWS_11_BUILD = 22000;
 constexpr std::size_t CRASH_SLOTS = 512;
+constexpr auto LAYERED_MARK = L"RiceportAddedLayered";
 
 std::array<std::atomic<HWND>, CRASH_SLOTS> gSlots {};        // NOLINT
 std::array<std::atomic<HWND>, CRASH_SLOTS> gLayeredSlots {}; // NOLINT
@@ -396,12 +397,15 @@ void DecorationManager::apply(TrackedWindow* window) {
 	auto eligible = !state.foreign && !state.denied && !window->isUwpFrame() && !fullscreen;
 	if (alpha != 255 && eligible) {
 		if (!state.addedLayered) {
-			if (layered(hwnd)) {
+			if (layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {
+				state.addedLayered = true;
+			} else if (layered(hwnd)) {
 				state.foreign = true;
 			} else {
 				SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
 				state.addedLayered = layered(hwnd);
 				state.denied = !state.addedLayered;
+				if (state.addedLayered) SetPropW(hwnd, LAYERED_MARK, reinterpret_cast<HANDLE>(1));
 			}
 		}
 		if (state.addedLayered && (!state.opacity || state.alpha != alpha)
@@ -411,6 +415,9 @@ void DecorationManager::apply(TrackedWindow* window) {
 			state.alpha = alpha;
 		}
 	} else if (state.opacity || state.addedLayered) {
+		DecorationManager::restoreOpacity(hwnd, state);
+	} else if (!state.foreign && layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {
+		state.addedLayered = true;
 		DecorationManager::restoreOpacity(hwnd, state);
 	}
 
@@ -519,6 +526,7 @@ void DecorationManager::restoreOpacity(HWND hwnd, Applied& state) {
 		SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
 		RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
 	}
+	if (state.addedLayered && IsWindow(hwnd)) RemovePropW(hwnd, LAYERED_MARK);
 
 	forgetIn(gLayeredSlots, hwnd);
 	state.opacity = false;
