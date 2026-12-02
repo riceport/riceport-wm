@@ -22,6 +22,8 @@
 #include "touchpad_driver.hpp"
 #include "tiling.hpp"
 #include "virtual_desktops.hpp"
+#include "window_decorations.hpp"
+#include "util.hpp"
 #include "window_tracker.hpp"
 
 namespace qs::windows {
@@ -65,6 +67,12 @@ QCborMap tilingFields(TrackedWindow* window) {
 }
 
 } // namespace
+
+void StateLink::restoreForCrash() {
+	DecorationManager::restoreForCrash();
+	TilingManager::restoreForCrash();
+	Scratchpad::restoreForCrash();
+}
 
 StateLink* StateLink::instance() {
 	static auto* link = new StateLink(); // NOLINT
@@ -110,6 +118,22 @@ void StateLink::sendShown() {
 	if (shown == this->shownSent) return;
 	this->shownSent = shown;
 	this->send({{QStringLiteral("t"), QStringLiteral("shown")}, {QStringLiteral("i"), shown}});
+}
+
+void StateLink::sendDesktops() {
+	static const GUID null {};
+	auto* desktops = VirtualDesktops::instance();
+	QCborArray list;
+	for (const auto& desktop: desktops->desktops()) {
+		const auto id = IsEqualGUID(desktop.id, null) ? QString() : VirtualDesktops::guidToString(desktop.id);
+		list.append(QCborArray {id, desktop.name});
+	}
+	this->send({
+	    {QStringLiteral("t"), QStringLiteral("desktops")},
+	    {QStringLiteral("list"), list},
+	    {QStringLiteral("cur"), desktops->currentIndex()},
+	    {QStringLiteral("acc"), desktops->accessorLoaded()},
+	});
 }
 
 void StateLink::publishSetting(const QString& key, bool changed) const {
@@ -224,6 +248,7 @@ void StateLink::watch(TrackedWindow* window) {
 
 void StateLink::attach(Sink sink) {
 	auto first = !this->sink;
+	addCrashRestorer(&StateLink::restoreForCrash);
 	this->sink = std::move(sink);
 	auto* tracker = WindowTracker::instance();
 	auto* desktops = VirtualDesktops::instance();
@@ -261,6 +286,9 @@ void StateLink::attach(Sink sink) {
 			});
 		});
 
+		QObject::connect(desktops, &VirtualDesktops::desktopsChanged, this, &StateLink::sendDesktops);
+		QObject::connect(desktops, &VirtualDesktops::currentChanged, this, &StateLink::sendDesktops);
+		QObject::connect(desktops, &VirtualDesktops::accessorReady, this, &StateLink::sendDesktops);
 		QObject::connect(desktops, &VirtualDesktops::currentChanged, this, &StateLink::sendShown);
 		QObject::connect(desktops, &VirtualDesktops::shownChanged, this, &StateLink::sendShown);
 
@@ -293,6 +321,7 @@ void StateLink::attach(Sink sink) {
 		});
 	}
 
+	this->sendDesktops();
 	this->shownSent = -2;
 	this->sendShown();
 	this->send({
@@ -316,6 +345,13 @@ QByteArray StateLink::query(const QCborMap& command) {
 		return hypr::keyword(name, command.value(QStringLiteral("value")).toString());
 	}
 	if (type == QStringLiteral("reload")) return hypr::reloadOptions();
+	const auto hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())); // NOLINT
+	const auto answer = [](bool value) { return value ? QByteArrayLiteral("1") : QByteArrayLiteral("0"); };
+	if (type == QStringLiteral("deskOnCurrent")) return answer(VirtualDesktops::instance()->isWindowOnCurrent(hwnd));
+	if (type == QStringLiteral("deskPinned")) return answer(VirtualDesktops::instance()->isWindowPinned(hwnd));
+	if (type == QStringLiteral("deskPin")) {
+		return answer(VirtualDesktops::instance()->pinWindow(hwnd, command.value(QStringLiteral("v")).toBool()));
+	}
 	return "unknown request";
 }
 
@@ -349,6 +385,11 @@ void StateLink::handle(const QCborMap& command) {
 		auto panel = panelFrom(command);
 		stack->updatePanel(panel);
 		stack->stack(panel.id);
+	} else if (type == QStringLiteral("deskMove")) {
+		VirtualDesktops::instance()->moveWindow(
+		    reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())), // NOLINT
+		    command.value(QStringLiteral("i")).toInteger()
+		);
 	} else if (type == QStringLiteral("fullscreenApp")) {
 		PanelStack::instance()->setFullscreenAppActive(command.value(QStringLiteral("v")).toBool());
 	} else if (type == QStringLiteral("watchSettings")) {

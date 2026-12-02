@@ -11,9 +11,26 @@ namespace qs::windows::keys {
 
 namespace {
 
-std::atomic<bool> gSuperChord = false;        // NOLINT
-std::atomic<DWORD> gLastPress = 0;            // NOLINT
-std::atomic<HWND> gPressForeground = nullptr; // NOLINT
+struct SharedState {
+	std::atomic<std::uint32_t> superChord;
+	std::atomic<std::uint32_t> lastPress;
+	std::atomic<std::uint64_t> pressForeground;
+};
+
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
+
+SharedState& state() {
+	static SharedState* shared = [] {
+		auto* mapping = CreateFileMappingW(
+		    INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SharedState), L"Local\\RiceportKeyState"
+		);
+		void* view = mapping == nullptr ? nullptr : MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedState));
+		if (view != nullptr) return static_cast<SharedState*>(view);
+		static SharedState local {};
+		return &local;
+	}();
+	return *shared;
+}
 
 bool isDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
@@ -131,17 +148,20 @@ bool sendChord(uint8_t mods, uint8_t vk, int times) {
 	return SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT)) == inputs.size();
 }
 
-void noteSuperChord() { gSuperChord.store(true); }
-void clearSuperChord() { gSuperChord.store(false); }
-bool superChord() { return gSuperChord.load(); }
+void noteSuperChord() { state().superChord.store(1); }
+void clearSuperChord() { state().superChord.store(0); }
+bool superChord() { return state().superChord.load() != 0; }
 
 void notePress(DWORD eventTime) {
-	gPressForeground.store(GetForegroundWindow(), std::memory_order_relaxed);
-	gLastPress.store(eventTime == 0 ? 1 : eventTime, std::memory_order_relaxed);
+	auto foreground = reinterpret_cast<std::uintptr_t>(GetForegroundWindow()); // NOLINT
+	state().pressForeground.store(foreground, std::memory_order_relaxed);
+	state().lastPress.store(eventTime == 0 ? 1 : eventTime, std::memory_order_relaxed);
 }
 
-DWORD lastPressTime() { return gLastPress.load(std::memory_order_relaxed); }
+DWORD lastPressTime() { return state().lastPress.load(std::memory_order_relaxed); }
 
-HWND lastPressForeground() { return gPressForeground.load(std::memory_order_relaxed); }
+HWND lastPressForeground() {
+	return reinterpret_cast<HWND>(static_cast<std::uintptr_t>(state().pressForeground.load(std::memory_order_relaxed))); // NOLINT
+}
 
 } // namespace qs::windows::keys

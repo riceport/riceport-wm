@@ -296,7 +296,22 @@ bool forceForegroundWindow(HWND hwnd) {
 namespace {
 
 std::atomic<DWORD> shellProcess = 0; // NOLINT
+constexpr int MAX_CRASH_RESTORERS = 8;
+std::atomic<void (*)()> crashRestorers[MAX_CRASH_RESTORERS] {}; // NOLINT
 
+}
+
+void addCrashRestorer(void (*restore)()) {
+	for (auto& slot: crashRestorers) {
+		void (*empty)() = nullptr;
+		if (slot.load() == restore || slot.compare_exchange_strong(empty, restore)) return;
+	}
+}
+
+void runCrashRestorers() {
+	for (auto& slot: crashRestorers) {
+		if (auto* restore = slot.load()) restore();
+	}
 }
 
 void setShellProcess(DWORD pid) { shellProcess.store(pid); }

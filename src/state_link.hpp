@@ -24,6 +24,7 @@ public:
 	using Sink = std::function<void(const QCborMap&)>;
 
 	static StateLink* instance();
+	static void restoreForCrash();
 
 	void attach(Sink sink);
 	void handle(const QCborMap& command);
@@ -41,6 +42,7 @@ private:
 	void refreshAllTiling();
 	void refreshSpecial();
 	void sendShown();
+	void sendDesktops();
 	void watchSettings(const QString& group);
 	void publishSetting(const QString& key, bool changed) const;
 

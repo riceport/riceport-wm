@@ -61,6 +61,8 @@ void runLauncher(std::function<void()> task);
 
 DWORD windowsBuild();
 
+void addCrashRestorer(void (*restore)());
+void runCrashRestorers();
 void setShellProcess(DWORD pid);
 [[nodiscard]] bool isRiceportProcess(DWORD pid);
 [[nodiscard]] bool isOwnProcessWindow(HWND hwnd);

@@ -1,6 +1,9 @@
 #include "wm_host.hpp"
 
 #include <atomic>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
 #include <functional>
 #include <thread>
 #include <utility>
@@ -77,12 +80,32 @@ private:
 	Send send;
 };
 
+std::atomic<bool> crashing = false; // NOLINT
+
+[[noreturn]] void restoreAndExit() {
+	if (!crashing.exchange(true)) qs::windows::runCrashRestorers();
+	TerminateProcess(GetCurrentProcess(), 1);
+	for (;;) Sleep(INFINITE);
+}
+
+LONG WINAPI crashFilter(EXCEPTION_POINTERS*) { restoreAndExit(); }
+
+void installCrashHandler() {
+	SetUnhandledExceptionFilter(&crashFilter);
+	std::set_terminate([] { restoreAndExit(); });
+	std::signal(SIGABRT, [](int) { restoreAndExit(); });
+	_set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
+		restoreAndExit();
+	});
+}
+
 } // namespace
 
 int runWindowManager(const std::wstring& shellCommandLine) {
 	int argc = 1;
 	char name[] = "riceport-wm";
 	char* argv[] = {name, nullptr};
+	installCrashHandler();
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setQuitOnLastWindowClosed(false);
 
