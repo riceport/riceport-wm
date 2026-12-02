@@ -100,7 +100,7 @@ bool guidIsNull(const GUID& guid) {
 bool isOwnWindow(HWND hwnd) {
 	DWORD pid = 0;
 	GetWindowThreadProcessId(hwnd, &pid);
-	return pid == GetCurrentProcessId();
+	return isRiceportProcess(pid);
 }
 
 } // namespace

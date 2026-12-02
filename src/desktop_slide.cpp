@@ -29,6 +29,7 @@
 #include "scratchpad.hpp"
 #include "tiling.hpp"
 #include "touchpad_swipe.hpp"
+#include "util.hpp"
 #include "virtual_desktops.hpp"
 #include "window_motion.hpp"
 #include "window_tracker.hpp"
@@ -152,7 +153,7 @@ QList<HWND> topLevelWindows() {
 bool ownWindow(HWND hwnd) {
 	DWORD pid = 0;
 	GetWindowThreadProcessId(hwnd, &pid);
-	return pid == GetCurrentProcessId();
+	return isRiceportProcess(pid);
 }
 
 bool ownAppWindow(HWND hwnd) {

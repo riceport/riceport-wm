@@ -293,11 +293,24 @@ bool forceForegroundWindow(HWND hwnd) {
 	return ok;
 }
 
+namespace {
+
+std::atomic<DWORD> shellProcess = 0; // NOLINT
+
+}
+
+void setShellProcess(DWORD pid) { shellProcess.store(pid); }
+
+bool isRiceportProcess(DWORD pid) {
+	if (pid == 0) return false;
+	return pid == GetCurrentProcessId() || pid == shellProcess.load();
+}
+
 bool isOwnProcessWindow(HWND hwnd) {
 	if (hwnd == nullptr) return false;
 	DWORD pid = 0;
 	GetWindowThreadProcessId(hwnd, &pid);
-	return pid == GetCurrentProcessId();
+	return isRiceportProcess(pid);
 }
 
 namespace {

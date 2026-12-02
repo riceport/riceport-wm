@@ -82,7 +82,7 @@ constexpr qint64 EARLY_PARK_SAFETY_MS = 5000;
 bool coversEarly(HWND hwnd) {
 	DWORD pid = 0;
 	GetWindowThreadProcessId(hwnd, &pid);
-	if (pid == GetCurrentProcessId()) return false;
+	if (isRiceportProcess(pid)) return false;
 	return parking::parkable(hwnd);
 }
 

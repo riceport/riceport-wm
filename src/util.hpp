@@ -61,6 +61,8 @@ void runLauncher(std::function<void()> task);
 
 DWORD windowsBuild();
 
+void setShellProcess(DWORD pid);
+[[nodiscard]] bool isRiceportProcess(DWORD pid);
 [[nodiscard]] bool isOwnProcessWindow(HWND hwnd);
 [[nodiscard]] bool isMoreElevated(HWND hwnd);
 [[nodiscard]] bool isProcessElevated(DWORD pid);

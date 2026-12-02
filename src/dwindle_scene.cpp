@@ -673,7 +673,7 @@ HWND backdropFor(const QRect& work, HWND host, HWND skip) {
 			continue;
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);
-		if (pid == GetCurrentProcessId() && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+		if (isRiceportProcess(pid) && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
 			return hwnd;
 		if (hwnd == GetShellWindow()) found = hwnd;
 	}
@@ -744,7 +744,7 @@ bool Scene::addUnderlay(const QList<DwindleTile>& plan) {
 		if (std::ranges::any_of(plan, [hwnd](const auto& tile) { return tile.window == hwnd; })) continue;
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);
-		if (pid == GetCurrentProcessId()) continue;
+		if (isRiceportProcess(pid)) continue;
 		RECT raw {};
 		if (!GetWindowRect(hwnd, &raw)) continue;
 		const QRect bounds(raw.left, raw.top, raw.right - raw.left, raw.bottom - raw.top);
