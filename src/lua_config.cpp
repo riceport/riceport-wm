@@ -241,7 +241,7 @@ void LuaConfig::invoke(int function) {
 
 void LuaConfig::spawn(const QString& command) const {
 	if (command.trimmed().isEmpty()) return;
-	if (startsShell(command)) {
+	if (!this->mStartsShell && startsShell(command)) {
 		qCInfo(logLua) << "Shell already hosts the window manager; not starting" << command;
 		return;
 	}

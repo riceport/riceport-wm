@@ -23,6 +23,7 @@ public:
 	using Forward = std::function<std::string(const std::string&)>;
 	using Local = std::function<std::string(const std::string&, const Forward&)>;
 	void setLocal(Local answer);
+	void serveAlso(const std::wstring& requestName, const std::wstring& eventName);
 
 private:
 	struct Subscriber {
@@ -33,8 +34,8 @@ private:
 		bool closed = false;
 	};
 
-	void acceptEvents();
-	void acceptRequests();
+	void acceptEvents(const std::wstring& name);
+	void acceptRequests(const std::wstring& name);
 	void acceptProvider();
 	void acceptProviderInput();
 	void serveRequest(HANDLE pipe);

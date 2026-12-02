@@ -13,6 +13,7 @@
 
 #include <qcbormap.h>
 #include <qcoreapplication.h>
+#include <qdir.h>
 #include <qguiapplication.h>
 #include <qlogging.h>
 #include <qprocess.h>
@@ -20,6 +21,7 @@
 
 #include "hub.hpp"
 #include "hypr_model.hpp"
+#include "lua_config.hpp"
 #include "runtime.hpp"
 #include "shell_bridge.hpp"
 #include "state_channel.hpp"
@@ -47,16 +49,14 @@ public:
 	bool isShellWindow(HWND hwnd) override {
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);
-		return pid != 0 && pid == this->shellPid.load();
+		return pid != 0 && pid != GetCurrentProcessId() && qs::windows::isRiceportProcess(pid);
 	}
 
 	void triggerGlobal(const QString& name) override {
 		this->send({{QStringLiteral("t"), QStringLiteral("global")}, {QStringLiteral("name"), name}});
 	}
 
-	void exec(const QString& commandLine) override {
-		this->send({{QStringLiteral("t"), QStringLiteral("exec")}, {QStringLiteral("line"), commandLine}});
-	}
+	void exec(const QString& commandLine) override { this->spawn(commandLine, {}, false); }
 
 	void screenZoom(const QString& action) override {
 		this->send({{QStringLiteral("t"), QStringLiteral("screenZoom")}, {QStringLiteral("action"), action}});
@@ -109,6 +109,18 @@ void installCrashHandler() {
 	});
 }
 
+void serveHyprlandSockets(Hub& hub) {
+	const auto signature = runtime::environmentValue(QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE"));
+	const auto runtimeDir = runtime::environmentValue(QStringLiteral("XDG_RUNTIME_DIR"));
+	if (signature.isEmpty() || runtimeDir.isEmpty()) return;
+	const auto directory = runtimeDir + QStringLiteral("/hypr/") + signature;
+	QDir().mkpath(directory);
+	const auto pipe = [&directory](const char* socket) {
+		return (QStringLiteral("\\\\.\\pipe\\") + directory + QString::fromLatin1(socket)).toStdWString();
+	};
+	hub.serveAlso(pipe("/.socket.sock"), pipe("/.socket2.sock"));
+}
+
 std::string answerHyprland(qs::windows::HyprModel* model, const std::string& text, const Hub::Forward& forward) {
 	std::string result;
 	for (const auto& command: qs::windows::HyprModel::split(QString::fromStdString(text))) {
@@ -131,7 +143,7 @@ std::string answerHyprland(qs::windows::HyprModel* model, const std::string& tex
 
 } // namespace
 
-int runWindowManager(Hub& hub, const std::wstring& shellCommandLine) {
+int runWindowManager(Hub& hub, const std::wstring& shellCommandLine, bool session) {
 	int argc = 1;
 	char name[] = "riceport-wm";
 	char* argv[] = {name, nullptr};
@@ -173,6 +185,11 @@ int runWindowManager(Hub& hub, const std::wstring& shellCommandLine) {
 	hub.setLocal([model](const std::string& text, const Hub::Forward& forward) {
 		return answerHyprland(model, text, forward);
 	});
+	serveHyprlandSockets(hub);
+	if (session) {
+		qs::windows::LuaConfig::instance()->setStartsShell(true);
+		link->loadHyprlandConfig();
+	}
 
 	if (!shellCommandLine.empty()) {
 		std::thread([shellCommandLine]() {

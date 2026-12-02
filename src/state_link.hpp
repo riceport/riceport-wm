@@ -27,6 +27,7 @@ public:
 	static void restoreForCrash();
 
 	void attach(Sink sink);
+	void loadHyprlandConfig();
 	void handle(const QCborMap& command);
 	[[nodiscard]] QByteArray query(const QCborMap& command);
 
@@ -44,7 +45,6 @@ private:
 	void sendShown();
 	void sendDesktops();
 	void sendBinds();
-	void loadHyprlandConfig();
 	void watchSettings(const QString& group);
 	void publishSetting(const QString& key, bool changed) const;
 

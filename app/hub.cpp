@@ -54,8 +54,8 @@ bool Hub::start() {
 	auto* probe = createServerPipe(requestPipe(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE);
 	if (probe == INVALID_HANDLE_VALUE) return false;
 	CloseHandle(probe);
-	std::thread([this] { this->acceptRequests(); }).detach();
-	std::thread([this] { this->acceptEvents(); }).detach();
+	std::thread([this] { this->acceptRequests(requestPipe()); }).detach();
+	std::thread([this] { this->acceptEvents(eventPipe()); }).detach();
 	std::thread([this] { this->acceptProvider(); }).detach();
 	std::thread([this] { this->acceptProviderInput(); }).detach();
 	return true;
@@ -106,9 +106,14 @@ std::string Hub::forward(const std::string& text) {
 	return reply;
 }
 
-void Hub::acceptEvents() {
+void Hub::serveAlso(const std::wstring& requestName, const std::wstring& eventName) {
+	std::thread([this, requestName] { this->acceptRequests(requestName); }).detach();
+	std::thread([this, eventName] { this->acceptEvents(eventName); }).detach();
+}
+
+void Hub::acceptEvents(const std::wstring& name) {
 	for (;;) {
-		auto* pipe = acceptOne(eventPipe(), PIPE_ACCESS_OUTBOUND);
+		auto* pipe = acceptOne(name, PIPE_ACCESS_OUTBOUND);
 		if (pipe == INVALID_HANDLE_VALUE) {
 			Sleep(500);
 			continue;
@@ -138,9 +143,9 @@ void Hub::writeSubscriber(const std::shared_ptr<Subscriber>& subscriber) {
 	CloseHandle(subscriber->pipe);
 }
 
-void Hub::acceptRequests() {
+void Hub::acceptRequests(const std::wstring& name) {
 	for (;;) {
-		auto* pipe = acceptOne(requestPipe(), PIPE_ACCESS_DUPLEX);
+		auto* pipe = acceptOne(name, PIPE_ACCESS_DUPLEX);
 		if (pipe == INVALID_HANDLE_VALUE) {
 			Sleep(500);
 			continue;

@@ -1,6 +1,7 @@
 #include <qcbormap.h>
 #include <qcoreapplication.h>
 #include <qcborvalue.h>
+#include <qlocalsocket.h>
 #include <qlist.h>
 #include <qsignalspy.h>
 #include <qtest.h>
@@ -171,6 +172,19 @@ private slots:
 		server.send(message("only-new"));
 		QTRY_COMPARE(atNew.size(), 1);
 		QCOMPARE(atOld.size(), 0);
+	}
+
+	void hyprlandSocketPathsBecomePipes() {
+		const auto path = QStringLiteral("C:\\riceport-test\\run\\hypr\\") + QUuid::createUuid().toString(QUuid::WithoutBraces)
+		                + QStringLiteral("/.socket.sock");
+		const auto pipe = (QStringLiteral("\\\\.\\pipe\\") + path).toStdWString();
+		auto* server = CreateNamedPipeW(pipe.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, nullptr);
+		QVERIFY(server != INVALID_HANDLE_VALUE);
+		QLocalSocket socket;
+		socket.connectToServer(path);
+		QVERIFY(socket.waitForConnected(2000));
+		socket.disconnectFromServer();
+		CloseHandle(server);
 	}
 
 	void pipeNameFollowsTheHyprlandSockets() {

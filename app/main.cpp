@@ -96,5 +96,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 	if (!hub.start()) return 3;
 
 	const auto shell = shellCommandLine();
-	return runWindowManager(hub, shell);
+	const auto attached = mode == L"--attached";
+	return runWindowManager(hub, shell, !attached && shell.empty());
 }

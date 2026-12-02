@@ -39,6 +39,7 @@ public:
 	Q_DISABLE_COPY_MOVE(LuaConfig);
 
 	[[nodiscard]] static QString configPath();
+	void setStartsShell(bool startsShell) { this->mStartsShell = startsShell; }
 	bool load();
 	void start();
 	void reload();
@@ -88,6 +89,7 @@ private:
 	static bool pushDispatcherFunction(lua_State* L, int index);
 
 	lua_State* state = nullptr;
+	bool mStartsShell = false;
 	bool started = false;
 	bool starting = false;
 	QString currentSubmap;

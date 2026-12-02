@@ -4,12 +4,14 @@
 #include <cmath>
 #include <utility>
 
+#include <qfileinfo.h>
 #include <qguiapplication.h>
 #include <qjsondocument.h>
 #include <qstringlist.h>
 #include <qt_windows.h>
 
 #include "dispatcher.hpp"
+#include "lua_config.hpp"
 #include "hypr_options.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
@@ -587,6 +589,11 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		if (!GetCursorPos(&position)) return QByteArray("could not read cursor position");
 		if (!json) return QByteArray::number(position.x) + ", " + QByteArray::number(position.y);
 		return render(command, QJsonObject {{"x", static_cast<int>(position.x)}, {"y", static_cast<int>(position.y)}}, true);
+	}
+	if (command == "status") {
+		const auto provider = QFileInfo::exists(LuaConfig::configPath()) ? QStringLiteral("lua") : QStringLiteral("hyprlang");
+		if (!json) return "configProvider: " + provider.toUtf8();
+		return render(command, QJsonObject {{"configProvider", provider}}, true);
 	}
 	if (command == "devices") {
 		const auto keys = this->keyboard();
