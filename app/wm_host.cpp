@@ -4,7 +4,10 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <chrono>
 #include <functional>
+#include <future>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -15,6 +18,8 @@
 #include <qprocess.h>
 #include <qstring.h>
 
+#include "hub.hpp"
+#include "hypr_model.hpp"
 #include "runtime.hpp"
 #include "shell_bridge.hpp"
 #include "state_channel.hpp"
@@ -27,10 +32,13 @@ namespace riceport::wm {
 namespace {
 
 using Send = std::function<void(const QCborMap&)>;
+using Broadcast = std::function<void(const QByteArray&, const QByteArray&)>;
+
+constexpr auto LOCAL_ANSWER_TIMEOUT = std::chrono::seconds(2);
 
 class HostBridge final: public qs::windows::ShellBridge {
 public:
-	explicit HostBridge(Send send): send(std::move(send)) {}
+	HostBridge(Send send, Broadcast broadcast): send(std::move(send)), broadcast(std::move(broadcast)) {}
 
 	void noteWindowExe(const QString& appId, const QString& exePath) override {
 		this->send({{QStringLiteral("t"), QStringLiteral("windowExe")}, {QStringLiteral("app"), appId}, {QStringLiteral("exe"), exePath}});
@@ -59,6 +67,7 @@ public:
 	}
 
 	void publishEvent(const QByteArray& name, const QByteArray& data) override {
+		this->broadcast(name, data);
 		this->send({{QStringLiteral("t"), QStringLiteral("event")}, {QStringLiteral("name"), name}, {QStringLiteral("data"), data}});
 	}
 
@@ -78,6 +87,7 @@ public:
 
 private:
 	Send send;
+	Broadcast broadcast;
 };
 
 std::atomic<bool> crashing = false; // NOLINT
@@ -99,9 +109,29 @@ void installCrashHandler() {
 	});
 }
 
+std::string answerHyprland(qs::windows::HyprModel* model, const std::string& text, const Hub::Forward& forward) {
+	std::string result;
+	for (const auto& command: qs::windows::HyprModel::split(QString::fromStdString(text))) {
+		auto promise = std::make_shared<std::promise<std::optional<QByteArray>>>();
+		auto future = promise->get_future();
+		QMetaObject::invokeMethod(model, [model, command, promise] { promise->set_value(model->answer(command)); }, Qt::QueuedConnection);
+		std::string reply;
+		if (future.wait_for(LOCAL_ANSWER_TIMEOUT) != std::future_status::ready) {
+			reply = "window manager did not answer";
+		} else if (auto local = future.get()) {
+			reply = local->toStdString();
+		} else {
+			reply = forward((command.json ? "j/" : "") + command.text.toStdString());
+		}
+		if (!result.empty()) result += "\n\n";
+		result += reply;
+	}
+	return result;
+}
+
 } // namespace
 
-int runWindowManager(const std::wstring& shellCommandLine) {
+int runWindowManager(Hub& hub, const std::wstring& shellCommandLine) {
 	int argc = 1;
 	char name[] = "riceport-wm";
 	char* argv[] = {name, nullptr};
@@ -122,7 +152,12 @@ int runWindowManager(const std::wstring& shellCommandLine) {
 	    &app
 	);
 	const auto toShell = [server](const QCborMap& message) { server->send(message); };
-	auto* bridge = new HostBridge(toShell);
+	const auto toSubscribers = [&hub](const QByteArray& name, const QByteArray& data) {
+		auto line = name + ">>" + data;
+		line.replace('\n', ' ');
+		hub.broadcast(line.toStdString());
+	};
+	auto* bridge = new HostBridge(toShell, toSubscribers);
 	qs::windows::ShellBridge::install(bridge);
 
 	QObject::connect(server, &state::Server::clientConnected, &app, [server, bridge, link, toShell]() {
@@ -133,6 +168,11 @@ int runWindowManager(const std::wstring& shellCommandLine) {
 	});
 	if (!server->listen(state::pipeName())) return 4;
 	link->attach(toShell);
+
+	auto* model = new qs::windows::HyprModel(toSubscribers, &app);
+	hub.setLocal([model](const std::string& text, const Hub::Forward& forward) {
+		return answerHyprland(model, text, forward);
+	});
 
 	if (!shellCommandLine.empty()) {
 		std::thread([shellCommandLine]() {

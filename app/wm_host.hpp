@@ -4,6 +4,8 @@
 
 namespace riceport::wm {
 
-int runWindowManager(const std::wstring& shellCommandLine);
+class Hub;
+
+int runWindowManager(Hub& hub, const std::wstring& shellCommandLine);
 
 } // namespace riceport::wm

@@ -1,0 +1,539 @@
+#include "hypr_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include <qguiapplication.h>
+#include <qjsondocument.h>
+#include <qstringlist.h>
+#include <qt_windows.h>
+
+#include "dispatcher.hpp"
+#include "hypr_options.hpp"
+#include "scratchpad.hpp"
+#include "tiling.hpp"
+#include "util.hpp"
+#include "virtual_desktops.hpp"
+#include "window_tracker.hpp"
+
+namespace qs::windows {
+
+namespace {
+
+constexpr int TITLE_EVENT_MS = 200;
+constexpr int GEOMETRY_EVENT_MS = 500;
+constexpr int CURSOR_POLL_MS = 100;
+constexpr qint32 SPECIAL_ID = -98;
+constexpr QLatin1StringView BatchPrefix("[[BATCH]]");
+
+QByteArray hex(TrackedWindow* window) { return QByteArray::number(window->address(), 16); }
+
+QStringList batchCommands(QStringView text) {
+	QStringList commands;
+	QString command;
+	for (qsizetype i = 0; i < text.size(); ++i) {
+		const auto ch = text.at(i);
+		if (ch == u'\\' && i + 1 < text.size() && (text.at(i + 1) == u';' || text.at(i + 1) == u'\\')) {
+			command += text.at(++i);
+		} else if (ch == u';') {
+			commands.append(std::exchange(command, QString {}));
+		} else {
+			command += ch;
+		}
+	}
+	commands.append(command);
+	return commands;
+}
+
+QString fieldText(const QJsonValue& value) {
+	if (value.isArray() || value.isObject()) {
+		return QString::fromUtf8(QJsonDocument::fromVariant(value.toVariant()).toJson(QJsonDocument::Compact));
+	}
+	return value.toVariant().toString();
+}
+
+QString describe(const QString& command, const QJsonObject& object) {
+	if (object.isEmpty()) return {};
+	QString text;
+	if (command == "clients" || command == "activewindow") {
+		auto address = object.value("address").toString();
+		if (address.startsWith("0x")) address.remove(0, 2);
+		text = QStringLiteral("Window %1 -> %2:\n").arg(address, object.value("title").toString());
+	} else if (command == "workspaces" || command == "activeworkspace") {
+		text = QStringLiteral("workspace ID %1 (%2) on monitor %3:\n")
+		           .arg(fieldText(object.value("id")), object.value("name").toString(), object.value("monitor").toString());
+	} else if (command == "monitors") {
+		text = QStringLiteral("Monitor %1 (ID %2):\n").arg(object.value("name").toString(), fieldText(object.value("id")));
+	}
+	for (auto it = object.begin(); it != object.end(); ++it) {
+		text += QStringLiteral("\t%1: %2\n").arg(it.key(), fieldText(it.value()));
+	}
+	return text;
+}
+
+QByteArray render(const QString& command, const QJsonObject& object, bool json) {
+	return json ? QJsonDocument(object).toJson(QJsonDocument::Compact) : describe(command, object).toUtf8();
+}
+
+QByteArray render(const QString& command, const QJsonArray& objects, bool json) {
+	if (json) return QJsonDocument(objects).toJson(QJsonDocument::Compact);
+	QStringList records;
+	for (const auto& entry: objects) records.append(describe(command, entry.toObject()));
+	return records.join(u'\n').toUtf8();
+}
+
+QJsonArray pair(int a, int b) { return QJsonArray {a, b}; }
+
+} // namespace
+
+HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish(std::move(publish)) {
+	auto* tracker = WindowTracker::instance();
+	auto* desktops = VirtualDesktops::instance();
+	auto* scratchpad = Scratchpad::instance();
+
+	this->titleTimer.setSingleShot(true);
+	this->titleTimer.setInterval(TITLE_EVENT_MS);
+	QObject::connect(&this->titleTimer, &QTimer::timeout, this, &HyprModel::emitTitles);
+	this->geometryTimer.setSingleShot(true);
+	QObject::connect(&this->geometryTimer, &QTimer::timeout, this, [this] { this->publishEvent("windowgeometry", ""); });
+	this->cursorTimer.setInterval(CURSOR_POLL_MS);
+	QObject::connect(&this->cursorTimer, &QTimer::timeout, this, &HyprModel::pollCursorMonitor);
+
+	QObject::connect(tracker, &WindowTracker::windowAdded, this, &HyprModel::onWindowAdded);
+	QObject::connect(tracker, &WindowTracker::windowRemoved, this, &HyprModel::onWindowRemoved);
+	QObject::connect(tracker, &WindowTracker::activeWindowChanged, this, &HyprModel::onActiveWindowChanged);
+	QObject::connect(tracker, &WindowTracker::moveSizeEnded, this, [this] { this->geometryAfterFlush = true; });
+	QObject::connect(tracker, &WindowTracker::flushed, this, [this] {
+		if (!std::exchange(this->geometryAfterFlush, false)) return;
+		this->scheduleGeometry(true);
+	});
+	QObject::connect(desktops, &VirtualDesktops::desktopsChanged, this, &HyprModel::syncWorkspaces);
+	QObject::connect(desktops, &VirtualDesktops::currentChanged, this, &HyprModel::onCurrentDesktopChanged);
+	QObject::connect(desktops, &VirtualDesktops::shownChanged, this, &HyprModel::onCurrentDesktopChanged);
+	QObject::connect(scratchpad, &Scratchpad::membershipChanged, this, [this] { this->publishEvent("scratchpad", ""); });
+	QObject::connect(scratchpad, &Scratchpad::shownChanged, this, [this, scratchpad] {
+		const auto name = this->monitorName(this->mFocusedMonitor);
+		if (scratchpad->shown()) {
+			this->publishEvent("activespecial", "special:special," + name);
+			this->publishEvent("activespecialv2", "-98,special:special," + name);
+		} else {
+			this->publishEvent("activespecial", "," + name);
+			this->publishEvent("activespecialv2", ",," + name);
+		}
+	});
+	if (auto* app = qobject_cast<QGuiApplication*>(QGuiApplication::instance())) {
+		QObject::connect(app, &QGuiApplication::screenAdded, this, [this] { this->syncMonitors(true); });
+		QObject::connect(app, &QGuiApplication::screenRemoved, this, [this] { this->syncMonitors(true); });
+	}
+
+	this->syncMonitors(false);
+	this->syncWorkspaces();
+	this->lastFocusedWorkspace = this->focusedWorkspace();
+	for (auto* window: tracker->windows()) {
+		this->focusOrder.append(window);
+		this->lastWorkspace.insert(window, this->workspaceOf(window));
+		this->watch(window);
+	}
+	this->sortFocusByStacking();
+	this->lastActive = tracker->activeWindow();
+	if (this->lastActive != nullptr) this->focusOrder.move(std::max<qsizetype>(0, this->focusOrder.indexOf(this->lastActive)), 0);
+	this->syncVisibleWorkspaces(false);
+	this->cursorTimer.start();
+}
+
+qint32 HyprModel::focusedWorkspace() const {
+	const auto shown = VirtualDesktops::instance()->shownIndex();
+	return shown < 0 ? -1 : static_cast<qint32>(shown + 1);
+}
+
+qint32 HyprModel::workspaceOf(TrackedWindow* window) const {
+	if (Scratchpad::instance()->contains(window)) return SPECIAL_ID;
+	const auto desktop = window->desktop();
+	return desktop < 0 ? this->focusedWorkspace() : desktop + 1;
+}
+
+QString HyprModel::workspaceName(qint32 id) const {
+	if (id == SPECIAL_ID) return QStringLiteral("special:special");
+	if (id < 1 || id > this->names.size()) return {};
+	return this->names.at(id - 1);
+}
+
+QByteArray HyprModel::monitorName(QScreen* screen) const { return screen == nullptr ? QByteArray() : screen->name().toUtf8(); }
+
+QJsonObject HyprModel::client(TrackedWindow* window) const {
+	const auto rect = window->rect();
+	const auto fullscreen = window->fullscreen() ? 2 : (window->maximized() ? 1 : 0);
+	auto* tiling = TilingManager::active();
+	const auto tiled = tiling == nullptr ? -1 : (tiling->isTiled(window) ? 1 : 0);
+	const auto floating = tiled >= 0 ? tiled == 0 : fullscreen == 0;
+	const auto overview = tiled >= 0 && fullscreen == 0 ? tiling->overviewTileRect(window) : QRect();
+	const auto id = this->workspaceOf(window);
+	auto* screen = window->screen();
+	const auto monitorIndex = screen == nullptr ? -1 : static_cast<int>(QGuiApplication::screens().indexOf(screen));
+	return {
+	    {"address", QString::fromLatin1("0x" + hex(window))},
+	    {"mapped", true},
+	    {"hidden", false},
+	    {"at", pair(rect.x(), rect.y())},
+	    {"size", pair(rect.width(), rect.height())},
+	    {"overviewAt", overview.isEmpty() ? QJsonArray() : pair(overview.x(), overview.y())},
+	    {"overviewSize", overview.isEmpty() ? QJsonArray() : pair(overview.width(), overview.height())},
+	    {"workspace", QJsonObject {{"id", id}, {"name", this->workspaceName(id)}}},
+	    {"floating", floating},
+	    {"pseudo", false},
+	    {"monitor", monitorIndex},
+	    {"class", window->appId()},
+	    {"title", window->title()},
+	    {"initialClass", window->appId()},
+	    {"initialTitle", window->title()},
+	    {"pid", static_cast<int>(window->pid())},
+	    {"xwayland", false},
+	    {"pinned", false},
+	    {"fullscreen", fullscreen},
+	    {"fullscreenClient", fullscreen},
+	    {"grouped", QJsonArray {}},
+	    {"tags", id == SPECIAL_ID ? QJsonArray {QStringLiteral("special")} : QJsonArray {}},
+	    {"swallowing", "0x0"},
+	    {"focusHistoryID", static_cast<int>(this->focusOrder.indexOf(window))},
+	    {"inhibitingIdle", false},
+	    {"minimized", window->minimized()},
+	    {"exe", window->exePath()},
+	};
+}
+
+QJsonArray HyprModel::clients() const {
+	QJsonArray list;
+	for (auto* window: WindowTracker::instance()->windows()) list.append(this->client(window));
+	return list;
+}
+
+QJsonObject HyprModel::workspace(qint32 id) const {
+	auto* monitor = this->mFocusedMonitor.data();
+	int count = 0;
+	bool fullscreen = false;
+	TrackedWindow* last = nullptr;
+	for (auto* window: this->focusOrder) {
+		if (this->workspaceOf(window) != id) continue;
+		count++;
+		fullscreen = fullscreen || window->fullscreen();
+		if (last == nullptr) last = window;
+	}
+	return {
+	    {"id", id},
+	    {"name", this->workspaceName(id)},
+	    {"monitor", monitor == nullptr ? QString() : monitor->name()},
+	    {"monitorID", monitor == nullptr ? -1 : static_cast<int>(QGuiApplication::screens().indexOf(monitor))},
+	    {"windows", count},
+	    {"hasfullscreen", fullscreen},
+	    {"lastwindow", last == nullptr ? QStringLiteral("0x0") : QString::fromLatin1("0x" + hex(last))},
+	    {"lastwindowtitle", last == nullptr ? QString() : last->title()},
+	    {"ispersistent", false},
+	};
+}
+
+QJsonArray HyprModel::workspaces() const {
+	QList<qint32> ids(this->visible.begin(), this->visible.end());
+	std::ranges::sort(ids);
+	QJsonArray list;
+	for (auto id: ids) list.append(this->workspace(id));
+	return list;
+}
+
+QJsonObject HyprModel::monitor(QScreen* screen) const {
+	const auto geometry = screen->geometry();
+	const auto dpr = screen->devicePixelRatio();
+	const auto rects = monitorRects(monitorForScreen(screen));
+	QJsonArray reserved {0, 0, 0, 0};
+	if (rects.valid) {
+		auto logical = [dpr](int physical) { return static_cast<int>(std::lround(physical / dpr)); };
+		reserved = {
+		    logical(rects.work.left() - rects.monitor.left()),
+		    logical(rects.work.top() - rects.monitor.top()),
+		    logical(rects.monitor.right() - rects.work.right()),
+		    logical(rects.monitor.bottom() - rects.work.bottom()),
+		};
+	}
+	auto* scratchpad = Scratchpad::instance();
+	const auto special = scratchpad->shown() && scratchpad->monitor() == monitorForScreen(screen);
+	const auto active = this->focusedWorkspace();
+	return {
+	    {"id", static_cast<int>(QGuiApplication::screens().indexOf(screen))},
+	    {"name", screen->name()},
+	    {"description", (screen->manufacturer() + " " + screen->model()).trimmed()},
+	    {"make", screen->manufacturer()},
+	    {"model", screen->model()},
+	    {"serial", screen->serialNumber()},
+	    {"width", static_cast<int>(std::lround(geometry.width() * dpr))},
+	    {"height", static_cast<int>(std::lround(geometry.height() * dpr))},
+	    {"refreshRate", screen->refreshRate()},
+	    {"x", geometry.x()},
+	    {"y", geometry.y()},
+	    {"activeWorkspace", QJsonObject {{"id", active}, {"name", this->workspaceName(active)}}},
+	    {"specialWorkspace",
+	     special ? QJsonObject {{"id", SPECIAL_ID}, {"name", QStringLiteral("special:special")}}
+	             : QJsonObject {{"id", 0}, {"name", QString()}}},
+	    {"reserved", reserved},
+	    {"scale", dpr},
+	    {"transform", 0},
+	    {"focused", screen == this->mFocusedMonitor},
+	    {"dpmsStatus", true},
+	    {"vrr", false},
+	    {"activelyTearing", false},
+	    {"disabled", false},
+	    {"currentFormat", QString()},
+	    {"availableModes", QJsonArray {}},
+	};
+}
+
+QJsonArray HyprModel::monitors() const {
+	QJsonArray list;
+	for (auto* screen: QGuiApplication::screens()) list.append(this->monitor(screen));
+	return list;
+}
+
+void HyprModel::publishEvent(const QByteArray& name, const QByteArray& data) {
+	if (this->publish) this->publish(name, data);
+}
+
+void HyprModel::watch(TrackedWindow* window) {
+	QObject::connect(window, &TrackedWindow::titleChanged, this, [this, window] {
+		if (!this->pendingTitles.contains(window)) this->pendingTitles.append(window);
+		if (!this->titleTimer.isActive()) this->titleTimer.start();
+	});
+	QObject::connect(window, &TrackedWindow::desktopChanged, this, [this, window] {
+		const auto current = this->workspaceOf(window);
+		if (this->lastWorkspace.value(window) == current) return;
+		this->lastWorkspace.insert(window, current);
+		const auto name = this->workspaceName(current).toUtf8();
+		this->publishEvent("movewindowv2", hex(window) + "," + QByteArray::number(current) + "," + name);
+		this->publishEvent("movewindow", hex(window) + "," + name);
+		this->syncVisibleWorkspaces(true);
+	});
+	QObject::connect(window, &TrackedWindow::fullscreenChanged, this, [this, window] {
+		this->publishEvent("fullscreen", window->fullscreen() ? "1" : "0");
+	});
+	QObject::connect(window, &TrackedWindow::rectChanged, this, [this] { this->scheduleGeometry(false); });
+	QObject::connect(window, &TrackedWindow::minimizedChanged, this, [this] { this->scheduleGeometry(true); });
+	QObject::connect(window, &TrackedWindow::maximizedChanged, this, [this] { this->scheduleGeometry(true); });
+	QObject::connect(window, &TrackedWindow::screenChanged, this, [this] { this->scheduleGeometry(true); });
+}
+
+void HyprModel::onWindowAdded(TrackedWindow* window) {
+	if (this->focusOrder.contains(window)) return;
+	this->focusOrder.append(window);
+	const auto id = this->workspaceOf(window);
+	this->lastWorkspace.insert(window, id);
+	this->watch(window);
+	this->syncVisibleWorkspaces(true);
+	this->publishEvent(
+	    "openwindow",
+	    hex(window) + "," + this->workspaceName(id).toUtf8() + "," + window->appId().toUtf8() + "," + window->title().toUtf8()
+	);
+}
+
+void HyprModel::onWindowRemoved(TrackedWindow* window) {
+	if (!this->focusOrder.removeOne(window)) return;
+	this->lastWorkspace.remove(window);
+	this->pendingTitles.removeAll(window);
+	QObject::disconnect(window, nullptr, this, nullptr);
+	if (this->lastActive == window) this->lastActive = nullptr;
+	this->publishEvent("closewindow", hex(window));
+	this->syncVisibleWorkspaces(true);
+}
+
+void HyprModel::onActiveWindowChanged() {
+	auto* window = WindowTracker::instance()->activeWindow();
+	if (window == this->lastActive && window != nullptr) return;
+	this->lastActive = window;
+	if (window == nullptr) {
+		this->publishEvent("activewindowv2", "");
+		this->publishEvent("activewindow", ",");
+		return;
+	}
+	const auto index = this->focusOrder.indexOf(window);
+	if (index > 0) this->focusOrder.move(index, 0);
+	this->publishEvent("activewindowv2", hex(window));
+	this->publishEvent("activewindow", window->appId().toUtf8() + "," + window->title().toUtf8());
+}
+
+void HyprModel::onCurrentDesktopChanged() {
+	const auto id = this->focusedWorkspace();
+	this->syncVisibleWorkspaces(true);
+	if (id < 1 || id == this->lastFocusedWorkspace) return;
+	this->lastFocusedWorkspace = id;
+	const auto name = this->workspaceName(id).toUtf8();
+	this->publishEvent("workspacev2", QByteArray::number(id) + "," + name);
+	this->publishEvent("workspace", name);
+	if (this->mFocusedMonitor != nullptr) this->publishEvent("focusedmon", this->monitorName(this->mFocusedMonitor) + "," + name);
+}
+
+void HyprModel::syncWorkspaces() {
+	const auto& desktops = VirtualDesktops::instance()->desktops();
+	QList<QString> fresh;
+	for (qsizetype i = 0; i < desktops.size(); ++i) {
+		fresh.append(desktops[i].name.isEmpty() ? QString::number(i + 1) : desktops[i].name);
+	}
+	for (qsizetype i = 0; i < std::min(fresh.size(), this->names.size()); ++i) {
+		if (fresh[i] == this->names[i] || !this->visible.contains(static_cast<qint32>(i + 1))) continue;
+		this->publishEvent("renameworkspace", QByteArray::number(i + 1) + "," + fresh[i].toUtf8());
+	}
+	this->names = fresh;
+	this->syncVisibleWorkspaces(true);
+}
+
+void HyprModel::syncVisibleWorkspaces(bool announce) {
+	QSet<qint32> now;
+	const auto focused = this->focusedWorkspace();
+	if (focused >= 1) now.insert(focused);
+	for (auto* window: this->focusOrder) {
+		const auto id = this->workspaceOf(window);
+		if (id >= 1 && id <= this->names.size()) now.insert(id);
+	}
+	if (now == this->visible) return;
+	const auto before = std::exchange(this->visible, now);
+	if (!announce) return;
+	for (auto id: before) {
+		if (now.contains(id)) continue;
+		const auto name = this->workspaceName(id).isEmpty() ? QByteArray::number(id) : this->workspaceName(id).toUtf8();
+		this->publishEvent("destroyworkspacev2", QByteArray::number(id) + "," + name);
+		this->publishEvent("destroyworkspace", name);
+	}
+	for (auto id: now) {
+		if (before.contains(id)) continue;
+		const auto name = this->workspaceName(id).toUtf8();
+		this->publishEvent("createworkspacev2", QByteArray::number(id) + "," + name);
+		this->publishEvent("createworkspace", name);
+	}
+}
+
+void HyprModel::syncMonitors(bool announce) {
+	const auto current = QGuiApplication::screens();
+	for (const auto& screen: std::as_const(this->screens)) {
+		if (screen == nullptr || current.contains(screen.data())) continue;
+		if (announce) this->publishEvent("monitorremoved", this->monitorName(screen));
+	}
+	for (auto* screen: current) {
+		if (this->screens.contains(screen)) continue;
+		if (!announce) continue;
+		const auto name = this->monitorName(screen);
+		const auto description = (screen->manufacturer() + " " + screen->model()).trimmed().toUtf8();
+		this->publishEvent("monitoraddedv2", QByteArray::number(current.indexOf(screen)) + "," + name + "," + description);
+		this->publishEvent("monitoradded", name);
+	}
+	this->screens.clear();
+	for (auto* screen: current) this->screens.append(screen);
+	if (this->mFocusedMonitor == nullptr || !current.contains(this->mFocusedMonitor.data())) {
+		this->mFocusedMonitor = nullptr;
+		this->pollCursorMonitor();
+		if (this->mFocusedMonitor == nullptr && !current.isEmpty()) this->setFocusedMonitor(QGuiApplication::primaryScreen());
+	}
+}
+
+void HyprModel::pollCursorMonitor() {
+	POINT cursor {};
+	if (!GetCursorPos(&cursor)) return;
+	auto* screen = screenForMonitor(MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL));
+	if (screen != nullptr) this->setFocusedMonitor(screen);
+}
+
+void HyprModel::setFocusedMonitor(QScreen* screen) {
+	if (screen == nullptr || screen == this->mFocusedMonitor) return;
+	const auto first = this->mFocusedMonitor == nullptr;
+	this->mFocusedMonitor = screen;
+	if (first) return;
+	this->publishEvent("focusedmon", this->monitorName(screen) + "," + this->workspaceName(this->focusedWorkspace()).toUtf8());
+}
+
+void HyprModel::emitTitles() {
+	const auto pending = std::exchange(this->pendingTitles, {});
+	for (const auto& window: pending) {
+		if (window == nullptr || !this->focusOrder.contains(window.data())) continue;
+		this->publishEvent("windowtitlev2", hex(window) + "," + window->title().toUtf8());
+		this->publishEvent("windowtitle", hex(window));
+	}
+}
+
+void HyprModel::scheduleGeometry(bool prompt) {
+	if (prompt) {
+		if (!this->geometryTimer.isActive() || this->geometryTimer.interval() != 0) this->geometryTimer.start(0);
+	} else if (!this->geometryTimer.isActive()) {
+		this->geometryTimer.start(GEOMETRY_EVENT_MS);
+	}
+}
+
+void HyprModel::sortFocusByStacking() {
+	QHash<HWND, qsizetype> stacking;
+	EnumWindows(
+	    [](HWND hwnd, LPARAM param) -> BOOL {
+		    auto* order = reinterpret_cast<QHash<HWND, qsizetype>*>(param); // NOLINT
+		    order->insert(hwnd, order->size());
+		    return TRUE;
+	    },
+	    reinterpret_cast<LPARAM>(&stacking)
+	);
+	const auto last = stacking.size();
+	std::ranges::stable_sort(this->focusOrder, {}, [&stacking, last](TrackedWindow* window) {
+		return stacking.value(window->hwnd(), last);
+	});
+}
+
+QList<HyprModel::Command> HyprModel::split(const QString& text) {
+	auto commandLine = text.trimmed();
+	auto json = false;
+	const auto slash = commandLine.indexOf(u'/');
+	const auto whitespace = commandLine.indexOf(u' ');
+	if (!commandLine.startsWith(BatchPrefix) && slash >= 0 && (whitespace < 0 || slash < whitespace)) {
+		json = commandLine.first(slash).contains(u'j');
+		commandLine = commandLine.mid(slash + 1).trimmed();
+	}
+	if (!commandLine.startsWith(BatchPrefix)) return {{.text = commandLine, .json = json}};
+	QList<Command> commands;
+	for (const auto& part: batchCommands(QStringView(commandLine).mid(BatchPrefix.size()))) {
+		if (part.trimmed().isEmpty()) continue;
+		auto inner = split(part);
+		for (auto& command: inner) command.json = command.json || json;
+		commands.append(inner);
+	}
+	return commands;
+}
+
+std::optional<QByteArray> HyprModel::answer(const Command& request) {
+	const auto& commandLine = request.text;
+	const auto json = request.json;
+	const auto separator = commandLine.indexOf(u' ');
+	const auto command = separator < 0 ? commandLine : commandLine.first(separator);
+	const auto args = separator < 0 ? QString() : commandLine.mid(separator + 1).trimmed();
+
+	if (command == "clients") return render(command, this->clients(), json);
+	if (command == "activewindow") {
+		auto* window = WindowTracker::instance()->activeWindow();
+		return render(command, window == nullptr ? QJsonObject() : this->client(window), json);
+	}
+	if (command == "workspaces") return render(command, this->workspaces(), json);
+	if (command == "activeworkspace") return render(command, this->workspace(this->focusedWorkspace()), json);
+	if (command == "monitors") return render(command, this->monitors(), json);
+	if (command == "cursorpos") {
+		POINT position {};
+		if (!GetCursorPos(&position)) return QByteArray("could not read cursor position");
+		if (!json) return QByteArray::number(position.x) + ", " + QByteArray::number(position.y);
+		return render(command, QJsonObject {{"x", static_cast<int>(position.x)}, {"y", static_cast<int>(position.y)}}, true);
+	}
+	if (command == "dispatch" && !args.isEmpty()) {
+		Dispatcher::instance()->dispatch(args);
+		return QByteArray("ok");
+	}
+	if (command == "getoption") return hypr::getOption(args, json);
+	if (command == "keyword") {
+		const auto split = args.indexOf(u' ');
+		if (split < 0) return QByteArray("missing keyword value");
+		return hypr::keyword(args.first(split), args.mid(split + 1).trimmed());
+	}
+	if (command == "reload") return hypr::reloadOptions();
+	if (command == "binds" || command == "workspacerules" || command == "animations") {
+		return json ? QByteArray("[]") : QByteArray();
+	}
+	return std::nullopt;
+}
+
+} // namespace qs::windows

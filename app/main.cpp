@@ -96,5 +96,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 	if (!hub.start()) return 3;
 
 	const auto shell = shellCommandLine();
-	return runWindowManager(shell);
+	return runWindowManager(hub, shell);
 }

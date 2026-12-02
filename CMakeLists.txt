@@ -120,6 +120,7 @@ if (WIN32)
         src/touchpad_driver.cpp
         src/touchpad_reader.cpp
         src/state_link.cpp
+        src/hypr_model.cpp
         src/hypr_options.cpp
         src/lua_config.cpp
         src/dwindle_scene.cpp
@@ -167,6 +168,15 @@ if (RICEPORT_WINDOW_MANAGER_TESTS)
         set_target_properties(state_channel_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         target_link_libraries(state_channel_test PRIVATE Riceport::State Qt6::Test)
         add_test(NAME state_channel_test COMMAND state_channel_test)
+
+        add_executable(hypr_model_test test/hypr_model_test.cpp)
+        set_target_properties(hypr_model_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        target_link_libraries(hypr_model_test PRIVATE Riceport::WindowManager Riceport::Runtime Qt6::Test)
+        add_test(NAME hypr_model_test COMMAND hypr_model_test)
+        set_tests_properties(hypr_model_test PROPERTIES
+            ENVIRONMENT "QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins"
+            TIMEOUT 60
+        )
     endif()
 endif()
 

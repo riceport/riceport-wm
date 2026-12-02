@@ -77,8 +77,23 @@ void Hub::broadcast(const std::string& line) {
 	}
 }
 
+void Hub::setLocal(Local answer) {
+	std::lock_guard lock(this->localMutex);
+	this->local = std::move(answer);
+}
+
 std::string Hub::request(const std::string& text) {
 	if (text.empty()) return "unknown request";
+	Local answer;
+	{
+		std::lock_guard lock(this->localMutex);
+		answer = this->local;
+	}
+	if (!answer) return this->forward(text);
+	return answer(text, [this](const std::string& part) { return this->forward(part); });
+}
+
+std::string Hub::forward(const std::string& text) {
 	const auto id = this->nextRequest++;
 	std::unique_lock lock(this->providerMutex);
 	if (this->providerInput == INVALID_HANDLE_VALUE) return "shell not connected";

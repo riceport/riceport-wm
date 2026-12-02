@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,9 @@ public:
 	bool start();
 	void broadcast(const std::string& line);
 	std::string request(const std::string& text);
+	using Forward = std::function<std::string(const std::string&)>;
+	using Local = std::function<std::string(const std::string&, const Forward&)>;
+	void setLocal(Local answer);
 
 private:
 	struct Subscriber {
@@ -35,10 +39,14 @@ private:
 	void acceptProviderInput();
 	void serveRequest(HANDLE pipe);
 	void readProvider(HANDLE pipe);
+	std::string forward(const std::string& text);
 	static void writeSubscriber(const std::shared_ptr<Subscriber>& subscriber);
 
 	std::mutex subscribersMutex;
 	std::vector<std::shared_ptr<Subscriber>> subscribers;
+
+	std::mutex localMutex;
+	Local local;
 
 	std::mutex providerMutex;
 	HANDLE providerInput = INVALID_HANDLE_VALUE;
