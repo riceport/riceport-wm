@@ -5,6 +5,7 @@
 #include <qprocess.h>
 #include <qstring.h>
 #include <qstringlist.h>
+#include <qurl.h>
 
 namespace riceport::runtime {
 
@@ -16,9 +17,11 @@ struct Settings {
 
 void configure(const Settings& settings);
 
+[[nodiscard]] bool isLinuxShell();
 [[nodiscard]] QString productRoot();
 [[nodiscard]] QString linuxRoot();
 [[nodiscard]] QString localPath(const QString& path);
+[[nodiscard]] QString localUrlPath(const QUrl& url);
 [[nodiscard]] bool isVirtualPath(const QString& path);
 [[nodiscard]] bool readVirtualFile(const QString& path, QByteArray& data);
 

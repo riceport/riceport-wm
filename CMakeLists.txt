@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui CorePrivate)
 
 add_library(riceport-window-layout STATIC src/tiling_layout.cpp)
 add_library(Riceport::WindowLayout ALIAS riceport-window-layout)
@@ -81,12 +81,12 @@ if (WIN32)
     target_include_directories(riceport-ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
     target_link_libraries(riceport-ipc PUBLIC advapi32)
 
-    add_library(riceport-runtime STATIC runtime/runtime.cpp runtime/profile.cpp)
+    add_library(riceport-runtime STATIC runtime/runtime.cpp runtime/profile.cpp runtime/file_engine.cpp)
     add_library(Riceport::Runtime ALIAS riceport-runtime)
     target_compile_features(riceport-runtime PUBLIC cxx_std_20)
     target_compile_definitions(riceport-runtime PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_include_directories(riceport-runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
-    target_link_libraries(riceport-runtime PUBLIC Qt6::Core riceport-ipc PRIVATE iphlpapi psapi)
+    target_link_libraries(riceport-runtime PUBLIC Qt6::Core riceport-ipc PRIVATE Qt6::CorePrivate iphlpapi psapi)
 
     file(GLOB riceport_lua_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
     add_library(riceport-lua STATIC ${riceport_lua_sources})

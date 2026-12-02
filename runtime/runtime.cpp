@@ -42,6 +42,12 @@ void configure(const Settings& value) {
 	if (settings().initialEnvironment.isEmpty()) settings().initialEnvironment = QProcessEnvironment::systemEnvironment();
 }
 
+bool isLinuxShell() {
+	const auto& path = settings().shellConfigPath;
+	if (path.isEmpty()) return false;
+	return !QFileInfo::exists(QFileInfo(path).absolutePath() + QStringLiteral("/defaults/windows/keybinds.json"));
+}
+
 QString productRoot() {
 	const auto product = settings().product.isEmpty() ? QStringLiteral("Riceport") : settings().product;
 	return QDir(QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"))).filePath(product);
@@ -63,8 +69,16 @@ QString linuxRoot() {
 
 bool isVirtualPath(const QString& path) { return path.startsWith(QStringLiteral("/proc/")); }
 
+QString localUrlPath(const QUrl& url) {
+	const auto host = url.host();
+	if (url.scheme() == QStringLiteral("file") && host.size() == 1 && isDriveLetter(host[0])) {
+		return host.toUpper() + u':' + url.path(QUrl::FullyDecoded);
+	}
+	return url.toLocalFile();
+}
+
 QString localPath(const QString& path) {
-	if (path.startsWith(QStringLiteral("file://"))) return localPath(QUrl(path).toLocalFile());
+	if (path.startsWith(QStringLiteral("file://"))) return localPath(localUrlPath(QUrl(path)));
 	if (path.isEmpty() || path[0] != '/' || path.startsWith(QStringLiteral("//"))) return path;
 
 	if (path.size() >= 3 && isDriveLetter(path[1]) && path[2] == ':') return path.sliced(1);

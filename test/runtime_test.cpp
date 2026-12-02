@@ -4,6 +4,7 @@
 #include <qtemporarydir.h>
 #include <qtest.h>
 
+#include "file_engine.hpp"
 #include "runtime.hpp"
 
 namespace runtime = riceport::runtime;
@@ -102,6 +103,41 @@ private slots:
 		QCOMPARE(arguments[0], QDir::fromNativeSeparators(this->root.path()) + "/tool.py");
 		QCOMPARE(arguments[1], QStringLiteral("--flag"));
 		QCOMPARE(arguments[2], QStringLiteral("C:/x"));
+	}
+
+	void driveHostUrls() {
+		QCOMPARE(runtime::localUrlPath(QUrl(QStringLiteral("file://c/Users/x y/a.svg"))), QStringLiteral("C:/Users/x y/a.svg"));
+		QCOMPARE(runtime::localPath(QStringLiteral("file://c/Users/x")), QStringLiteral("C:/Users/x"));
+		QCOMPARE(runtime::localUrlPath(QUrl(QStringLiteral("file:///C:/Users/x"))), QStringLiteral("C:/Users/x"));
+		QCOMPARE(runtime::localUrlPath(QUrl(QStringLiteral("file://server/share/x"))), QStringLiteral("//server/share/x"));
+	}
+
+	void linuxPathsOpenThroughQt() {
+		runtime::installFileEngine();
+
+		QFile meminfo(QStringLiteral("/proc/meminfo"));
+		QVERIFY(meminfo.exists());
+		QVERIFY(meminfo.open(QIODevice::ReadOnly));
+		QVERIFY(meminfo.readLine().startsWith("MemTotal:"));
+		QVERIFY(!QFile(QStringLiteral("/proc/nothing")).exists());
+		QFile readOnly(QStringLiteral("/proc/meminfo"));
+		QVERIFY(!readOnly.open(QIODevice::WriteOnly));
+
+		QVERIFY(QDir(QStringLiteral("/home/tester/.config")).mkpath(QStringLiteral("probe/deep")));
+		QVERIFY(QFileInfo(this->root.filePath(QStringLiteral("home/tester/.config/probe/deep"))).isDir());
+		QVERIFY(QDir(QStringLiteral("/home/tester/.config/probe")).rmdir(QStringLiteral("deep")));
+		QVERIFY(!QFileInfo::exists(QStringLiteral("C:/home")));
+		QVERIFY(QFileInfo(this->root.filePath(QStringLiteral("home/tester/.config/probe"))).isDir());
+		QFile file(QStringLiteral("/home/tester/.config/probe/a.txt"));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.write("linux");
+		file.close();
+		QFile back(this->root.filePath(QStringLiteral("home/tester/.config/probe/a.txt")));
+		QVERIFY(back.open(QIODevice::ReadOnly));
+		QCOMPARE(back.readAll(), QByteArray("linux"));
+		QVERIFY(QDir(QStringLiteral("/home/tester/.config/probe")).entryList(QDir::Files).contains(QStringLiteral("a.txt")));
+
+		QVERIFY(QFileInfo(QStringLiteral("C:/Windows")).isDir());
 	}
 
 	void nativeProgramsGetTheWindowsHome() {
