@@ -1,5 +1,7 @@
 #include "lua_config.hpp"
 
+#include <algorithm>
+
 #include <qdir.h>
 #include <qfileinfo.h>
 #include <qjsondocument.h>
@@ -10,6 +12,8 @@
 #include "dispatcher.hpp"
 #include "hypr_options.hpp"
 #include "shell_bridge.hpp"
+#include "super_drag.hpp"
+#include "tiling.hpp"
 #include "virtual_desktops.hpp"
 
 extern "C" {
@@ -196,9 +200,19 @@ bool LuaConfig::load() {
 	return true;
 }
 
+void LuaConfig::actAsHyprland() const {
+	TilingManager::instance()->setEnabled(true);
+	const auto mouseMoves = std::ranges::any_of(this->mBinds, [](const LuaBind& bind) {
+		return bind.mouse
+		    && (bind.dispatcher == QStringLiteral("hl.dsp.window.drag") || bind.dispatcher == QStringLiteral("hl.dsp.window.resize"));
+	});
+	SuperDragManager::instance()->setEnabled(mouseMoves);
+}
+
 void LuaConfig::start() {
 	if (this->started || this->state == nullptr) return;
 	this->started = true;
+	this->actAsHyprland();
 	this->starting = true;
 	this->emitEvent(QStringLiteral("hyprland.start"));
 	this->starting = false;
@@ -206,7 +220,7 @@ void LuaConfig::start() {
 
 void LuaConfig::reload() {
 	hypr::reloadOptions();
-	this->load();
+	if (this->load()) this->actAsHyprland();
 	this->emitEvent(QStringLiteral("config.reloaded"));
 }
 
@@ -347,6 +361,15 @@ int LuaConfig::bind(lua_State* L) {
 	}
 	bind.function = luaL_ref(L, LUA_REGISTRYINDEX);
 	bind.submap = self->currentSubmap;
+	if (lua_tocfunction(L, 2) == LuaConfig::dispatcherCallable) {
+		lua_getupvalue(L, 2, 1);
+		bind.dispatcher = toQString(L, -1);
+		lua_pop(L, 1);
+		lua_getupvalue(L, 2, 2);
+		if (lua_type(L, -1) == LUA_TSTRING || lua_type(L, -1) == LUA_TNUMBER) bind.argument = toQString(L, -1);
+		lua_pop(L, 1);
+		bind.handler = bind.dispatcher;
+	}
 	if (lua_istable(L, 3)) {
 		const auto flag = [L](const char* name) {
 			lua_getfield(L, 3, name);

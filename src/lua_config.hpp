@@ -17,6 +17,8 @@ struct LuaBind {
 	QString description;
 	QString submap;
 	QString handler;
+	QString dispatcher;
+	QString argument;
 	int function = -1;
 	bool release = false;
 	bool repeating = false;
@@ -89,6 +91,7 @@ private:
 	bool started = false;
 	bool starting = false;
 	QString currentSubmap;
+	void actAsHyprland() const;
 	QList<LuaBind> mBinds;
 	QHash<QString, QString> mEnvironment;
 	QHash<QString, QList<int>> events;
