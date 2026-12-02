@@ -130,7 +130,7 @@ void PanelStack::stack(qint64 id) {
 		auto* fullscreen = this->managedFullscreenForBar(panel);
 		const auto holdingBar = fullscreen != nullptr && this->holdingFullscreenBar(hwnd);
 		if (!this->mCoverOverPanels && !holdingBar && IsWindow(fullscreen)) {
-			constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+			constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
 			if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
 				SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
 			auto* cover = DwindleScene::coverUnder(fullscreen);
@@ -155,7 +155,7 @@ void PanelStack::stack(qint64 id) {
 }
 
 void PanelStack::restackHwnd(HWND hwnd, HWND insertAfter, bool raiseOverlays) {
-	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
 
 	QList<HWND> ownAbove;
 	auto inPlace = false;
@@ -184,22 +184,12 @@ void PanelStack::restackHwnd(HWND hwnd, HWND insertAfter, bool raiseOverlays) {
 		return;
 	}
 
-	auto* batch = BeginDeferWindowPos(static_cast<int>(overlays.length()) + 1);
 	auto* previous = insertAfter;
-
 	for (auto* overlay: overlays) {
-		if (batch != nullptr) batch = DeferWindowPos(batch, overlay, previous, 0, 0, 0, 0, flags);
+		SetWindowPos(overlay, previous, 0, 0, 0, 0, flags);
 		previous = overlay;
 	}
-
-	if (batch != nullptr && !inPlace) {
-		batch = DeferWindowPos(batch, hwnd, previous, 0, 0, 0, 0, flags);
-	}
-
-	if (batch != nullptr && EndDeferWindowPos(batch)) return;
-
-	if (!inPlace) SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0, flags);
-	for (auto* overlay: overlays) SetWindowPos(overlay, insertAfter, 0, 0, 0, 0, flags);
+	if (!inPlace) SetWindowPos(hwnd, previous, 0, 0, 0, 0, flags);
 }
 
 void PanelStack::lowerBackgrounds() {
@@ -214,7 +204,7 @@ void PanelStack::lowerBackgrounds() {
 		if (panel.layer != Layer::Background || panel.embedded) continue;
 		auto* hwnd = panel.hwnd;
 		if (hwnd == nullptr || onlyBelow(hwnd, isBackground)) continue;
-		SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 	}
 }
 
@@ -426,7 +416,7 @@ bool PanelStack::applyLayers(const QList<HWND>& chain) {
 	auto* top = this->layerAnchor([&chain](HWND hwnd) { return chain.contains(hwnd); });
 	auto moves = planLayers(currentOrder(), idOf(top), ids);
 
-	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
 	for (const auto& move: moves) {
 		auto* hwnd = windowOf(move.id);
 		auto* after = move.after == 0 ? HWND_TOPMOST : windowOf(move.after);
