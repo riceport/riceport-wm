@@ -316,9 +316,52 @@ void runCrashRestorers() {
 
 void setShellProcess(DWORD pid) { shellProcess.store(pid); }
 
+namespace {
+
+std::wstring moduleDirectory(HMODULE module) {
+	std::wstring path(MAX_PATH, L'\0');
+	for (;;) {
+		const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+		if (length == 0) return {};
+		if (length < path.size()) {
+			path.resize(length);
+			break;
+		}
+		path.resize(path.size() * 2);
+	}
+	return path.substr(0, path.find_last_of(L"\\/") + 1);
+}
+
+bool runsShellExecutable(DWORD pid) {
+	static const auto directory = moduleDirectory(nullptr);
+	auto* process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (process == nullptr) return false;
+	std::wstring path(MAX_PATH, L'\0');
+	auto length = static_cast<DWORD>(path.size());
+	const auto ok = QueryFullProcessImageNameW(process, 0, path.data(), &length);
+	CloseHandle(process);
+	if (!ok) return false;
+	path.resize(length);
+	if (directory.empty() || path.size() <= directory.size() || _wcsnicmp(path.c_str(), directory.c_str(), directory.size()) != 0) {
+		return false;
+	}
+	const auto name = path.substr(directory.size());
+	return _wcsicmp(name.c_str(), L"qs.exe") == 0 || _wcsicmp(name.c_str(), L"qsw.exe") == 0;
+}
+
+std::mutex shellExecutableMutex;
+std::unordered_map<DWORD, bool> shellExecutables;
+constexpr size_t SHELL_EXECUTABLE_CACHE = 256;
+
+}
+
 bool isRiceportProcess(DWORD pid) {
 	if (pid == 0) return false;
-	return pid == GetCurrentProcessId() || pid == shellProcess.load();
+	if (pid == GetCurrentProcessId() || pid == shellProcess.load()) return true;
+	std::lock_guard lock(shellExecutableMutex);
+	if (auto found = shellExecutables.find(pid); found != shellExecutables.end()) return found->second;
+	if (shellExecutables.size() >= SHELL_EXECUTABLE_CACHE) shellExecutables.clear();
+	return shellExecutables[pid] = runsShellExecutable(pid);
 }
 
 bool isOwnProcessWindow(HWND hwnd) {

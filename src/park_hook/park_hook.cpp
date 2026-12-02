@@ -54,12 +54,27 @@ bool excludedByUser(const wchar_t* name) {
 	return false;
 }
 
+bool riceportProgram(const wchar_t* path, DWORD length) {
+	HMODULE self = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        reinterpret_cast<LPCWSTR>(&riceportProgram), &self)) { // NOLINT
+		return false;
+	}
+	wchar_t own[MAX_PATH * 2] {};
+	const auto ownLength = GetModuleFileNameW(self, own, static_cast<DWORD>(std::size(own)));
+	const wchar_t* slash = std::wcsrchr(own, L'\\');
+	if (ownLength == 0 || slash == nullptr) return false;
+	auto directory = static_cast<size_t>(slash - own + 1);
+	if (directory > 6 && own[directory - 6] == L'\\' && _wcsnicmp(own + directory - 5, L"park\\", 5) == 0) directory -= 5;
+	return length > directory && _wcsnicmp(path, own, directory) == 0 && std::wcschr(path + directory, L'\\') == nullptr;
+}
+
 bool inertHere() {
 	auto here = static_cast<Here>(InterlockedCompareExchange(&gHere, 0, 0));
 	if (here == Here::Unknown) {
 		wchar_t path[MAX_PATH * 2] {};
 		const auto length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
-		const auto inert = GetCurrentProcessId() == gShellPid || length == 0
+		const auto inert = GetCurrentProcessId() == gShellPid || length == 0 || riceportProgram(path, length)
 		                || qs::windows::games::inGameLibrary(path)
 		                || excludedByUser(qs::windows::games::fileName(path))
 		                || qs::windows::games::knownToGameBar(path);
