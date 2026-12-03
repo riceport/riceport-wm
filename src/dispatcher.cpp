@@ -21,6 +21,7 @@
 #include "elevated_helper/client.hpp"
 #include "key_input.hpp"
 #include "kill_mode.hpp"
+#include "lua_config.hpp"
 #include "scratchpad.hpp"
 #include "shell_bridge.hpp"
 #include "tiling.hpp"
@@ -459,7 +460,7 @@ void Dispatcher::dispatchClassic(const QString& name, const QString& args) {
 	} else if (name == "screenzoom") {
 		ShellBridge::instance()->screenZoom(args);
 	} else if (name == "submap") {
-		ShellBridge::instance()->submap(args);
+		LuaConfig::instance()->enterSubmap(args);
 	} else if (name == "pseudo" || name == "focusmonitor"
 	           || name == "movecurrentworkspacetomonitor"
 	           || name == "swapnext" || name == "togglegroup")

@@ -30,6 +30,7 @@ struct LuaBind {
 	bool click = false;
 	bool drag = false;
 	bool longPress = false;
+	bool universal = false;
 };
 
 class LuaConfig {
@@ -53,6 +54,10 @@ public:
 	void invoke(int function);
 	void spawn(const QString& command) const;
 	void setBindsChangedCallback(std::function<void()> callback) { this->bindsChanged = std::move(callback); }
+	void setSubmapHandler(std::function<bool(const QString&)> handler) { this->submapHandler = std::move(handler); }
+	[[nodiscard]] const QString& activeSubmap() const { return this->mActiveSubmap; }
+	void setActiveSubmap(const QString& name) { this->mActiveSubmap = name; }
+	void enterSubmap(const QString& name);
 
 private:
 	LuaConfig() = default;
@@ -100,6 +105,8 @@ private:
 	QHash<QString, int> recorded;
 	QStringList mErrors;
 	std::function<void()> bindsChanged;
+	std::function<bool(const QString&)> submapHandler;
+	QString mActiveSubmap;
 };
 
 } // namespace qs::windows

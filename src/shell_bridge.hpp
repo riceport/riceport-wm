@@ -26,6 +26,9 @@ public:
 
 	[[nodiscard]] virtual bool isShellWindow(HWND hwnd) = 0;
 	virtual void triggerGlobal(const QString& name) = 0;
+	virtual void globalKey(const QString& name, bool pressed) {
+		if (pressed) this->triggerGlobal(name);
+	}
 	virtual void exec(const QString& commandLine) = 0;
 	virtual void screenZoom(const QString& action) = 0;
 	virtual void submap(const QString& name) = 0;

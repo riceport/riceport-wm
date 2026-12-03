@@ -123,6 +123,8 @@ if (WIN32)
         src/hypr_model.cpp
         src/hypr_options.cpp
         src/lua_config.cpp
+        src/bind_table.cpp
+        src/key_binds.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
         src/inactive_dim.cpp
@@ -168,6 +170,11 @@ if (RICEPORT_WINDOW_MANAGER_TESTS)
         set_target_properties(state_channel_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         target_link_libraries(state_channel_test PRIVATE Riceport::State Qt6::Test)
         add_test(NAME state_channel_test COMMAND state_channel_test)
+
+        add_executable(bind_table_test test/bind_table_test.cpp)
+        set_target_properties(bind_table_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        target_link_libraries(bind_table_test PRIVATE Riceport::WindowManager Qt6::Test)
+        add_test(NAME bind_table_test COMMAND bind_table_test)
 
         add_executable(key_names_test test/key_names_test.cpp)
         set_target_properties(key_names_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

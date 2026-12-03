@@ -16,10 +16,12 @@
 
 #include "dispatcher.hpp"
 #include "hypr_options.hpp"
+#include "key_binds.hpp"
 #include "lua_config.hpp"
 #include "mouse_hook.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
+#include "shell_bridge.hpp"
 #include "super_drag.hpp"
 #include "touchpad_driver.hpp"
 #include "tiling.hpp"
@@ -158,6 +160,7 @@ void StateLink::sendBinds() {
 	this->send({
 	    {QStringLiteral("t"), QStringLiteral("binds")},
 	    {QStringLiteral("loaded"), lua->loaded()},
+	    {QStringLiteral("owner"), KeyBinds::instance()->owning() ? QStringLiteral("wm") : QStringLiteral("shell")},
 	    {QStringLiteral("path"), LuaConfig::configPath()},
 	    {QStringLiteral("list"), list},
 	});
@@ -170,8 +173,25 @@ void StateLink::loadHyprlandConfig() {
 	}
 	this->hyprlandConfig = true;
 	auto* lua = LuaConfig::instance();
-	lua->setBindsChangedCallback([this] { this->sendBinds(); });
-	if (lua->load()) QTimer::singleShot(0, this, [lua] { lua->start(); });
+	lua->setBindsChangedCallback([this] {
+		KeyBinds::instance()->load();
+		this->sendBinds();
+	});
+	lua->setSubmapHandler([lua](const QString& name) {
+		auto* binds = KeyBinds::instance();
+		if (!binds->owning()) return false;
+		const auto submap = name.trimmed() == QStringLiteral("reset") ? QString() : name.trimmed();
+		if (submap == lua->activeSubmap()) return true;
+		lua->setActiveSubmap(submap);
+		SuperDragManager::setSuspended(!submap.isEmpty());
+		binds->load();
+		if (auto* bridge = ShellBridge::instance()) bridge->publishEvent("submap", submap.toUtf8());
+		return true;
+	});
+	if (lua->load()) {
+		KeyBinds::instance()->load();
+		QTimer::singleShot(0, this, [lua] { lua->start(); });
+	}
 	this->sendBinds();
 }
 

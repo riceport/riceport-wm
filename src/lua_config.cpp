@@ -239,6 +239,11 @@ void LuaConfig::invoke(int function) {
 	this->call(0, QStringLiteral("hl.bind callback"));
 }
 
+void LuaConfig::enterSubmap(const QString& name) {
+	if (this->submapHandler && this->submapHandler(name)) return;
+	if (auto* bridge = ShellBridge::instance()) bridge->submap(name);
+}
+
 void LuaConfig::spawn(const QString& command) const {
 	if (command.trimmed().isEmpty()) return;
 	if (!this->mStartsShell && startsShell(command)) {
@@ -387,6 +392,7 @@ int LuaConfig::bind(lua_State* L) {
 		bind.click = flag("click");
 		bind.drag = flag("drag");
 		bind.longPress = flag("long_press");
+		bind.universal = flag("submap_universal");
 		if (bind.click || bind.drag) bind.release = true;
 		lua_getfield(L, 3, "description");
 		if (lua_isnil(L, -1)) {
@@ -486,7 +492,9 @@ int LuaConfig::getActiveWorkspace(lua_State* L) {
 }
 
 int LuaConfig::getCurrentSubmap(lua_State* L) {
-	lua_pushstring(L, LuaConfig::self(L)->currentSubmap.toUtf8().constData());
+	const auto* self = LuaConfig::self(L);
+	const auto& name = self->currentSubmap.isEmpty() ? self->mActiveSubmap : self->currentSubmap;
+	lua_pushstring(L, name.toUtf8().constData());
 	return 1;
 }
 
@@ -545,7 +553,7 @@ int LuaConfig::dispatcherCallable(lua_State* L) {
 	if (path == "hl.dsp.exec_cmd" || path == "hl.dsp.exec") {
 		LuaConfig::self(L)->spawn(call.scalar);
 	} else if (path == "hl.dsp.submap") {
-		if (auto* bridge = ShellBridge::instance()) bridge->submap(call.scalar);
+		LuaConfig::self(L)->enterSubmap(call.scalar);
 	} else {
 		Dispatcher::instance()->dispatchLua(call);
 	}

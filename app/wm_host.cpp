@@ -56,6 +56,10 @@ public:
 		this->send({{QStringLiteral("t"), QStringLiteral("global")}, {QStringLiteral("name"), name}});
 	}
 
+	void globalKey(const QString& name, bool pressed) override {
+		this->send({{QStringLiteral("t"), QStringLiteral("global")}, {QStringLiteral("name"), name}, {QStringLiteral("pressed"), pressed}});
+	}
+
 	void exec(const QString& commandLine) override {
 		this->spawn(commandLine, qs::windows::LuaConfig::instance()->environment(), false);
 	}
