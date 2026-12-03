@@ -10,11 +10,25 @@
 #include <qdatetime.h>
 #include <qstring.h>
 
+#include "hardware.hpp"
 #include "runtime.hpp"
 
 namespace riceport::runtime {
 
 namespace {
+
+class VirtualDirectoryIterator: public QAbstractFileEngineIterator {
+public:
+	VirtualDirectoryIterator(const QString& path, QDirListing::IteratorFlags flags, const QStringList& filters)
+	    : QAbstractFileEngineIterator(path, flags, filters), entries(drmEntries(path)) {}
+
+	bool advance() override { return ++index < entries.size(); }
+	QString currentFileName() const override { return entries.value(index); }
+
+private:
+	QStringList entries;
+	qsizetype index = -1;
+};
 
 class VirtualFileEngine: public QAbstractFileEngine {
 public:
@@ -61,9 +75,20 @@ public:
 	}
 
 	FileFlags fileFlags(FileFlags) const override {
+		const auto permissions = ReadOwnerPerm | ReadUserPerm | ReadGroupPerm | ReadOtherPerm;
+		if (isDrmPath(this->path)) {
+			if (!drmPathExists(this->path)) return {};
+			return ExistsFlag | (drmDirectory(this->path) ? DirectoryType : FileType) | permissions;
+		}
 		QByteArray snapshot;
 		if (!readVirtualFile(this->path, snapshot)) return {};
-		return ExistsFlag | FileType | ReadOwnerPerm | ReadUserPerm | ReadGroupPerm | ReadOtherPerm;
+		return ExistsFlag | FileType | permissions;
+	}
+
+	IteratorUniquePtr beginEntryList(const QString& path, QDirListing::IteratorFlags flags,
+	                                const QStringList& names) override {
+		if (!drmDirectory(path)) return {};
+		return std::make_unique<VirtualDirectoryIterator>(path, flags, names);
 	}
 
 	QString fileName(FileName file) const override {

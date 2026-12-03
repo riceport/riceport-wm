@@ -21,6 +21,7 @@
 #include <psapi.h>
 #include <winternl.h>
 
+#include "hardware.hpp"
 #include "profile.hpp"
 
 namespace riceport::runtime {
@@ -67,7 +68,7 @@ QString linuxRoot() {
 	return root;
 }
 
-bool isVirtualPath(const QString& path) { return path.startsWith(QStringLiteral("/proc/")); }
+bool isVirtualPath(const QString& path) { return path.startsWith(QStringLiteral("/proc/")) || isDrmPath(path); }
 
 QString localUrlPath(const QUrl& url) {
 	const auto host = url.host();
@@ -390,7 +391,9 @@ void prepareCommand(QProcess& process, QString& program, QStringList& arguments)
 }
 
 bool readVirtualFile(const QString& path, QByteArray& data) {
-	if (path == QStringLiteral("/proc/uptime")) data = uptime();
+	if (isDrmPath(path)) return readDrmFile(path, data);
+	if (path == QStringLiteral("/proc/cpuinfo")) data = cpuInfo();
+	else if (path == QStringLiteral("/proc/uptime")) data = uptime();
 	else if (path == QStringLiteral("/proc/meminfo")) data = meminfo();
 	else if (path == QStringLiteral("/proc/stat")) data = stat();
 	else if (path == QStringLiteral("/proc/net/dev")) data = netdev();
