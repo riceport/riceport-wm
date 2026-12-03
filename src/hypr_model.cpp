@@ -11,6 +11,7 @@
 #include <qt_windows.h>
 
 #include "dispatcher.hpp"
+#include "hypr_binds.hpp"
 #include "lua_config.hpp"
 #include "hypr_options.hpp"
 #include "scratchpad.hpp"
@@ -612,7 +613,12 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		return hypr::keyword(args.first(split), args.mid(split + 1).trimmed());
 	}
 	if (command == "reload") return hypr::reloadOptions();
-	if (command == "binds" || command == "workspacerules" || command == "animations") {
+	if (command == "binds") {
+		const auto& binds = LuaConfig::instance()->binds();
+		if (!json) return hypr::bindsText(binds);
+		return QJsonDocument(hypr::bindsArray(binds)).toJson(QJsonDocument::Compact);
+	}
+	if (command == "workspacerules" || command == "animations") {
 		return json ? QByteArray("[]") : QByteArray();
 	}
 	return std::nullopt;

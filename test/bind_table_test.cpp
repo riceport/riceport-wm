@@ -1,6 +1,7 @@
 #include <qtest.h>
 
 #include "bind_table.hpp"
+#include "key_names.hpp"
 
 using qs::windows::BindAction;
 using qs::windows::BindPhase;
@@ -99,9 +100,19 @@ private slots:
 		QCOMPARE(table.binds().at(1).function, 2);
 	}
 
+	void mouseBindsGetTheirOwnTriggers() {
+		BindTable table;
+		QCOMPARE(table.load({lua("SUPER + mouse_down", 1), lua("SUPER + mouse_up", 2), lua("SUPER + Q", 3)}, {}), 0);
+		QCOMPARE(table.triggers().size(), 3);
+		QCOMPARE(int(table.triggers().at(0).mouse), int(qs::windows::hotkeys::WheelDown));
+		QCOMPARE(int(table.triggers().at(1).mouse), int(qs::windows::hotkeys::WheelUp));
+		QCOMPARE(int(table.triggers().at(2).mouse), 0);
+		QCOMPARE(table.fire(1, BindPhase::Press), QList<BindAction> {invoke(2)});
+	}
+
 	void unknownKeysAreCounted() {
 		BindTable table;
-		QCOMPARE(table.load({lua("SUPER + mouse_down", 1), lua("SUPER + Q", 2)}, {}), 1);
+		QCOMPARE(table.load({lua("XF86MonBrightnessUp", 1), lua("SUPER + Q", 2)}, {}), 1);
 		QCOMPARE(table.binds().size(), 1);
 	}
 };

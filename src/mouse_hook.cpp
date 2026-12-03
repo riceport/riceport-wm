@@ -4,6 +4,7 @@
 #include <qloggingcategory.h>
 #include <qt_windows.h>
 
+#include "key_binds.hpp"
 #include "key_input.hpp"
 #include "super_drag.hpp"
 #include "util.hpp"
@@ -92,6 +93,7 @@ LRESULT CALLBACK MouseHook::hookProc(int code, WPARAM wParam, LPARAM lParam) {
 	if (code == HC_ACTION) {
 		auto* info = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam); // NOLINT(performance-no-int-to-ptr)
 		if (SuperDragManager::onMouseHook(wParam, info)) return 1;
+		if (KeyBinds::onMouseHook(wParam, info)) return 1;
 
 		auto button = wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN
 		           || wParam == WM_XBUTTONDOWN;

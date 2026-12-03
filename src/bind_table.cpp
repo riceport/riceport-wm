@@ -13,7 +13,7 @@ hotkeys::HookTrigger::Kind triggerKind(const hotkeys::KeyCombo& combo, const Bin
 
 } // namespace
 
-qsizetype BindTable::load(const QList<BindSpec>& specs, const QString& submap) {
+qsizetype BindTable::load(const QList<BindSpec>& specs, const QString& submap, QStringList* unbindable) {
 	this->mBinds.clear();
 	this->mTriggers.clear();
 	qsizetype skipped = 0;
@@ -21,10 +21,16 @@ qsizetype BindTable::load(const QList<BindSpec>& specs, const QString& submap) {
 	for (const auto& spec: specs) {
 		if (spec.submap != submap && !spec.universal) continue;
 		hotkeys::KeyCombo combo;
+		uint16_t mouse = 0;
 		QString error;
 		if (!hotkeys::parseKeys(spec.keys, combo, error)) {
-			skipped++;
-			continue;
+			uint8_t mods = 0;
+			if (!hotkeys::parseMouseBind(spec.keys, mods, mouse)) {
+				skipped++;
+				if (unbindable != nullptr) unbindable->append(spec.keys + QStringLiteral(" (") + error + QStringLiteral(")"));
+				continue;
+			}
+			combo = hotkeys::KeyCombo {.mods = mods};
 		}
 		const auto index = this->mBinds.size();
 		this->mBinds.append(spec);
@@ -32,14 +38,14 @@ qsizetype BindTable::load(const QList<BindSpec>& specs, const QString& submap) {
 		const auto kind = triggerKind(combo, spec);
 		auto found = false;
 		for (auto& trigger: this->mTriggers) {
-			if (trigger.kind != kind || trigger.combo != combo) continue;
+			if (trigger.kind != kind || trigger.combo != combo || trigger.mouse != mouse) continue;
 			trigger.binds.append(index);
 			trigger.repeat |= spec.repeat;
 			found = true;
 			break;
 		}
 		if (!found) {
-			this->mTriggers.append(BindTrigger {.kind = kind, .combo = combo, .binds = {index}, .repeat = spec.repeat});
+			this->mTriggers.append(BindTrigger {.kind = kind, .combo = combo, .binds = {index}, .mouse = mouse, .repeat = spec.repeat});
 		}
 	}
 

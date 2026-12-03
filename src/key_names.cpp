@@ -110,8 +110,54 @@ bool parseMouseKeys(const QString& text, KeyCombo& combo) {
 	return buttons == 1;
 }
 
+uint8_t keycodeToVk(int keycode) {
+	static const QHash<int, uint8_t> keypad = {
+	    {79, VK_NUMPAD7}, {80, VK_NUMPAD8}, {81, VK_NUMPAD9}, {82, VK_SUBTRACT}, {83, VK_NUMPAD4},
+	    {84, VK_NUMPAD5}, {85, VK_NUMPAD6}, {86, VK_ADD},     {87, VK_NUMPAD1}, {88, VK_NUMPAD2},
+	    {89, VK_NUMPAD3}, {90, VK_NUMPAD0}, {91, VK_DECIMAL}, {63, VK_MULTIPLY}, {106, VK_DIVIDE},
+	    {104, VK_RETURN},
+	};
+	if (auto found = keypad.find(keycode); found != keypad.end()) return found.value();
+	if (keycode <= 8 || keycode > 0x7F + 8) return 0;
+	return static_cast<uint8_t>(MapVirtualKeyExW(static_cast<UINT>(keycode - 8), MAPVK_VSC_TO_VK_EX, activeKeyboardLayout()));
+}
+
+uint16_t mouseInputFromName(const QString& name) {
+	auto key = name.trimmed().toLower();
+	if (key == "mouse_up") return WheelUp;
+	if (key == "mouse_down") return WheelDown;
+	if (key == "mouse_left") return WheelLeft;
+	if (key == "mouse_right") return WheelRight;
+	if (!key.startsWith("mouse:")) return MouseNone;
+	auto ok = false;
+	const auto code = key.mid(6).toInt(&ok);
+	if (!ok || code < MouseLeft || code > MouseForward) return MouseNone;
+	return static_cast<uint16_t>(code);
+}
+
+bool parseMouseBind(const QString& text, uint8_t& mods, uint16_t& input) {
+	mods = 0;
+	input = MouseNone;
+	for (const auto& part: text.split('+')) {
+		const auto token = part.trimmed();
+		if (auto bit = modifierFromName(token); bit != 0) {
+			mods |= bit;
+			continue;
+		}
+		const auto found = mouseInputFromName(token);
+		if (found == MouseNone || input != MouseNone) return false;
+		input = found;
+	}
+	return input != MouseNone;
+}
+
 uint8_t keyNameToVk(const QString& name) {
 	auto key = name.toLower();
+	if (key.startsWith("code:")) {
+		auto ok = false;
+		const auto keycode = key.mid(5).toInt(&ok);
+		return ok ? keycodeToVk(keycode) : 0;
+	}
 	if (key.startsWith("xf86")) key = key.mid(4);
 
 	if (key.length() == 1) {
