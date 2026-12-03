@@ -222,6 +222,7 @@ void LuaConfig::reload() {
 	hypr::reloadOptions();
 	if (this->load()) this->actAsHyprland();
 	this->emitEvent(QStringLiteral("config.reloaded"));
+	if (auto* bridge = ShellBridge::instance()) bridge->publishEvent("configreloaded", {});
 }
 
 void LuaConfig::emitEvent(const QString& event) {

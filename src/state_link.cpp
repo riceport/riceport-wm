@@ -404,7 +404,10 @@ QByteArray StateLink::query(const QCborMap& command) {
 	if (type == QStringLiteral("keyword")) {
 		return hypr::keyword(name, command.value(QStringLiteral("value")).toString());
 	}
-	if (type == QStringLiteral("reload")) return hypr::reloadOptions();
+	if (type == QStringLiteral("reload")) {
+		LuaConfig::instance()->reload();
+		return QByteArrayLiteral("ok");
+	}
 	const auto hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())); // NOLINT
 	const auto answer = [](bool value) { return value ? QByteArrayLiteral("1") : QByteArrayLiteral("0"); };
 	if (type == QStringLiteral("deskOnCurrent")) return answer(VirtualDesktops::instance()->isWindowOnCurrent(hwnd));

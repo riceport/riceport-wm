@@ -612,7 +612,10 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		if (split < 0) return QByteArray("missing keyword value");
 		return hypr::keyword(args.first(split), args.mid(split + 1).trimmed());
 	}
-	if (command == "reload") return hypr::reloadOptions();
+	if (command == "reload") {
+		LuaConfig::instance()->reload();
+		return QByteArray("ok");
+	}
 	if (command == "binds") {
 		const auto& binds = LuaConfig::instance()->binds();
 		if (!json) return hypr::bindsText(binds);
