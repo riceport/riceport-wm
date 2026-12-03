@@ -209,7 +209,7 @@ void PanelStack::lowerBackgrounds() {
 }
 
 bool PanelStack::fullscreenAppActive() const {
-	if (!this->mFullscreenApp) return false;
+	if (!this->mFullscreenApp && !this->mTrackedFullscreen) return false;
 	auto* foreground = GetForegroundWindow();
 	if (foreground != nullptr && isOwnProcessWindow(foreground)) return false;
 	RECT frame {};
@@ -251,6 +251,11 @@ void PanelStack::setFullscreenAppActive(bool active) {
 	if (active == this->mFullscreenApp) return;
 	this->mFullscreenApp = active;
 	this->restackTop();
+}
+
+void PanelStack::setTrackedFullscreen(bool active) {
+	this->mTrackedFullscreen = active;
+	this->recheckFullscreenApp();
 }
 
 void PanelStack::restackTop() {

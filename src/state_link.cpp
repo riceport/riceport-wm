@@ -1,5 +1,6 @@
 #include "state_link.hpp"
 
+#include <algorithm>
 #include <utility>
 
 #include <qhash.h>
@@ -289,6 +290,12 @@ void StateLink::watch(TrackedWindow* window) {
 		auto r = w->rect();
 		return QCborValue(QCborArray {r.x(), r.y(), r.width(), r.height()});
 	};
+
+	QObject::connect(window, &TrackedWindow::fullscreenChanged, this, [] {
+		auto* tracker = WindowTracker::instance();
+		const auto windows = tracker->windows();
+		PanelStack::instance()->setTrackedFullscreen(std::ranges::any_of(windows, [](TrackedWindow* w) { return w->fullscreen(); }));
+	});
 
 	// clang-format off
 	QObject::connect(window, &TrackedWindow::titleChanged, this, property(QStringLiteral("title"), [](TrackedWindow* w) { return QCborValue(w->title()); }, false));

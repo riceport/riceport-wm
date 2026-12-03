@@ -40,6 +40,7 @@ public:
 	void removePanel(qint64 id);
 	void stack(qint64 id);
 	void setFullscreenAppActive(bool active);
+	void setTrackedFullscreen(bool active);
 
 	[[nodiscard]] QList<HWND> aboveWindowHandles() const;
 	[[nodiscard]] HWND fullscreenBarHandle(HMONITOR monitor) const;
@@ -81,6 +82,7 @@ private:
 	bool mCoverActive = false;
 	bool mCoverOverPanels = false;
 	bool mFullscreenApp = false;
+	bool mTrackedFullscreen = false;
 	bool mFullscreenBehind = false;
 	QSet<HMONITOR> mShellFullscreen;
 	QHash<HMONITOR, HWND> mManagedFullscreen;
