@@ -232,6 +232,14 @@ QList<HWND> backdropSources(const QRect& monitor, const QList<HWND>& windows, HW
 	return sources;
 }
 
+BYTE layeredAlpha(HWND hwnd) {
+	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) return 255;
+	BYTE alpha = 255;
+	DWORD flags = 0;
+	if (!GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) || (flags & LWA_ALPHA) == 0) return 255;
+	return alpha;
+}
+
 HTHUMBNAIL addBackdrop(HWND overlay, HWND source, const QRect& monitor) {
 	HTHUMBNAIL thumbnail = nullptr;
 	if (FAILED(DwmRegisterThumbnail(overlay, source, &thumbnail))) return nullptr;
@@ -728,7 +736,7 @@ void DesktopSlide::addDialogs(qsizetype desktop, QList<Thumb>& added) {
 		props.dwFlags = DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
 		auto source = QRect(iter->source.topLeft() + clipped.topLeft() - local.topLeft(), clipped.size());
 		props.rcSource = toRect(source);
-		props.opacity = 255;
+		props.opacity = layeredAlpha(iter.key());
 		props.fVisible = FALSE;
 		DwmUpdateThumbnailProperties(thumbnail, &props);
 		added.append({.thumbnail = thumbnail, .rect = clipped, .desktop = desktop, .source = source});
@@ -972,7 +980,7 @@ void DesktopSlide::addSpecial() {
 		props.dwFlags = DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
 		props.rcSource = toRect(source);
 		props.fVisible = FALSE;
-		props.opacity = 255;
+		props.opacity = layeredAlpha(hwnd);
 		if (FAILED(DwmUpdateThumbnailProperties(thumbnail, &props))) {
 			DwmUnregisterThumbnail(thumbnail);
 			continue;

@@ -320,6 +320,7 @@ struct Thumbnail {
 	QRect sourceCrop;
 	QRect sourceRect;
 	QPoint contentOffset;
+	BYTE alpha = 255;
 
 	~Thumbnail() {
 		if (this->handle != nullptr) DwmUnregisterThumbnail(this->handle);
@@ -577,6 +578,7 @@ private:
 	bool prepare(const QList<DwindleTile>& plan);
 	bool addShade(Shade& shade, HWND window, IDCompositionVisual* parent);
 	bool syncShade(Shade& shade, HWND window);
+	static bool syncAlpha(Thumbnail& thumb, HWND window);
 	bool paintShade(Shade& shade);
 	void muteUnderlay(bool mute);
 	bool addUnderlay(const QList<DwindleTile>& plan);
@@ -863,13 +865,26 @@ bool Scene::makeTileColor() {
 	return this->tileColor != nullptr;
 }
 
+bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
+	if (thumb.handle == nullptr) return false;
+	const auto alpha = DecorationManager::instance()->windowAlpha(window);
+	if (alpha == thumb.alpha) return false;
+	DWM_THUMBNAIL_PROPERTIES props {};
+	props.dwFlags = DWM_TNP_OPACITY;
+	props.opacity = alpha;
+	if (FAILED(DwmUpdateThumbnailProperties(thumb.handle, &props))) return false;
+	thumb.alpha = alpha;
+	return true;
+}
+
 bool Scene::addSource(Thumbnail& thumb, HWND window, const QRect& crop) {
+	thumb.alpha = DecorationManager::instance()->windowAlpha(window);
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION
 	             | DWM_TNP_RECTSOURCE | CompositionThumbnail;
 	props.fSourceClientAreaOnly = FALSE;
 	props.fVisible = TRUE;
-	props.opacity = 255;
+	props.opacity = thumb.alpha;
 	const auto source = crop.isEmpty() ? QRect(QPoint(), frame(window).size()) : crop;
 	if (source.isEmpty() || source.x() < 0 || source.y() < 0) return false;
 	props.rcSource = {source.x(), source.y(), source.x() + source.width(), source.y() + source.height()};
@@ -908,7 +923,7 @@ bool Scene::setNativeSize(Thumbnail& thumb, HWND window) {
 	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION
 	             | DWM_TNP_RECTSOURCE | CompositionThumbnail;
 	props.fVisible = TRUE;
-	props.opacity = 255;
+	props.opacity = thumb.alpha;
 	props.rcDestination = {0, 0, source.width(), source.height()};
 	props.rcSource = {source.x(), source.y(), source.x() + source.width(), source.y() + source.height()};
 	if (source != crop && FAILED(DwmUpdateThumbnailProperties(thumb.handle, &props))) {
@@ -1406,8 +1421,14 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	if (!this->prepare(plan)) return false;
 	if (!this->showFront()) return false;
 	this->muteUnderlay(false);
-	for (auto& [hwnd, tile]: this->tiles) this->syncShade(tile->shade, hwnd);
-	for (auto& [hwnd, under]: this->underlay) this->syncShade(under->shade, hwnd);
+	for (auto& [hwnd, tile]: this->tiles) {
+		this->syncShade(tile->shade, hwnd);
+		Scene::syncAlpha(tile->source, hwnd);
+	}
+	for (auto& [hwnd, under]: this->underlay) {
+		this->syncShade(under->shade, hwnd);
+		Scene::syncAlpha(under->source, hwnd);
+	}
 	if (this->dim != nullptr) {
 		auto* scratchpad = Scratchpad::instance();
 		for (auto it = this->underlay.begin(); it != this->underlay.end();) {
@@ -1941,9 +1962,18 @@ void Scene::refresh() {
 		this->stranger = nullptr;
 	}
 	bool changed = this->removeFinishedClosingTiles(now);
-	for (auto& [hwnd, under]: this->underlay) changed |= this->syncShade(under->shade, hwnd);
-	for (auto& [hwnd, copy]: this->floats) changed |= this->syncShade(copy->shade, hwnd);
-	for (auto& [hwnd, tile]: this->tiles) changed |= this->syncShade(tile->shade, hwnd);
+	for (auto& [hwnd, under]: this->underlay) {
+		changed |= this->syncShade(under->shade, hwnd);
+		Scene::syncAlpha(under->source, hwnd);
+	}
+	for (auto& [hwnd, copy]: this->floats) {
+		changed |= this->syncShade(copy->shade, hwnd);
+		Scene::syncAlpha(copy->source, hwnd);
+	}
+	for (auto& [hwnd, tile]: this->tiles) {
+		changed |= this->syncShade(tile->shade, hwnd);
+		Scene::syncAlpha(tile->source, hwnd);
+	}
 	for (auto& [hwnd, copy]: this->floats) {
 		if (IsWindow(hwnd) && frame(hwnd) != copy->shown) changed |= this->followFloating(hwnd, *copy);
 	}

@@ -251,6 +251,11 @@ bool DecorationManager::opacityOverriding() const {
 	return this->alphaFor(true) != 255 || this->alphaFor(false) != 255;
 }
 
+BYTE DecorationManager::windowAlpha(HWND hwnd) const {
+	const auto found = this->applied.constFind(hwnd);
+	return found != this->applied.constEnd() && found->opacity ? found->alpha : BYTE(255);
+}
+
 BYTE DecorationManager::alphaFor(bool active) const {
 	auto opacity = active ? this->mActiveOpacity : this->mInactiveOpacity;
 	return static_cast<BYTE>(qRound(qBound(0.1, opacity, 1.0) * 255));

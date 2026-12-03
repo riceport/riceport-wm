@@ -44,6 +44,7 @@ public:
 	void setActiveOpacity(qreal opacity);
 	[[nodiscard]] qreal inactiveOpacity() const { return this->mInactiveOpacity; }
 	void setInactiveOpacity(qreal opacity);
+	[[nodiscard]] BYTE windowAlpha(HWND hwnd) const;
 
 signals:
 	void bordersChanged();
