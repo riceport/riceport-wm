@@ -249,16 +249,23 @@ void CALLBACK foregroundChanged(
 LRESULT onModifier(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, uint8_t bit, bool up) {
 	auto vk = static_cast<int>(info->vkCode);
 	auto blocked = foregroundBlocked();
+	qCDebug(logKeyboardHook) << "Modifier" << info->vkCode << (up ? "up" : "down") << "taps" << snapshot.triggers.size();
 
 	if (!up) {
 		if (isDown(vk)) return 0;
 		if (bit == ModSuper && !isDown(otherSide(info->vkCode))) keys::clearSuperChord();
 
 		if (gTapCandidate != 0) {
+			qCDebug(logKeyboardHook) << "Tap: modifier" << info->vkCode << "pressed while" << gTapCandidate << "was a candidate";
 			gTapCandidate = 0;
-		} else if (!blocked && heldModifiers() == 0 && hasTrigger(snapshot, HookTrigger::Tap, bit, info->vkCode)) {
-			gTapCandidate = bit;
-			gTapStart = info->time;
+		} else if (hasTrigger(snapshot, HookTrigger::Tap, bit, info->vkCode)) {
+			const auto held = heldModifiers();
+			if (!blocked && held == 0) {
+				gTapCandidate = bit;
+				gTapStart = info->time;
+			}
+			qCDebug(logKeyboardHook) << "Tap: modifier" << info->vkCode << "down, blocked" << blocked << "held" << held
+			                         << "candidate" << (gTapCandidate == bit);
 		}
 
 		if (!isDown(otherSide(info->vkCode))) {
@@ -275,6 +282,7 @@ LRESULT onModifier(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, ui
 	}
 
 	if (bit == ModSuper && keys::superChord() && !isDown(otherSide(info->vkCode))) {
+		if (gTapCandidate != 0) qCDebug(logKeyboardHook) << "Tap: Super released after a chord";
 		gTapCandidate = 0;
 		injectMaskedRelease(info);
 		return 1;
@@ -289,7 +297,10 @@ LRESULT onModifier(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, ui
 	if (masked) injectMaskedRelease(info);
 
 	if (info->time - gTapStart <= snapshot.tapTimeoutMs) {
+		qCDebug(logKeyboardHook) << "Tap: modifier" << info->vkCode << "tapped";
 		postAll(snapshot, HookTrigger::Tap, bit, info->vkCode, HookTapped);
+	} else {
+		qCDebug(logKeyboardHook) << "Tap: modifier" << info->vkCode << "held too long" << info->time - gTapStart << "ms";
 	}
 
 	return masked ? 1 : 0;
@@ -306,6 +317,7 @@ LRESULT onKey(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, bool up
 		return 1;
 	}
 
+	if (gTapCandidate != 0) qCDebug(logKeyboardHook) << "Tap: cancelled by key" << info->vkCode;
 	gTapCandidate = 0;
 
 	if (held.active) {

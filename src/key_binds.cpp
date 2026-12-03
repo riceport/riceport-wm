@@ -304,6 +304,7 @@ void KeyBinds::onHook(hotkeys::HookEvent event, quint32 trigger, quint32 serial)
 
 void KeyBinds::fire(qsizetype trigger, BindPhase phase) {
 	const auto actions = this->table.fire(trigger, phase);
+	qCDebug(logKeyBinds) << "Trigger" << trigger << "phase" << static_cast<int>(phase) << "runs" << actions.size() << "actions";
 	for (const auto& action: actions) {
 		switch (action.kind) {
 		case BindAction::GlobalPress:
