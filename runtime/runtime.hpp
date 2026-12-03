@@ -28,6 +28,7 @@ void configure(const Settings& settings);
 [[nodiscard]] QProcessEnvironment initialEnvironment();
 [[nodiscard]] QProcessEnvironment linuxEnvironment(const QProcessEnvironment& base);
 [[nodiscard]] QString environmentValue(const QString& name);
+void preferNativeBackends(QProcessEnvironment& env);
 
 void resolveCommand(QString& program, QStringList& arguments, const QProcessEnvironment& env);
 void prepareCommand(QProcess& process, QString& program, QStringList& arguments);

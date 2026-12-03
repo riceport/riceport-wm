@@ -1,5 +1,7 @@
 #include "runtime.hpp"
 
+#include <algorithm>
+
 #include <qbytearray.h>
 #include <qcoreapplication.h>
 #include <qdatetime.h>
@@ -314,6 +316,29 @@ QProcessEnvironment linuxEnvironment(const QProcessEnvironment& base) {
 
 QString environmentValue(const QString& name) { return linuxVariables().value(name); }
 
+void preferNativeBackends(QProcessEnvironment& env) {
+	struct Backend {
+		const char* variable;
+		const char* native;
+		char separator;
+	};
+	static constexpr Backend backends[] = {
+	    {"GDK_BACKEND", "win32", ','},
+	    {"QT_QPA_PLATFORM", "windows", ';'},
+	    {"SDL_VIDEODRIVER", "windows", ','},
+	    {"CLUTTER_BACKEND", "win32", ','},
+	};
+	for (const auto& backend: backends) {
+		const auto name = QString::fromLatin1(backend.variable);
+		const auto value = env.value(name).trimmed();
+		if (value.isEmpty() || value == QStringLiteral("*")) continue;
+		const auto native = QString::fromLatin1(backend.native);
+		const auto choices = value.split(QChar::fromLatin1(backend.separator), Qt::SkipEmptyParts);
+		if (std::ranges::any_of(choices, [&native](const QString& choice) { return choice.trimmed().startsWith(native); })) continue;
+		env.insert(name, value + QChar::fromLatin1(backend.separator) + native);
+	}
+}
+
 namespace {
 
 QString findProgram(const QString& name, const QProcessEnvironment& env) {
@@ -336,6 +361,32 @@ bool isNativeProgram(const QString& path) {
 	    || suffix == QStringLiteral("cmd");
 }
 
+bool isMsysProgram(const QString& program) {
+	const auto bin = QDir::cleanPath(linuxRoot() + QStringLiteral("/usr/bin")) + u'/';
+	return QDir::cleanPath(QFileInfo(program).absoluteFilePath()).startsWith(bin, Qt::CaseInsensitive);
+}
+
+QString nativePathArgument(const QString& argument) {
+	if (argument.size() < 3 || argument[0] != '/' || argument[1] == '/' || argument.indexOf(u'/', 2) < 0 || isVirtualPath(argument)) return argument;
+	const auto local = localPath(argument);
+	if (local == argument || local == QStringLiteral("NUL")) return argument;
+	const QFileInfo info(local);
+	if (!info.exists() && !info.dir().exists()) return argument;
+	return QDir::toNativeSeparators(local);
+}
+
+void translateArguments(const QString& program, QStringList& arguments) {
+	if (!isNativeProgram(program) || isMsysProgram(program)) return;
+	for (auto& argument: arguments) {
+		const auto equals = argument.indexOf(u'=');
+		if (argument.startsWith(u'-') && equals > 0 && equals + 1 < argument.size() && argument[equals + 1] == '/') {
+			argument = argument.left(equals + 1) + nativePathArgument(argument.mid(equals + 1));
+		} else {
+			argument = nativePathArgument(argument);
+		}
+	}
+}
+
 } // namespace
 
 void resolveCommand(QString& program, QStringList& arguments, const QProcessEnvironment& env) {
@@ -345,10 +396,12 @@ void resolveCommand(QString& program, QStringList& arguments, const QProcessEnvi
 	}
 	if (auto found = findProgram(program, env); !found.isEmpty()) {
 		program = found;
+		translateArguments(program, arguments);
 		return;
 	}
 
 	program = localPath(program);
+	if (isNativeProgram(program)) translateArguments(program, arguments);
 	if (isNativeProgram(program) || !QFileInfo(program).isFile()) return;
 
 	QFile script(program);
@@ -440,6 +493,7 @@ QString quoteArgument(const QString& argument) {
 void prepareShellCommand(QProcess& process, const QString& command, const QHash<QString, QString>& environment) {
 	auto env = linuxEnvironment(initialEnvironment());
 	for (auto it = environment.cbegin(); it != environment.cend(); ++it) env.insert(it.key(), it.value());
+	preferNativeBackends(env);
 	process.setProcessEnvironment(env);
 	QString program = QStringLiteral("bash");
 	QStringList arguments {QStringLiteral("-c"), command};
