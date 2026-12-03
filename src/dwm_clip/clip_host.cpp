@@ -236,8 +236,9 @@ bool ownsProcess(DWORD pid) {
     if (!process.value || WaitForSingleObject(process.value, 0) != WAIT_TIMEOUT) return false;
     wchar_t file[MAX_PATH] {};
     DWORD len = MAX_PATH;
-    return QueryFullProcessImageNameW(process.value, 0, file, &len) &&
-           _wcsicmp(filenameOf(file).c_str(), L"qsw.exe") == 0;
+    if (!QueryFullProcessImageNameW(process.value, 0, file, &len)) return false;
+    const auto name = filenameOf(file);
+    return _wcsicmp(name.c_str(), L"riceport-wm.exe") == 0 || _wcsicmp(name.c_str(), L"qsw.exe") == 0;
 }
 
 bool isElevated() {
@@ -407,6 +408,6 @@ int wmain(int argc, wchar_t** argv) {
         return run(true, ownerFromArgument(argv[2]));
     if (argc == 2 && _wcsicmp(argv[1], L"--stop") == 0)
         return run(false, 0);
-    log(L"Usage: qs-dwm-clip-host.exe --probe | --start <qsw-pid> | --stop");
+    log(L"Usage: qs-dwm-clip-host.exe --probe | --start <owner-pid> | --stop");
     return 1;
 }
