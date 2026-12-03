@@ -11,7 +11,10 @@
 #include <qobject.h>
 #include <qpointer.h>
 #include <qrect.h>
+#include <qhash.h>
 #include <qset.h>
+#include <qstring.h>
+#include <qstringlist.h>
 #include <qt_windows.h>
 #include <qtclasshelpermacros.h>
 #include <qtimer.h>
@@ -44,8 +47,19 @@ public:
 	static void raiseWindow(HWND hwnd);
 
 	void toggle();
+	void toggle(const QString& name);
+	void open(const QString& name);
 	void add(TrackedWindow* window, bool follow);
+	void add(TrackedWindow* window, bool follow, const QString& name);
 	void remove(TrackedWindow* window);
+
+	[[nodiscard]] static QString normalName(const QString& name);
+	[[nodiscard]] static bool stashes(const TrackedWindow* window);
+	[[nodiscard]] QString activeName() const { return this->mActive; }
+	[[nodiscard]] QString nameOf(const TrackedWindow* window) const;
+	[[nodiscard]] QStringList names() const;
+	[[nodiscard]] qint32 idFor(const QString& name);
+	[[nodiscard]] QString nameForId(qint32 id) const;
 
 	static void restoreForCrash();
 
@@ -76,6 +90,9 @@ private:
 	void closeCover();
 	void placeCover();
 	void layoutCover(double offset);
+	void startOutgoing();
+	void runOutgoing();
+	void finishOutgoing();
 	void runSlide();
 	void onSlideDone();
 	void waitForTakeoff(int generation, int tries);
@@ -103,7 +120,14 @@ private:
 	void onActiveWindowChanged();
 	static LRESULT CALLBACK dimProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
+	void activate(const QString& name);
+	void stash(TrackedWindow* window, const QString& name);
+	bool removeStashed(TrackedWindow* window, bool restore);
+
 	QList<Entry> entries;
+	QString mActive = QStringLiteral("special");
+	QHash<QString, QList<Entry>> stashed;
+	QHash<QString, qint32> ids;
 	ScratchpadPhase phase = ScratchpadPhase::Hidden;
 	qsizetype openedDesktop = -1;
 	HMONITOR mMonitor = nullptr;
@@ -122,12 +146,19 @@ private:
 		HTHUMBNAIL shade = nullptr;
 		DimLevel level;
 	};
+	static void layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, double offset);
 	HWND cover = nullptr;
 	QPoint coverOrigin;
 	QList<CoverThumb> coverThumbs;
 	std::mutex slideMutex;
 	std::thread slideWorker;
 	std::atomic<bool> slideStop = false;
+	HWND outCover = nullptr;
+	QPoint outOrigin;
+	QList<CoverThumb> outThumbs;
+	int outDistance = 0;
+	std::thread outWorker;
+	std::atomic<bool> outStop = false;
 	bool slideDoneSent = false;
 	int slideGeneration = 0;
 	int realOffset = 0;

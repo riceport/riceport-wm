@@ -57,6 +57,10 @@ public:
 
 	[[nodiscard]] QString title() const { return this->bTitle.value(); }
 	[[nodiscard]] QString appId() const { return this->bAppId.value(); }
+	[[nodiscard]] QString linuxClass() const { return this->mLinuxClass; }
+	[[nodiscard]] QString initialClass() const { return this->mInitialClass; }
+	[[nodiscard]] QString initialTitle() const { return this->mInitialTitle; }
+	[[nodiscard]] bool preexisting() const { return this->mPreexisting; }
 	[[nodiscard]] QString exePath() const { return this->bExePath.value(); }
 	[[nodiscard]] quint32 pid() const { return this->bPid.value(); }
 	[[nodiscard]] QScreen* screen() const { return this->bScreen.value(); }
@@ -108,6 +112,10 @@ private:
 	WindowTracker* tracker;
 	HWND mHwnd;
 	bool uwpFrame = false;
+	QString mLinuxClass;
+	QString mInitialClass;
+	QString mInitialTitle;
+	bool mPreexisting = false;
 
 	struct {
 		bool active = false;
@@ -195,6 +203,7 @@ private:
 
 	QList<TrackedWindow*> mWindows;
 	QHash<HWND, TrackedWindow*> byHwnd;
+	bool mScanned = false;
 	TrackedWindow* mActive = nullptr;
 	VirtualDesktops* mDesktops = nullptr;
 

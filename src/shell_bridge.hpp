@@ -23,6 +23,7 @@ public:
 
 
 	virtual void noteWindowExe(const QString& appId, const QString& exePath) = 0;
+	virtual void noteWindowClass(const QString& /*linuxClass*/, const QString& /*appId*/, const QString& /*exePath*/) {}
 
 	[[nodiscard]] virtual bool isShellWindow(HWND hwnd) = 0;
 	virtual void triggerGlobal(const QString& name) = 0;

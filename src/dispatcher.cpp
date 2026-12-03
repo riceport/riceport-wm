@@ -373,7 +373,7 @@ void Dispatcher::dispatchLua(const LuaCall& call) {
 	} else if (fn == "hl.dsp.layout") {
 		this->layoutMessage(call.scalar);
 	} else if (fn == "hl.dsp.workspace.toggle_special") {
-		Scratchpad::instance()->toggle();
+		Scratchpad::instance()->toggle(call.scalar);
 	} else if (fn == "hl.dsp.window.drag") {
 		this->unsupported(fn);
 	} else {
@@ -454,7 +454,7 @@ void Dispatcher::dispatchClassic(const QString& name, const QString& args) {
 	} else if (name == "centerwindow") {
 		this->centerWindow();
 	} else if (name == "togglespecialworkspace") {
-		Scratchpad::instance()->toggle();
+		Scratchpad::instance()->toggle(args);
 	} else if (name == "kill") {
 		KillMode::instance()->start();
 	} else if (name == "screenzoom") {
@@ -583,6 +583,10 @@ TrackedWindow* Dispatcher::resolveWindow(const QString& arg) const {
 }
 
 void Dispatcher::focusWorkspace(const QString& arg) {
+	if (arg.trimmed().startsWith("special")) {
+		Scratchpad::instance()->open(arg);
+		return;
+	}
 	auto create = false;
 	auto index = this->resolveWorkspace(arg, create);
 
@@ -622,15 +626,31 @@ void Dispatcher::focusWorkspace(const QString& arg) {
 	desktops->switchToAsync(index);
 }
 
+void Dispatcher::applyWorkspaceRule(TrackedWindow* window, const QString& rule) {
+	if (window == nullptr) return;
+	auto parts = rule.split(' ', Qt::SkipEmptyParts);
+	if (parts.isEmpty() || parts.first() == QStringLiteral("unset")) return;
+	auto silent = parts.removeAll(QStringLiteral("silent")) > 0;
+	const auto target = parts.join(' ');
+	if (target.isEmpty()) return;
+	auto* scratchpad = Scratchpad::instance();
+	if (target.startsWith(QStringLiteral("special"))) {
+		scratchpad->add(window, !silent, target);
+		return;
+	}
+	if (scratchpad->shown()) silent = true;
+	this->moveToWorkspace(window, target, !silent);
+}
+
 void Dispatcher::moveToWorkspace(TrackedWindow* window, const QString& arg, bool follow) {
 	if (window == nullptr) return;
 
 	auto* scratchpad = Scratchpad::instance();
 	if (arg.trimmed().startsWith("special")) {
-		scratchpad->add(window, follow);
+		scratchpad->add(window, follow, arg);
 		return;
 	}
-	if (scratchpad->contains(window)) scratchpad->remove(window);
+	if (!scratchpad->nameOf(window).isEmpty()) scratchpad->remove(window);
 
 	auto create = false;
 	auto index = this->resolveWorkspace(arg, create);

@@ -30,6 +30,7 @@
 #include <utility>
 #include <qtypes.h>
 
+#include "linux_class.hpp"
 #include "shell_bridge.hpp"
 #include "startup.hpp"
 #include "tiling.hpp"
@@ -422,6 +423,9 @@ void TrackedWindow::refreshIdentity() {
 	}
 
 	ShellBridge::instance()->noteWindowExe(appId, exe);
+	this->mLinuxClass = linuxClassFor(exe, appId);
+	if (this->mInitialClass.isEmpty()) this->mInitialClass = this->mLinuxClass;
+	if (this->mLinuxClass != appId) ShellBridge::instance()->noteWindowClass(this->mLinuxClass, appId, exe);
 
 	Qt::beginPropertyUpdateGroup();
 	this->bPid = pid;
@@ -440,6 +444,7 @@ void TrackedWindow::refreshTitle() {
 		title = QString::fromWCharArray(buffer.data(), copied);
 	}
 
+	if (this->mInitialTitle.isEmpty()) this->mInitialTitle = title;
 	this->bTitle = title;
 }
 
@@ -1067,6 +1072,7 @@ bool WindowTracker::isEligible(HWND hwnd) const {
 
 void WindowTracker::addWindow(HWND hwnd) {
 	auto* window = new TrackedWindow(this, hwnd);
+	window->mPreexisting = !this->mScanned;
 
 	Qt::beginPropertyUpdateGroup();
 	window->refreshIdentity();
@@ -1201,6 +1207,7 @@ void WindowTracker::rescan() {
 		if (!this->byHwnd.contains(hwnd) && this->isEligible(hwnd)) this->addWindow(hwnd);
 	}
 
+	this->mScanned = true;
 	this->updateActive();
 	emit this->flushed();
 }

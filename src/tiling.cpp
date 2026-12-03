@@ -41,6 +41,8 @@
 #include "dwindle_scene.hpp"
 #include "focus_on_activate.hpp"
 #include "panel_stack.hpp"
+#include "hypr_workspace_rules.hpp"
+#include "lua_config.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
 #include "tiling_target.hpp"
@@ -136,7 +138,6 @@ constexpr int EDGE_TOLERANCE = 2;
 constexpr int CHROMIUM_CORNER_LIMIT = 256;
 constexpr int SYSTEM_CAPTION_MIN = 8;
 constexpr int TINY_CORNER_RADIUS = 12;
-constexpr qint32 SPECIAL_GAPS_OUT = 30;
 constexpr double FOLLOW_MIN_VISIBLE = 0.4;
 constexpr GUID SPECIAL_DESKTOP = {0x5ec1a100, 0x0000, 0x0000, {0x73, 0x70, 0x65, 0x63, 0x69, 0x61, 0x6c, 0x00}};
 constexpr std::size_t TINY_CORNER_SLOTS = 256;
@@ -1019,6 +1020,46 @@ tiling::Kind TilingManager::layoutKind() const {
 	return tiling::Kind::Dwindle;
 }
 
+QHash<QString, QString> TilingManager::workspaceRulesFor(const Layout* layout) const {
+	const auto& rules = LuaConfig::instance()->workspaceRules();
+	if (layout == nullptr || rules.isEmpty()) return {};
+	HyprWorkspaceFacts facts;
+	facts.special = layout->special;
+	facts.monitor = layout->screen == nullptr ? QString() : layout->screen->name();
+	if (layout->special) {
+		auto* pad = Scratchpad::instance();
+		facts.name = QStringLiteral("special:") + pad->activeName();
+		facts.id = pad->idFor(pad->activeName());
+	} else {
+		const auto desktops = this->desktops->desktops();
+		for (qsizetype i = 0; i < desktops.size(); i++) {
+			if (IsEqualGUID(desktops.at(i).id, layout->desktop)) {
+				facts.id = static_cast<qint32>(i + 1);
+				break;
+			}
+		}
+		facts.name = QString::number(facts.id);
+	}
+	for (auto id: layout->tree->ids()) {
+		auto* window = this->windowOf(id);
+		if (window == nullptr) continue;
+		const auto& m = this->managed.at(window);
+		if (this->stateOf(m) != State::Tiled) continue;
+		facts.tiled++;
+		if (m.fullscreen()) facts.fullscreenState = 0;
+		else if (m.focusMaximized() && facts.fullscreenState < 0) facts.fullscreenState = 1;
+	}
+	return evaluateWorkspaceRules(rules, facts);
+}
+
+qint32 TilingManager::gapsOutFor(const Layout* layout) const {
+	return firstGap(this->workspaceRulesFor(layout).value(QStringLiteral("gaps_out")), this->mGapsOut);
+}
+
+qint32 TilingManager::gapsInFor(const Layout* layout) const {
+	return firstGap(this->workspaceRulesFor(layout).value(QStringLiteral("gaps_in")), this->mGapsIn);
+}
+
 tiling::Options TilingManager::options() const {
 	auto options = tiling::Options();
 	options.preserveSplit = this->mPreserveSplit;
@@ -1504,6 +1545,7 @@ bool TilingManager::Managed::stuck() const {
 TilingManager::State TilingManager::stateOf(const Managed& m) const {
 	auto* window = m.window;
 
+	if (Scratchpad::stashes(window)) return State::Hidden;
 	if (Scratchpad::holds(window)) {
 		if (m.stuck() || m.override == Override::Float) return State::Out;
 		if (m.override != Override::Tile && (m.autoFloat || this->floatsByRule(m))) return State::Out;
@@ -1781,6 +1823,7 @@ void TilingManager::syncWindow(TrackedWindow* window) {
 	auto& m = iter->second;
 
 	if (window == this->dragging) return;
+	if (Scratchpad::stashes(window)) return;
 	if (ignoreMaximize(m)) return;
 	if (m.layout == nullptr && m.focusMaximized() && (window->minimized() || window->maximized())) {
 		if (!m.fullscreenRestore.isNull()) restorePlacement(window->hwnd(), m.fullscreenRestore);
@@ -2284,7 +2327,7 @@ void TilingManager::apply(Layout* layout) {
 	PanelStack::instance()->finishFullscreenBarHandoff(monitorForScreen(layout->screen), presenting);
 
 	auto* scroll = TilingManager::scrollingOf(layout);
-	auto in = toPhysical(this->mGapsIn, layout->screen->devicePixelRatio());
+	auto in = toPhysical(this->gapsInFor(layout), layout->screen->devicePixelRatio());
 
 	for (auto id: layout->tree->ids()) {
 		auto* window = this->windowOf(id);
@@ -2423,7 +2466,7 @@ QRect TilingManager::floatGoal(const Managed& m, const Layout* layout) const {
 	if (m.fullscreen()) return fullscreenFrame(m.window->hwnd(), rects.monitor).translated(0, shift);
 	if (!m.focusMaximized()) return m.floatFrame;
 	const auto gap =
-	    toPhysical(layout->special ? SPECIAL_GAPS_OUT : this->mGapsOut, layout->screen->devicePixelRatio());
+	    toPhysical(this->gapsOutFor(layout), layout->screen->devicePixelRatio());
 	return rects.work.adjusted(gap, gap, -gap, -gap).translated(0, shift);
 }
 
@@ -2869,7 +2912,7 @@ QRect TilingManager::goalFrame(HWND hwnd) const {
 QRect TilingManager::stripTile(const Layout* layout, TrackedWindow* window) const {
 	auto* scroll = TilingManager::scrollingOf(layout);
 	if (scroll == nullptr) return this->tileRect(layout, window);
-	auto in = toPhysical(this->mGapsIn, layout->screen->devicePixelRatio());
+	auto in = toPhysical(this->gapsInFor(layout), layout->screen->devicePixelRatio());
 	auto shift = layout->special ? this->mSpecialOffset : 0;
 	auto box = scroll->visibleBox(idOf(window));
 	if (box.isEmpty()) return this->tileRect(layout, window);
@@ -2880,8 +2923,8 @@ QRect TilingManager::tileRect(const Layout* layout, TrackedWindow* window, bool 
 	auto area = layout->tree->area();
 	auto box = fillLayout ? area : layout->tree->box(idOf(window));
 	auto dpr = layout->screen->devicePixelRatio();
-	auto in = toPhysical(this->mGapsIn, dpr);
-	auto out = toPhysical(layout->special ? SPECIAL_GAPS_OUT : this->mGapsOut, dpr);
+	auto in = toPhysical(this->gapsInFor(layout), dpr);
+	auto out = toPhysical(this->gapsOutFor(layout), dpr);
 	auto shift = layout->special ? this->mSpecialOffset : 0;
 
 	if (layout->tree->kind() == tiling::Kind::Scrolling) {
@@ -3225,7 +3268,7 @@ void TilingManager::collectLayers(
 ) const {
 	for (const auto& [window, m]: this->managed) {
 		auto* hwnd = window->hwnd();
-		if (window->desktop() != this->desktops->currentIndex() || Scratchpad::holds(window)) continue;
+		if (window->desktop() != this->desktops->currentIndex() || Scratchpad::holds(window) || Scratchpad::stashes(window)) continue;
 		if (window->minimized() || !IsWindowVisible(hwnd)) continue;
 		if (window->fullscreen() || window->borderlessFullscreen() || m.fullscreen()
 		    || (m.focusMaximized() && m.layout != nullptr))
@@ -3245,7 +3288,7 @@ void TilingManager::syncFloatTopmost() {
 	const auto special = Scratchpad::instance()->shown();
 	for (const auto& [window, m]: this->managed) {
 		auto* hwnd = window->hwnd();
-		const auto wanted = this->floatsFreely(window) && !window->minimized() && !Scratchpad::holds(window)
+		const auto wanted = this->floatsFreely(window) && !window->minimized() && !Scratchpad::holds(window) && !Scratchpad::stashes(window)
 		                 && !m.focusMaximized() && !window->maximized() && IsWindowVisible(hwnd) && !special;
 		if (wanted) raiseFloat(hwnd, under);
 		else lowerFloat(hwnd);
@@ -3312,7 +3355,7 @@ void TilingManager::restack() {
 			    return TRUE;
 		    }
 		    auto* window = search->tracker->windowFor(hwnd);
-		    if (Scratchpad::holds(window)) return TRUE;
+		    if (Scratchpad::holds(window) || Scratchpad::stashes(window)) return TRUE;
 		    auto layer = untiledLayer(hwnd, window != nullptr);
 		    if (layer == Layer::Blocking) return FALSE;
 		    if (layer == Layer::Floating) {
@@ -3399,7 +3442,7 @@ void TilingManager::prepareScrolling(Layout* layout) const {
 	if (scroll == nullptr || layout->screen == nullptr) return;
 
 	auto dpr = layout->screen->devicePixelRatio();
-	scroll->setGaps(toPhysical(this->mGapsIn, dpr), toPhysical(this->mGapsOut, dpr));
+	scroll->setGaps(toPhysical(this->gapsInFor(layout), dpr), toPhysical(this->gapsOutFor(layout), dpr));
 
 	QList<QRect> others;
 	for (auto* screen: QGuiApplication::screens()) {
@@ -4226,7 +4269,7 @@ void TilingManager::onMoveSizeEnded(TrackedWindow* window) {
 	}
 
 	auto* layout = m.layout;
-	auto in = toPhysical(this->mGapsIn, layout->screen->devicePixelRatio());
+	auto in = toPhysical(this->gapsInFor(layout), layout->screen->devicePixelRatio());
 	auto id = idOf(window);
 
 	qCDebug(logTiling) << "Resized tile" << window->addressHex() << "from" << target << "to" << frame << "edges" << movedLeft
@@ -4259,7 +4302,7 @@ void TilingManager::resizeLive(TrackedWindow* window) {
 	this->liveResizing = true;
 
 	auto* layout = m.layout;
-	const auto in = toPhysical(this->mGapsIn, layout->screen->devicePixelRatio());
+	const auto in = toPhysical(this->gapsInFor(layout), layout->screen->devicePixelRatio());
 	const auto id = idOf(window);
 	if (movedLeft) layout->tree->moveEdge(id, Edge::Left, frame.left() - in);
 	if (movedRight) layout->tree->moveEdge(id, Edge::Right, rightOf(frame) + in);
@@ -5495,7 +5538,7 @@ QRect TilingManager::floatArea(TrackedWindow* window, const QRect& around) const
 	auto* screen = screenForMonitor(monitor);
 	if (!work.isValid() || screen == nullptr) return work;
 	const auto gap = toPhysical(
-	    Scratchpad::holds(window) ? SPECIAL_GAPS_OUT : this->mGapsOut,
+	    this->gapsOutFor(const_cast<TilingManager*>(this)->layoutFor(window, false)),
 	    screen->devicePixelRatio()
 	);
 	return work.adjusted(gap, gap, -gap, -gap);

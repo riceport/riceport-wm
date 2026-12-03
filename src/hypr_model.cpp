@@ -122,7 +122,18 @@ HKL currentLayout() {
 
 } // namespace
 
+namespace {
+HyprModel* gCurrentModel = nullptr;
+}
+
+HyprModel* HyprModel::current() { return gCurrentModel; }
+
+HyprModel::~HyprModel() {
+	if (gCurrentModel == this) gCurrentModel = nullptr;
+}
+
 HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish(std::move(publish)) {
+	gCurrentModel = this;
 	auto* tracker = WindowTracker::instance();
 	auto* desktops = VirtualDesktops::instance();
 	auto* scratchpad = Scratchpad::instance();
@@ -146,12 +157,18 @@ HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish
 	QObject::connect(desktops, &VirtualDesktops::desktopsChanged, this, &HyprModel::syncWorkspaces);
 	QObject::connect(desktops, &VirtualDesktops::currentChanged, this, &HyprModel::onCurrentDesktopChanged);
 	QObject::connect(desktops, &VirtualDesktops::shownChanged, this, &HyprModel::onCurrentDesktopChanged);
-	QObject::connect(scratchpad, &Scratchpad::membershipChanged, this, [this] { this->publishEvent("scratchpad", ""); });
+	QObject::connect(scratchpad, &Scratchpad::membershipChanged, this, [this] {
+		this->publishEvent("scratchpad", "");
+		this->syncVisibleWorkspaces(true);
+	});
 	QObject::connect(scratchpad, &Scratchpad::shownChanged, this, [this, scratchpad] {
+		this->syncVisibleWorkspaces(true);
 		const auto name = this->monitorName(this->mFocusedMonitor);
 		if (scratchpad->shown()) {
-			this->publishEvent("activespecial", "special:special," + name);
-			this->publishEvent("activespecialv2", "-98,special:special," + name);
+			const auto special = QByteArray("special:") + scratchpad->activeName().toUtf8();
+			const auto id = QByteArray::number(scratchpad->idFor(scratchpad->activeName()));
+			this->publishEvent("activespecial", special + "," + name);
+			this->publishEvent("activespecialv2", id + "," + special + "," + name);
 		} else {
 			this->publishEvent("activespecial", "," + name);
 			this->publishEvent("activespecialv2", ",," + name);
@@ -220,13 +237,17 @@ qint32 HyprModel::focusedWorkspace() const {
 }
 
 qint32 HyprModel::workspaceOf(TrackedWindow* window) const {
-	if (Scratchpad::instance()->contains(window)) return SPECIAL_ID;
+	auto* scratchpad = Scratchpad::instance();
+	if (const auto special = scratchpad->nameOf(window); !special.isEmpty()) return scratchpad->idFor(special);
 	const auto desktop = window->desktop();
 	return desktop < 0 ? this->focusedWorkspace() : desktop + 1;
 }
 
 QString HyprModel::workspaceName(qint32 id) const {
-	if (id == SPECIAL_ID) return QStringLiteral("special:special");
+	if (id <= SPECIAL_ID) {
+		const auto special = Scratchpad::instance()->nameForId(id);
+		return special.isEmpty() ? QString() : QStringLiteral("special:") + special;
+	}
 	if (id < 1 || id > this->names.size()) return {};
 	return this->names.at(id - 1);
 }
@@ -255,17 +276,17 @@ QJsonObject HyprModel::client(TrackedWindow* window) const {
 	    {"floating", floating},
 	    {"pseudo", false},
 	    {"monitor", monitorIndex},
-	    {"class", window->appId()},
+	    {"class", window->linuxClass()},
 	    {"title", window->title()},
-	    {"initialClass", window->appId()},
-	    {"initialTitle", window->title()},
+	    {"initialClass", window->initialClass()},
+	    {"initialTitle", window->initialTitle()},
 	    {"pid", static_cast<int>(window->pid())},
 	    {"xwayland", false},
 	    {"pinned", false},
 	    {"fullscreen", fullscreen},
 	    {"fullscreenClient", fullscreen},
 	    {"grouped", QJsonArray {}},
-	    {"tags", id == SPECIAL_ID ? QJsonArray {QStringLiteral("special")} : QJsonArray {}},
+	    {"tags", QJsonArray {}},
 	    {"swallowing", "0x0"},
 	    {"focusHistoryID", static_cast<int>(this->focusOrder.indexOf(window))},
 	    {"inhibitingIdle", false},
@@ -343,7 +364,7 @@ QJsonObject HyprModel::monitor(QScreen* screen) const {
 	    {"y", geometry.y()},
 	    {"activeWorkspace", QJsonObject {{"id", active}, {"name", this->workspaceName(active)}}},
 	    {"specialWorkspace",
-	     special ? QJsonObject {{"id", SPECIAL_ID}, {"name", QStringLiteral("special:special")}}
+	     special ? QJsonObject {{"id", scratchpad->idFor(scratchpad->activeName())}, {"name", QStringLiteral("special:") + scratchpad->activeName()}}
 	             : QJsonObject {{"id", 0}, {"name", QString()}}},
 	    {"reserved", reserved},
 	    {"scale", dpr},
@@ -460,8 +481,9 @@ void HyprModel::syncVisibleWorkspaces(bool announce) {
 	if (focused >= 1) now.insert(focused);
 	for (auto* window: this->focusOrder) {
 		const auto id = this->workspaceOf(window);
-		if (id >= 1 && id <= this->names.size()) now.insert(id);
+		if ((id >= 1 && id <= this->names.size()) || id <= SPECIAL_ID) now.insert(id);
 	}
+	if (auto* scratchpad = Scratchpad::instance(); scratchpad->shown()) now.insert(scratchpad->idFor(scratchpad->activeName()));
 	if (now == this->visible) return;
 	const auto before = std::exchange(this->visible, now);
 	if (!announce) return;

@@ -4,17 +4,21 @@
 
 #include <qdir.h>
 #include <qfileinfo.h>
+#include <qjsonarray.h>
 #include <qjsondocument.h>
 #include <qjsonobject.h>
 #include <qloggingcategory.h>
 #include <qregularexpression.h>
 
 #include "dispatcher.hpp"
+#include "hypr_model.hpp"
 #include "hypr_options.hpp"
+#include "scratchpad.hpp"
 #include "shell_bridge.hpp"
 #include "super_drag.hpp"
 #include "tiling.hpp"
 #include "virtual_desktops.hpp"
+#include "window_tracker.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -29,6 +33,7 @@ namespace {
 Q_LOGGING_CATEGORY(logLua, "quickshell.hyprland.lua", QtInfoMsg);
 
 constexpr const char* DispatcherProxy = "riceport.dispatcher";
+constexpr const char* WindowObject = "riceport.window";
 
 QString toQString(lua_State* L, int index) {
 	size_t length = 0;
@@ -89,6 +94,64 @@ Dispatcher::LuaCall callFromArgument(const QString& function, lua_State* L, int 
 	return call;
 }
 
+QString snakeCase(const QString& key) {
+	QString out;
+	for (const auto ch: key) {
+		if (ch.isUpper()) {
+			out += '_';
+			out += ch.toLower();
+		} else {
+			out += ch;
+		}
+	}
+	return out;
+}
+
+void pushJson(lua_State* L, const QJsonValue& value);
+
+void pushJsonObject(lua_State* L, const QJsonObject& object) {
+	lua_newtable(L);
+	for (auto it = object.begin(); it != object.end(); ++it) {
+		pushJson(L, it.value());
+		lua_setfield(L, -2, snakeCase(it.key()).toUtf8().constData());
+	}
+}
+
+void pushJson(lua_State* L, const QJsonValue& value) {
+	switch (value.type()) {
+	case QJsonValue::Bool: lua_pushboolean(L, value.toBool() ? 1 : 0); break;
+	case QJsonValue::Double: {
+		const auto number = value.toDouble();
+		if (number == static_cast<double>(static_cast<lua_Integer>(number))) lua_pushinteger(L, static_cast<lua_Integer>(number));
+		else lua_pushnumber(L, number);
+		break;
+	}
+	case QJsonValue::String: lua_pushstring(L, value.toString().toUtf8().constData()); break;
+	case QJsonValue::Array: {
+		const auto array = value.toArray();
+		lua_createtable(L, static_cast<int>(array.size()), 0);
+		for (qsizetype i = 0; i < array.size(); i++) {
+			pushJson(L, array.at(i));
+			lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+		}
+		break;
+	}
+	case QJsonValue::Object: pushJsonObject(L, value.toObject()); break;
+	default: lua_pushnil(L); break;
+	}
+}
+
+void pushWindow(lua_State* L, const QJsonObject& client) {
+	pushJsonObject(L, client);
+	luaL_setmetatable(L, WindowObject);
+}
+
+int windowToString(lua_State* L) {
+	lua_getfield(L, 1, "address");
+	lua_pushfstring(L, "address:%s", lua_tostring(L, -1));
+	return 1;
+}
+
 bool startsShell(const QString& command) {
 	static const QRegularExpression shell(
 	    QStringLiteral(R"(^\s*(qs|quickshell)(\s+(-c|--config|-n|--no-duplicate|-d|--daemonize)(\s+[^\s-]\S*)?)*\s*$)")
@@ -131,6 +194,8 @@ void LuaConfig::close() {
 	this->mBinds.clear();
 	this->events.clear();
 	this->recorded.clear();
+	this->mWindowRules.clear();
+	this->mWorkspaceRules.clear();
 	this->mErrors.clear();
 	this->currentSubmap.clear();
 }
@@ -272,10 +337,16 @@ void LuaConfig::registerApi() {
 	setFn("config", LuaConfig::config);
 	setFn("get_config", LuaConfig::getConfig);
 	setFn("get_active_workspace", LuaConfig::getActiveWorkspace);
+	setFn("get_active_special_workspace", LuaConfig::getActiveSpecialWorkspace);
+	setFn("get_windows", LuaConfig::getWindows);
+	setFn("get_active_window", LuaConfig::getActiveWindow);
 	setFn("get_current_submap", LuaConfig::getCurrentSubmap);
 	setFn("version", LuaConfig::version);
 
-	for (const auto* name: {"window_rule", "layer_rule", "workspace_rule", "monitor", "gesture", "animation", "curve",
+	setFn("window_rule", LuaConfig::windowRule);
+	setFn("workspace_rule", LuaConfig::workspaceRule);
+
+	for (const auto* name: {"layer_rule", "monitor", "gesture", "animation", "curve",
 	                        "device", "permission", "plugin", "timer"})
 	{
 		lua_pushstring(L, name);
@@ -286,6 +357,11 @@ void LuaConfig::registerApi() {
 	lua_newtable(L);
 	setFn("create", LuaConfig::notificationCreate);
 	lua_setfield(L, -2, "notification");
+
+	luaL_newmetatable(L, WindowObject);
+	lua_pushcfunction(L, windowToString);
+	lua_setfield(L, -2, "__tostring");
+	lua_pop(L, 1);
 
 	luaL_newmetatable(L, DispatcherProxy);
 	lua_pushcfunction(L, LuaConfig::dispatcherIndex);
@@ -492,6 +568,45 @@ int LuaConfig::getActiveWorkspace(lua_State* L) {
 	return 1;
 }
 
+int LuaConfig::getActiveSpecialWorkspace(lua_State* L) {
+	auto* scratchpad = Scratchpad::instance();
+	if (!scratchpad->shown()) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto name = scratchpad->activeName();
+	lua_newtable(L);
+	lua_pushinteger(L, scratchpad->idFor(name));
+	lua_setfield(L, -2, "id");
+	lua_pushstring(L, (QStringLiteral("special:") + name).toUtf8().constData());
+	lua_setfield(L, -2, "name");
+	lua_pushboolean(L, 1);
+	lua_setfield(L, -2, "special");
+	return 1;
+}
+
+int LuaConfig::getWindows(lua_State* L) {
+	auto* model = HyprModel::current();
+	const auto clients = model == nullptr ? QJsonArray() : model->clients();
+	lua_createtable(L, static_cast<int>(clients.size()), 0);
+	for (qsizetype i = 0; i < clients.size(); i++) {
+		pushWindow(L, clients.at(i).toObject());
+		lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+	}
+	return 1;
+}
+
+int LuaConfig::getActiveWindow(lua_State* L) {
+	auto* model = HyprModel::current();
+	auto* window = WindowTracker::instance()->activeWindow();
+	if (model == nullptr || window == nullptr) {
+		lua_pushnil(L);
+		return 1;
+	}
+	pushWindow(L, model->client(window));
+	return 1;
+}
+
 int LuaConfig::getCurrentSubmap(lua_State* L) {
 	const auto* self = LuaConfig::self(L);
 	const auto& name = self->currentSubmap.isEmpty() ? self->mActiveSubmap : self->currentSubmap;
@@ -511,6 +626,78 @@ int LuaConfig::notificationCreate(lua_State* L) {
 		lua_pop(L, 1);
 	}
 	return 0;
+}
+
+int LuaConfig::windowRule(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	if (!lua_istable(L, 1)) {
+		self->addError(sourceInfo(L) + QStringLiteral(": hl.window_rule: argument must be a table"));
+		return 0;
+	}
+	const auto scalar = [L](int index) {
+		if (lua_isboolean(L, index)) return QString(lua_toboolean(L, index) != 0 ? "true" : "false");
+		if (lua_istable(L, index)) return QString();
+		return toQString(L, index);
+	};
+	HyprWindowRule rule;
+	lua_pushnil(L);
+	while (lua_next(L, 1) != 0) {
+		if (lua_type(L, -2) == LUA_TSTRING) {
+			const auto key = toQString(L, -2);
+			if (key == QStringLiteral("match") && lua_istable(L, -1)) {
+				const auto match = lua_absindex(L, -1);
+				lua_pushnil(L);
+				while (lua_next(L, match) != 0) {
+					if (lua_type(L, -2) == LUA_TSTRING) {
+						const auto field = toQString(L, -2);
+						rule.match.append({lua_istable(L, -1) ? QStringLiteral("unsupported:") + field : field, scalar(-1)});
+					}
+					lua_pop(L, 1);
+				}
+			} else if (key != QStringLiteral("name") && key != QStringLiteral("enabled")) {
+				rule.effects.append({key, scalar(-1)});
+			}
+		}
+		lua_pop(L, 1);
+	}
+	self->mWindowRules.append(rule);
+	return 0;
+}
+
+int LuaConfig::workspaceRule(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	if (!lua_istable(L, 1)) {
+		self->addError(sourceInfo(L) + QStringLiteral(": hl.workspace_rule: argument must be a table"));
+		return 0;
+	}
+	HyprWorkspaceRule rule;
+	lua_pushnil(L);
+	while (lua_next(L, 1) != 0) {
+		if (lua_type(L, -2) == LUA_TSTRING && !lua_istable(L, -1)) {
+			const auto key = toQString(L, -2);
+			const auto value = lua_isboolean(L, -1) ? QString(lua_toboolean(L, -1) != 0 ? "true" : "false") : toQString(L, -1);
+			if (key == QStringLiteral("workspace")) rule.selector = value;
+			else rule.effects.append({key, value});
+		}
+		lua_pop(L, 1);
+	}
+	if (!rule.selector.isEmpty()) self->mWorkspaceRules.append(rule);
+	if (auto* tiling = TilingManager::active()) tiling->relayoutAll();
+	return 0;
+}
+
+QString LuaConfig::workspaceRuleFor(TrackedWindow* window) const {
+	if (window == nullptr || this->mWindowRules.isEmpty()) return {};
+	auto* tiling = TilingManager::active();
+	const HyprWindowFacts facts {
+	    .className = window->linuxClass(),
+	    .title = window->title(),
+	    .initialClass = window->initialClass(),
+	    .initialTitle = window->initialTitle(),
+	    .floating = tiling != nullptr && !tiling->isTiled(window),
+	    .fullscreen = window->fullscreen(),
+	};
+	return evaluateWindowRules(this->mWindowRules, facts).effects.value(QStringLiteral("workspace"));
 }
 
 int LuaConfig::record(lua_State* L) {

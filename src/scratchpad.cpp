@@ -15,7 +15,9 @@
 #include <qtypes.h>
 
 #include "desktop_slide.hpp"
+#include "dispatcher.hpp"
 #include "dwindle_scene.hpp"
+#include "lua_config.hpp"
 #include "panel_stack.hpp"
 #include "tiling.hpp"
 #include "util.hpp"
@@ -30,6 +32,7 @@ Q_LOGGING_CATEGORY(logScratchpad, "quickshell.windows.scratchpad", QtWarningMsg)
 
 constexpr auto* SCRATCHPAD_PROP = L"QuickshellScratchpadRect";
 constexpr std::size_t CRASH_SLOTS = 32;
+constexpr qint32 SPECIAL_BASE_ID = -98;
 constexpr int DIM_ALPHA = 51;
 constexpr int DIM_STEP = 18;
 constexpr int DIM_FRAME_MS = 16;
@@ -192,11 +195,22 @@ Scratchpad* Scratchpad::instance() {
 
 void Scratchpad::raiseWindow(HWND /*hwnd*/) { Scratchpad::instance()->order(); }
 
+bool Scratchpad::stashes(const TrackedWindow* window) {
+	if (SCRATCHPAD.isNull() || window == nullptr) return false;
+	for (const auto& list: SCRATCHPAD->stashed) {
+		if (std::ranges::any_of(list, [window](const Entry& entry) { return entry.window == window; })) return true;
+	}
+	return false;
+}
+
 bool Scratchpad::holds(const TrackedWindow* window) {
 	return !SCRATCHPAD.isNull() && SCRATCHPAD->contains(window);
 }
 
-Scratchpad::~Scratchpad() { this->closeCover(); }
+Scratchpad::~Scratchpad() {
+	this->finishOutgoing();
+	this->closeCover();
+}
 
 Scratchpad::Scratchpad(QObject* parent): QObject(parent) {
 	if (recoverOrphans()) {
@@ -250,8 +264,104 @@ void Scratchpad::hideNow() {
 
 bool Scratchpad::contains(const TrackedWindow* window) const {
 	if (window == nullptr) return false;
+	return std::ranges::any_of(this->entries, [window](const Entry& entry) { return entry.window == window; });
+}
+
+QString Scratchpad::normalName(const QString& name) {
+	auto trimmed = name.trimmed();
+	if (trimmed.startsWith(QStringLiteral("special:"))) trimmed = trimmed.mid(8);
+	else if (trimmed == QStringLiteral("special")) trimmed.clear();
+	return trimmed.isEmpty() ? QStringLiteral("special") : trimmed;
+}
+
+QString Scratchpad::nameOf(const TrackedWindow* window) const {
+	if (window == nullptr) return {};
 	for (const auto& entry: this->entries) {
-		if (entry.window == window) return true;
+		if (entry.window == window) return this->mActive;
+	}
+	for (auto it = this->stashed.cbegin(); it != this->stashed.cend(); ++it) {
+		for (const auto& entry: it.value()) {
+			if (entry.window == window) return it.key();
+		}
+	}
+	return {};
+}
+
+QStringList Scratchpad::names() const {
+	QStringList list;
+	if (!this->entries.isEmpty() || this->shown()) list.append(this->mActive);
+	for (auto it = this->stashed.cbegin(); it != this->stashed.cend(); ++it) {
+		if (!it.value().isEmpty() && !list.contains(it.key())) list.append(it.key());
+	}
+	return list;
+}
+
+qint32 Scratchpad::idFor(const QString& name) {
+	const auto key = normalName(name);
+	if (key == QStringLiteral("special")) return SPECIAL_BASE_ID;
+	auto found = this->ids.find(key);
+	if (found != this->ids.end()) return *found;
+	const auto id = SPECIAL_BASE_ID - 1 - static_cast<qint32>(this->ids.size());
+	this->ids.insert(key, id);
+	return id;
+}
+
+QString Scratchpad::nameForId(qint32 id) const {
+	if (id == SPECIAL_BASE_ID) return QStringLiteral("special");
+	return this->ids.key(id);
+}
+
+void Scratchpad::activate(const QString& name) {
+	if (name == this->mActive) return;
+	QList<QPointer<TrackedWindow>> moved;
+	for (const auto& entry: this->entries) moved.append(entry.window);
+	if (!this->entries.isEmpty()) this->stashed.insert(this->mActive, this->entries);
+	this->entries = this->stashed.take(name);
+	for (const auto& entry: this->entries) moved.append(entry.window);
+	this->mActive = name;
+	(void) this->idFor(name);
+	if (auto* tiling = TilingManager::active()) {
+		for (const auto& window: moved) {
+			if (window != nullptr) tiling->markWindow(window);
+		}
+	}
+	emit this->membershipChanged();
+}
+
+void Scratchpad::stash(TrackedWindow* window, const QString& name) {
+	auto* hwnd = window->hwnd();
+	if (!VirtualDesktops::instance()->pinWindow(hwnd, true)) {
+		qCWarning(logScratchpad) << "Couldn't pin" << window << "to all desktops";
+	}
+	auto& list = this->stashed[name];
+	list.append(Entry {.window = window, .hwnd = hwnd, .rect = visibleRect(hwnd)});
+	auto& entry = list.last();
+	entry.floating = entry.rect;
+	remember(hwnd, entry.rect);
+	this->park(entry);
+	(void) this->idFor(name);
+	if (auto* tiling = TilingManager::active()) tiling->markWindow(window);
+	emit this->membershipChanged();
+}
+
+bool Scratchpad::removeStashed(TrackedWindow* window, bool restore) {
+	for (auto it = this->stashed.begin(); it != this->stashed.end(); ++it) {
+		auto& list = it.value();
+		for (auto i = 0; i < list.size(); i++) {
+			auto& entry = list[i];
+			if (entry.window != window) continue;
+			if (restore) {
+				auto rect = !entry.floating.isEmpty() ? entry.floating : entry.rect;
+				if (!rect.isEmpty() && IsWindow(entry.hwnd)) placeAt(entry.hwnd, HWND_NOTOPMOST, rect);
+				VirtualDesktops::instance()->pinWindow(entry.hwnd, false);
+				forget(entry.hwnd);
+			} else {
+				release(entry.hwnd, entry.rect);
+			}
+			list.removeAt(i);
+			emit this->membershipChanged();
+			return true;
+		}
 	}
 	return false;
 }
@@ -260,14 +370,55 @@ bool Scratchpad::containsWindow(HWND hwnd) const {
 	return std::ranges::any_of(this->entries, [hwnd](const Entry& entry) { return entry.hwnd == hwnd; });
 }
 
-void Scratchpad::toggle() {
+void Scratchpad::toggle() { this->toggle(QStringLiteral("special")); }
+
+void Scratchpad::toggle(const QString& name) {
 	this->prune();
+	const auto key = normalName(name);
+	if (this->shown() && key != this->mActive) {
+		this->startOutgoing();
+		this->hideNow();
+		this->activate(key);
+		this->handle(ScratchpadEvent::Show);
+		return;
+	}
+	if (!this->shown()) this->activate(key);
 	this->handle(toggleEvent(this->phase));
 }
 
-void Scratchpad::add(TrackedWindow* window, bool follow) {
+void Scratchpad::open(const QString& name) {
+	const auto key = normalName(name);
+	if (this->shown() && key == this->mActive) return;
+	this->toggle(key);
+}
+
+void Scratchpad::add(TrackedWindow* window, bool follow) { this->add(window, follow, QStringLiteral("special")); }
+
+void Scratchpad::add(TrackedWindow* window, bool follow, const QString& name) {
 	this->prune();
 	if (window == nullptr) return;
+	const auto key = normalName(name);
+	const auto current = this->nameOf(window);
+	if (!current.isEmpty() && current != key) {
+		if (current == this->mActive) this->remove(window);
+		else this->removeStashed(window, true);
+	}
+	if (current == key && key != this->mActive && (!this->shown() || !follow)) {
+		if (follow) this->toggle(key);
+		return;
+	}
+	if (key != this->mActive) {
+		if (!this->shown()) {
+			this->activate(key);
+		} else if (follow) {
+			this->startOutgoing();
+			this->hideNow();
+			this->activate(key);
+		} else {
+			if (this->nameOf(window).isEmpty()) this->stash(window, key);
+			return;
+		}
+	}
 
 	if (!this->contains(window)) {
 		auto* hwnd = window->hwnd();
@@ -307,6 +458,7 @@ void Scratchpad::remove(TrackedWindow* window) {
 		if (auto* tiling = TilingManager::active()) tiling->markWindow(window);
 		return;
 	}
+	this->removeStashed(window, true);
 }
 
 bool Scratchpad::handle(ScratchpadEvent event) {
@@ -686,9 +838,11 @@ void Scratchpad::placeCover() {
 	if (this->cover != nullptr) PanelStack::instance()->applyLayers(this->layerChain());
 }
 
-void Scratchpad::layoutCover(double offset) {
+void Scratchpad::layoutCover(double offset) { layoutThumbs(this->coverThumbs, this->coverOrigin, offset); }
+
+void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, double offset) {
 	auto shift = static_cast<int>(std::lround(offset));
-	for (const auto& thumb: this->coverThumbs) {
+	for (const auto& thumb: thumbs) {
 		RECT window {};
 		RECT bounds {};
 		if (!GetWindowRect(thumb.hwnd, &window)
@@ -707,7 +861,7 @@ void Scratchpad::layoutCover(double offset) {
 		    bounds.right - window.left,
 		    bounds.bottom - window.top
 		};
-		auto dest = thumb.frame.translated(-this->coverOrigin).translated(0, shift);
+		auto dest = thumb.frame.translated(-origin).translated(0, shift);
 		props.rcDestination =
 		    {dest.left(), dest.top(), dest.left() + dest.width(), dest.top() + dest.height()};
 		props.opacity = 255;
@@ -790,6 +944,60 @@ void Scratchpad::onSlideDone() {
 	this->closeCover();
 	this->handle(ScratchpadEvent::Settled);
 	InactiveDim::instance()->comeBack();
+}
+
+void Scratchpad::startOutgoing() {
+	this->finishOutgoing();
+	if (TilingManager::active() == nullptr || this->entries.isEmpty()) return;
+	this->closeCover();
+	this->openCover(false);
+	if (this->cover == nullptr) return;
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		this->outCover = std::exchange(this->cover, nullptr);
+		this->outThumbs = std::exchange(this->coverThumbs, {});
+		this->outOrigin = this->coverOrigin;
+	}
+	this->outDistance = this->slideDistance();
+	elevated::showWindow(this->outCover, SW_SHOWNOACTIVATE);
+	DwmFlush();
+	this->outStop.store(false);
+	this->outWorker = std::thread(&Scratchpad::runOutgoing, this);
+}
+
+void Scratchpad::runOutgoing() {
+	const auto start = std::chrono::steady_clock::now();
+	auto last = start;
+	const auto period = compositorRefreshMs();
+	while (!this->outStop.load()) {
+		do {
+			waitForCompositorFrame();
+		} while (!this->outStop.load()
+		         && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last).count()
+		                < period * 0.75);
+		last = std::chrono::steady_clock::now();
+		const auto elapsed = std::chrono::duration<double, std::milli>(last - start).count();
+		const auto progress = std::clamp(elapsed / SLIDE_OUT_MS, 0.0, 1.0);
+		layoutThumbs(this->outThumbs, this->outOrigin, this->outDistance * curve(0.3, 0.0, 0.8, 0.15, progress));
+		if (progress >= 1.0) {
+			QMetaObject::invokeMethod(this, &Scratchpad::finishOutgoing, Qt::QueuedConnection);
+			return;
+		}
+	}
+}
+
+void Scratchpad::finishOutgoing() {
+	this->outStop.store(true);
+	if (this->outWorker.joinable()) this->outWorker.join();
+	for (const auto& thumb: this->outThumbs) {
+		DwmUnregisterThumbnail(thumb.thumbnail);
+		if (thumb.shade != nullptr) DwmUnregisterThumbnail(thumb.shade);
+	}
+	this->outThumbs.clear();
+	if (this->outCover != nullptr) {
+		DestroyWindow(this->outCover);
+		this->outCover = nullptr;
+	}
 }
 
 void Scratchpad::closeCover() {
@@ -989,10 +1197,16 @@ LRESULT CALLBACK Scratchpad::dimProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
 }
 
 void Scratchpad::onWindowAdded(TrackedWindow* window) {
-	if (this->shown()) this->add(window, false);
+	if (const auto rule = LuaConfig::instance()->workspaceRuleFor(window); !rule.isEmpty()) {
+		Dispatcher::instance()->applyWorkspaceRule(window, window->preexisting() ? rule + QStringLiteral(" silent") : rule);
+		return;
+	}
+	if (window->preexisting()) return;
+	if (this->shown()) this->add(window, false, this->mActive);
 }
 
 void Scratchpad::onWindowRemoved(TrackedWindow* window) {
+	this->removeStashed(window, false);
 	for (auto i = this->entries.size() - 1; i >= 0; i--) {
 		const auto& entry = this->entries[i];
 		if (entry.window != window) continue;
@@ -1038,6 +1252,15 @@ void Scratchpad::releaseAll() {
 		forget(entry.hwnd);
 	}
 	this->entries.clear();
+	for (auto& list: this->stashed) {
+		for (auto& entry: list) {
+			if (!IsWindow(entry.hwnd)) continue;
+			if (!entry.rect.isEmpty()) placeAt(entry.hwnd, HWND_NOTOPMOST, entry.rect);
+			VirtualDesktops::instance()->pinWindow(entry.hwnd, false);
+			forget(entry.hwnd);
+		}
+	}
+	this->stashed.clear();
 }
 
 void Scratchpad::prune() {
@@ -1046,6 +1269,14 @@ void Scratchpad::prune() {
 		if (entry.window != nullptr && IsWindow(entry.hwnd)) continue;
 		release(entry.hwnd, entry.rect);
 		this->entries.removeAt(i);
+	}
+	for (auto& list: this->stashed) {
+		for (auto i = list.size() - 1; i >= 0; i--) {
+			const auto& entry = list[i];
+			if (entry.window != nullptr && IsWindow(entry.hwnd)) continue;
+			release(entry.hwnd, entry.rect);
+			list.removeAt(i);
+		}
 	}
 }
 

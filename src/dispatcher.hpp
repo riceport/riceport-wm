@@ -25,6 +25,7 @@ public:
 	};
 
 	void dispatchLua(const LuaCall& call);
+	void applyWorkspaceRule(TrackedWindow* window, const QString& rule);
 
 private:
 	static LuaCall parseLua(const QString& request);

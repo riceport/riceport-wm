@@ -46,6 +46,10 @@ public:
 		this->send({{QStringLiteral("t"), QStringLiteral("windowExe")}, {QStringLiteral("app"), appId}, {QStringLiteral("exe"), exePath}});
 	}
 
+	void noteWindowClass(const QString& linuxClass, const QString& appId, const QString& exePath) override {
+		this->send({{QStringLiteral("t"), QStringLiteral("windowClass")}, {QStringLiteral("class"), linuxClass}, {QStringLiteral("app"), appId}, {QStringLiteral("exe"), exePath}});
+	}
+
 	bool isShellWindow(HWND hwnd) override {
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);

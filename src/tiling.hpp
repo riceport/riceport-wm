@@ -57,6 +57,7 @@ public:
 	[[nodiscard]] bool animateMoves() const { return this->mAnimateMoves; }
 	void setAnimateMoves(bool animate);
 	[[nodiscard]] qint32 gapsIn() const { return this->mGapsIn; }
+	void relayoutAll() { this->markAll(); }
 	void setGapsIn(qint32 gaps);
 	[[nodiscard]] qint32 gapsOut() const { return this->mGapsOut; }
 	void setGapsOut(qint32 gaps);
@@ -201,6 +202,10 @@ private:
 		bool animateRearrangement = false;
 		QDeadlineTimer nextOpening;
 	};
+
+	[[nodiscard]] QHash<QString, QString> workspaceRulesFor(const Layout* layout) const;
+	[[nodiscard]] qint32 gapsOutFor(const Layout* layout) const;
+	[[nodiscard]] qint32 gapsInFor(const Layout* layout) const;
 
 	enum class State : quint8 {
 		Out,

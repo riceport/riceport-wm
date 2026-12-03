@@ -8,9 +8,14 @@
 #include <qstringlist.h>
 #include <qtclasshelpermacros.h>
 
+#include "hypr_window_rules.hpp"
+#include "hypr_workspace_rules.hpp"
+
 struct lua_State;
 
 namespace qs::windows {
+
+class TrackedWindow;
 
 struct LuaBind {
 	QString keys;
@@ -47,6 +52,8 @@ public:
 
 	[[nodiscard]] bool loaded() const { return this->state != nullptr; }
 	[[nodiscard]] const QList<LuaBind>& binds() const { return this->mBinds; }
+	[[nodiscard]] QString workspaceRuleFor(TrackedWindow* window) const;
+	[[nodiscard]] const QList<HyprWorkspaceRule>& workspaceRules() const { return this->mWorkspaceRules; }
 	[[nodiscard]] const QHash<QString, QString>& environment() const { return this->mEnvironment; }
 	[[nodiscard]] const QStringList& errors() const { return this->mErrors; }
 	[[nodiscard]] QString environmentValue(const QString& name) const;
@@ -83,6 +90,9 @@ private:
 	static int config(lua_State* L);
 	static int getConfig(lua_State* L);
 	static int getActiveWorkspace(lua_State* L);
+	static int getActiveSpecialWorkspace(lua_State* L);
+	static int getWindows(lua_State* L);
+	static int getActiveWindow(lua_State* L);
 	static int getCurrentSubmap(lua_State* L);
 	static int version(lua_State* L);
 	static int notificationCreate(lua_State* L);
@@ -91,6 +101,8 @@ private:
 	static int dispatcherCallable(lua_State* L);
 	static int dispatcherToString(lua_State* L);
 	static int record(lua_State* L);
+	static int windowRule(lua_State* L);
+	static int workspaceRule(lua_State* L);
 	static bool pushDispatcherFunction(lua_State* L, int index);
 
 	lua_State* state = nullptr;
@@ -103,6 +115,8 @@ private:
 	QHash<QString, QString> mEnvironment;
 	QHash<QString, QList<int>> events;
 	QHash<QString, int> recorded;
+	QList<HyprWindowRule> mWindowRules;
+	QList<HyprWorkspaceRule> mWorkspaceRules;
 	QStringList mErrors;
 	std::function<void()> bindsChanged;
 	std::function<bool(const QString&)> submapHandler;

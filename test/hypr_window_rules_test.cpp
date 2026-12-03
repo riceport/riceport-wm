@@ -1,0 +1,112 @@
+#include <qobject.h>
+#include <qtest.h>
+#include <qtestcase.h>
+
+#include "hypr_window_rules.hpp"
+#include "hypr_workspace_rules.hpp"
+#include "linux_class.hpp"
+
+using qs::windows::evaluateWindowRules;
+using qs::windows::HyprWindowFacts;
+using qs::windows::HyprWindowRule;
+using qs::windows::evaluateWorkspaceRules;
+using qs::windows::firstGap;
+using qs::windows::HyprWorkspaceFacts;
+using qs::windows::HyprWorkspaceRule;
+using qs::windows::linuxClassFor;
+using qs::windows::workspaceSelectorMatches;
+
+namespace {
+
+HyprWindowRule tagRule(const QString& field, const QString& pattern, const QString& tag) {
+	return {.match = {{field, pattern}}, .effects = {{QStringLiteral("tag"), '+' + tag}}};
+}
+
+HyprWindowRule tagEffect(const QString& tag, const QString& key, const QString& value) {
+	return {.match = {{QStringLiteral("tag"), tag}}, .effects = {{key, value}}};
+}
+
+QList<HyprWindowRule> specialRules() {
+	return {
+	    tagRule(QStringLiteral("class"), QStringLiteral("discord|equibop|vesktop"), QStringLiteral("communication_app")),
+	    tagRule(QStringLiteral("class"), QStringLiteral("Spotify"), QStringLiteral("music_player")),
+	    tagRule(QStringLiteral("initial_title"), QStringLiteral("Spotify|Spotify Free"), QStringLiteral("music_player")),
+	    tagEffect(QStringLiteral("music_player"), QStringLiteral("workspace"), QStringLiteral("special:music")),
+	    tagEffect(QStringLiteral("communication_app"), QStringLiteral("workspace"), QStringLiteral("special:communication")),
+	};
+}
+
+}
+
+class HyprWindowRulesTest: public QObject {
+	Q_OBJECT;
+
+private slots:
+	static void tagsCarryEffects() {
+		const auto result = evaluateWindowRules(specialRules(), {.className = QStringLiteral("discord")});
+		QVERIFY(result.tags.contains(QStringLiteral("communication_app")));
+		QCOMPARE(result.effects.value(QStringLiteral("workspace")), QStringLiteral("special:communication"));
+	}
+
+	static void classIsMatchedWhole() {
+		const auto result = evaluateWindowRules(specialRules(), {.className = QStringLiteral("discordcanary")});
+		QVERIFY(result.tags.isEmpty());
+		QVERIFY(!result.effects.contains(QStringLiteral("workspace")));
+	}
+
+	static void initialTitleMatches() {
+		const auto result = evaluateWindowRules(specialRules(), {.className = QStringLiteral("x"), .initialTitle = QStringLiteral("Spotify Free")});
+		QCOMPARE(result.effects.value(QStringLiteral("workspace")), QStringLiteral("special:music"));
+	}
+
+	static void negativeAndBooleans() {
+		const QList<HyprWindowRule> rules {
+		    {.match = {{QStringLiteral("fullscreen"), QStringLiteral("false")}}, .effects = {{QStringLiteral("opacity"), QStringLiteral("0.9")}}},
+		    {.match = {{QStringLiteral("class"), QStringLiteral("negative:kitty")}}, .effects = {{QStringLiteral("center"), QStringLiteral("true")}}},
+		    {.match = {{QStringLiteral("unknown_field"), QStringLiteral("x")}}, .effects = {{QStringLiteral("pin"), QStringLiteral("true")}}},
+		};
+		const auto result = evaluateWindowRules(rules, {.className = QStringLiteral("foot")});
+		QCOMPARE(result.effects.value(QStringLiteral("opacity")), QStringLiteral("0.9"));
+		QCOMPARE(result.effects.value(QStringLiteral("center")), QStringLiteral("true"));
+		QVERIFY(!result.effects.contains(QStringLiteral("pin")));
+	}
+
+	static void workspaceSelectors() {
+		const HyprWorkspaceFacts single {.id = 1, .name = QStringLiteral("1"), .tiled = 1};
+		const HyprWorkspaceFacts two {.id = 1, .name = QStringLiteral("1"), .tiled = 2};
+		const HyprWorkspaceFacts special {.id = -98, .name = QStringLiteral("special:special"), .special = true, .tiled = 1};
+		const HyprWorkspaceFacts maximized {.id = 2, .name = QStringLiteral("2"), .tiled = 1, .fullscreenState = 1};
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("w[tv1]s[false]"), single));
+		QVERIFY(!workspaceSelectorMatches(QStringLiteral("w[tv1]s[false]"), two));
+		QVERIFY(!workspaceSelectorMatches(QStringLiteral("w[tv1]s[false]"), special));
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("special:special"), special));
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("special"), special));
+		QVERIFY(!workspaceSelectorMatches(QStringLiteral("special:music"), special));
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("f[1]s[false]"), maximized));
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("r[1-3]"), maximized));
+		QVERIFY(workspaceSelectorMatches(QStringLiteral("1"), single));
+		QVERIFY(!workspaceSelectorMatches(QStringLiteral("w[t1"), single));
+	}
+
+	static void workspaceRulesMerge() {
+		const QList<HyprWorkspaceRule> rules {
+		    {.selector = QStringLiteral("w[tv1]s[false]"), .effects = {{QStringLiteral("gaps_out"), QStringLiteral("20")}}},
+		    {.selector = QStringLiteral("1"), .effects = {{QStringLiteral("gaps_out"), QStringLiteral("40")}, {QStringLiteral("gaps_in"), QStringLiteral("3")}}},
+		};
+		const auto effects = evaluateWorkspaceRules(rules, {.id = 1, .name = QStringLiteral("1"), .tiled = 1});
+		QCOMPARE(effects.value(QStringLiteral("gaps_out")), QStringLiteral("40"));
+		QCOMPARE(effects.value(QStringLiteral("gaps_in")), QStringLiteral("3"));
+		QCOMPARE(firstGap(QStringLiteral("20 10 20 10"), 5), 20);
+		QCOMPARE(firstGap(QString(), 5), 5);
+	}
+
+	static void linuxClassNames() {
+		QCOMPARE(linuxClassFor(QStringLiteral("C:/Users/a/AppData/Local/Discord/app-1.0/Discord.exe"), QStringLiteral("com.squirrel.Discord.Discord")), QStringLiteral("discord"));
+		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/Spotify.exe"), QStringLiteral("Spotify")), QStringLiteral("Spotify"));
+		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/WhatsApp.Root.exe"), QStringLiteral("5319275A.WhatsAppDesktop!App")), QStringLiteral("whatsapp"));
+		QCOMPARE(linuxClassFor(QString(), QStringLiteral("some.app")), QStringLiteral("some.app"));
+	}
+};
+
+QTEST_APPLESS_MAIN(HyprWindowRulesTest);
+#include "hypr_window_rules_test.moc"

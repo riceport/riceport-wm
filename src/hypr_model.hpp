@@ -32,7 +32,10 @@ public:
 	};
 
 	explicit HyprModel(Publish publish, QObject* parent = nullptr);
+	~HyprModel() override;
 	Q_DISABLE_COPY_MOVE(HyprModel);
+
+	[[nodiscard]] static HyprModel* current();
 
 	[[nodiscard]] static QList<Command> split(const QString& request);
 	[[nodiscard]] std::optional<QByteArray> answer(const Command& command);
