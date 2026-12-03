@@ -93,7 +93,7 @@ private:
 	Q_DISABLE_COPY_MOVE(VirtualDesktops);
 
 	[[nodiscard]] IVirtualDesktopManager* manager() const;
-	void loadAccessor();
+	void loadAccessor(int tries = 0);
 	void installListener();
 	bool readRegistry(QList<GUID>& ids, GUID& current) const;
 	[[nodiscard]] QString readDesktopName(const GUID& id) const;

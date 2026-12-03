@@ -28,6 +28,8 @@ namespace {
 Q_LOGGING_CATEGORY(logDesktops, "quickshell.windows.desktops", QtWarningMsg);
 
 constexpr ULONGLONG ACCESSOR_RESTART_INTERVAL = 60000;
+constexpr int ACCESSOR_LOAD_TRIES = 20;
+constexpr int ACCESSOR_LOAD_RETRY_MS = 500;
 
 template <typename R, typename... P, typename... A>
 bool sehCall(R (*fn)(P...), R& out, A... args) {
@@ -212,12 +214,7 @@ VirtualDesktops::VirtualDesktops() {
 	this->creationTimer.setInterval(CREATION_POLL_MS);
 	QObject::connect(&this->creationTimer, &QTimer::timeout, this, &VirtualDesktops::pollCreation);
 
-	startup::afterFirstFrame(this, [this]() {
-		this->loadAccessor();
-		this->installListener();
-		this->refresh();
-		if (this->accessor.loaded) emit this->accessorReady();
-	});
+	startup::afterFirstFrame(this, [this]() { this->loadAccessor(); });
 
 	auto sessionKey = QString::fromWCharArray(SESSION_KEY_FORMAT).arg(this->sessionId);
 	this->watcher = new RegistryWatcher({QString::fromWCharArray(DESKTOPS_KEY), sessionKey}, this);
@@ -285,7 +282,7 @@ void VirtualDesktops::accessorFailed() const {
 	a.loaded = false;
 }
 
-void VirtualDesktops::loadAccessor() {
+void VirtualDesktops::loadAccessor(int tries) {
 	auto path = QCoreApplication::applicationDirPath()
 	          + (windowsBuild() < 22000 ? "/win10/VirtualDesktopAccessor.dll" : "/VirtualDesktopAccessor.dll");
 	auto wpath = path.toStdWString();
@@ -294,6 +291,7 @@ void VirtualDesktops::loadAccessor() {
 	if (module == nullptr) {
 		qCInfo(logDesktops) << "VirtualDesktopAccessor.dll not found next to the executable;"
 		                    << "desktop switching falls back to keyboard shortcuts.";
+		this->refresh();
 		return;
 	}
 
@@ -322,16 +320,34 @@ void VirtualDesktops::loadAccessor() {
 	load(a.unPinWindow, "UnPinWindow");
 	load(a.restart, "RestartVirtualDesktopAccessor");
 
-	if (!ok || this->call(-1, a.getDesktopCount) <= 0) {
+	if (!ok) {
 		qCWarning(logDesktops) << "VirtualDesktopAccessor.dll" << path
 		                       << "does not work on this Windows build; ignoring it.";
 		FreeLibrary(module);
 		a = Accessor();
+		this->refresh();
+		return;
+	}
+
+	if (this->call(-1, a.getDesktopCount) <= 0) {
+		FreeLibrary(module);
+		a = Accessor();
+		if (tries < ACCESSOR_LOAD_TRIES) {
+			if (tries == 0) qCInfo(logDesktops) << "Virtual desktops are not answering yet; retrying";
+			QTimer::singleShot(ACCESSOR_LOAD_RETRY_MS, this, [this, tries] { this->loadAccessor(tries + 1); });
+		} else {
+			qCWarning(logDesktops) << "VirtualDesktopAccessor.dll" << path
+			                       << "never answered; desktop switching falls back to keyboard shortcuts.";
+		}
+		this->refresh();
 		return;
 	}
 
 	a.loaded = true;
-	qCInfo(logDesktops) << "Loaded" << path;
+	qCInfo(logDesktops) << "Loaded" << path << "after" << tries << "retries";
+	this->installListener();
+	this->refresh();
+	emit this->accessorReady();
 }
 
 LRESULT CALLBACK VirtualDesktops::listenerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
