@@ -291,6 +291,7 @@ private:
 	bool start();
 	void stop();
 	void manage(TrackedWindow* window);
+	void unminimize(TrackedWindow* window);
 	void unmanage(TrackedWindow* window);
 
 	[[nodiscard]] State stateOf(const Managed& m) const;

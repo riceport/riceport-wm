@@ -1300,6 +1300,7 @@ bool TilingManager::start() {
 	    &TilingManager::onMoveSizeEnded
 	));
 	c.append(QObject::connect(this->desktops, &VirtualDesktops::shownChanged, this, [this]() {
+		for (const auto& [window, m]: this->managed) this->unminimize(window);
 		DwindleScene::dismissAll();
 		this->updateEarlyParking();
 		this->updateShellFullscreen();
@@ -1456,7 +1457,18 @@ void TilingManager::manage(TrackedWindow* window) {
 			if (tracked != nullptr && this->managed.contains(tracked.data())) this->warnFullscreenConflict(tracked.data());
 		});
 	}
-	QObject::connect(window, &TrackedWindow::minimizedChanged, this, mark);
+	QObject::connect(window, &TrackedWindow::minimizedChanged, this, [this, window] {
+		if (!window->minimized()) {
+			QTimer::singleShot(150, this, [hwnd = window->hwnd()] {
+				if (!IsWindow(hwnd) || IsIconic(hwnd)) return;
+				elevated::setWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+				PanelStack::instance()->lowerBackgrounds();
+			});
+		}
+		this->unminimize(window);
+		this->markWindow(window);
+	});
 	QObject::connect(window, &TrackedWindow::maximizedChanged, this, mark);
 	QObject::connect(window, &TrackedWindow::fullscreenChanged, this, mark);
 	QObject::connect(window, &TrackedWindow::desktopChanged, this, mark);
@@ -1468,7 +1480,18 @@ void TilingManager::manage(TrackedWindow* window) {
 		this->onRectChanged(window);
 	});
 
+	this->unminimize(window);
 	this->markWindow(window);
+}
+
+void TilingManager::unminimize(TrackedWindow* window) {
+	const auto found = this->managed.find(window);
+	if (found == this->managed.end() || found->second.stuck() || !window->minimized() || !IsIconic(window->hwnd()))
+		return;
+	if (Scratchpad::holds(window) || Scratchpad::stashes(window)) return;
+	if (window->desktop() != this->desktops->currentIndex() || this->desktops->shownIndex() != this->desktops->currentIndex())
+		return;
+	elevated::showWindowAsync(window->hwnd(), SW_SHOWNOACTIVATE);
 }
 
 void TilingManager::unmanage(TrackedWindow* window) {

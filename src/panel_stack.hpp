@@ -59,6 +59,7 @@ public:
 	[[nodiscard]] static bool staysAbove(HWND hwnd);
 	[[nodiscard]] HWND layerAnchor(const std::function<bool(HWND)>& skip = {}) const;
 	bool applyLayers(const QList<HWND>& chain);
+	void lowerBackgrounds();
 
 private:
 	PanelStack() = default;
@@ -67,7 +68,6 @@ private:
 	[[nodiscard]] QList<Panel> members() const;
 	void requestLayer(qint64 id) const;
 	void restackHwnd(HWND hwnd, HWND insertAfter, bool raiseOverlays);
-	void lowerBackgrounds();
 	[[nodiscard]] bool fullscreenAppActive() const;
 	[[nodiscard]] bool shellFullscreen(HWND hwnd) const;
 	[[nodiscard]] bool barLeavingScreen(const Panel& panel) const;
