@@ -127,6 +127,7 @@ if (WIN32)
         src/bind_table.cpp
         src/key_binds.cpp
         src/dwindle_scene.cpp
+        src/focus_manager.cpp
         src/focus_on_activate.cpp
         src/inactive_dim.cpp
         src/kill_mode.cpp

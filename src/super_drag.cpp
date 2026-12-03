@@ -19,6 +19,7 @@
 #include <qpointer.h>
 #include <qtimer.h>
 
+#include "focus_manager.hpp"
 #include "key_input.hpp"
 #include "mouse_hook.hpp"
 #include "scratchpad.hpp"
@@ -52,7 +53,6 @@ constexpr UINT WM_SD_SPECIAL = WM_APP + 20;
 constexpr UINT WM_SD_MEDIA = WM_APP + 21;
 constexpr UINT WM_SD_WORKSPACE_WHEEL = WM_APP + 5;
 constexpr UINT WM_SD_HOVER = WM_APP + 6;
-constexpr int REFOCUS_AFTER_CLOSE_MS = 100;
 
 constexpr LPARAM FLAG_RESIZE = 1;
 constexpr LPARAM FLAG_LEFT = 2;
@@ -682,13 +682,6 @@ SuperDragManager::SuperDragManager(QObject* parent): QObject(parent) {
 
 	gGuiWindow.store(this->messageWindow);
 
-	QObject::connect(WindowTracker::instance(), &WindowTracker::windowRemoved, this, [this]() {
-		if (!this->mFocusFollowsMouse) return;
-		QTimer::singleShot(REFOCUS_AFTER_CLOSE_MS, this, [this]() {
-			POINT cursor {};
-			if (this->mFocusFollowsMouse && GetCursorPos(&cursor)) this->onHover(cursor, true);
-		});
-	});
 }
 
 SuperDragManager::~SuperDragManager() {
@@ -762,94 +755,8 @@ void SuperDragManager::setFocusFollowsMouse(bool enabled) {
 	emit this->focusFollowsMouseChanged();
 }
 
-namespace {
-bool isMotionCover(HWND hwnd) {
-	wchar_t cls[64] {};
-	if (GetClassNameW(hwnd, cls, 64) == 0) return false;
-	return wcscmp(cls, L"QuickshellWindowMotion") == 0 || wcscmp(cls, L"QuickshellWindowPop") == 0
-	    || wcscmp(cls, L"QuickshellMotionSnapshot") == 0;
-}
 
-bool shellAppWindow(HWND hwnd) {
-	if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return false;
-	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-	return (style & WS_THICKFRAME) != 0 && (style & WS_CAPTION) == WS_CAPTION
-	    && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0;
-}
-} // namespace
-
-void SuperDragManager::onHover(POINT point, bool byLayout) {
-	auto* hit = WindowFromPoint(point);
-	auto* root = hit != nullptr ? GetAncestor(hit, GA_ROOT) : nullptr;
-	if (!byLayout && root != nullptr && isOwnProcessWindow(root) && shellAppWindow(root)) {
-		auto* foreground = GetForegroundWindow();
-		if (root == foreground) return;
-		if (foreground != nullptr && !isOwnProcessWindow(foreground)) {
-			GUITHREADINFO gui {.cbSize = sizeof(GUITHREADINFO)};
-			if (GetGUIThreadInfo(GetWindowThreadProcessId(foreground, nullptr), &gui)) {
-				constexpr DWORD busy = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
-				if ((gui.flags & busy) != 0 || gui.hwndCapture != nullptr) return;
-			}
-			auto* tiling = TilingManager::active();
-			auto* focused = WindowTracker::instance()->windowFor(foreground);
-			if (focused != nullptr && (tiling == nullptr || !tiling->isTiled(focused))) return;
-		}
-		auto* desktops = VirtualDesktops::instance();
-		if (desktops->shownIndex() != desktops->currentIndex()) return;
-		forceForegroundWindow(root);
-		return;
-	}
-	if (root != nullptr && isOwnProcessWindow(root) && !isMotionCover(root)) return;
-
-	auto* hitWindow = root != nullptr ? WindowTracker::instance()->windowFor(root) : nullptr;
-	auto* tiling = TilingManager::active();
-	if (byLayout && tiling != nullptr && (hitWindow == nullptr || tiling->isTiled(hitWindow))) {
-		if (auto* tile = tiling->tileAt(QPoint(point.x, point.y))) root = tile->hwnd();
-		else if (hitWindow == nullptr) return;
-	}
-	if (byLayout) {
-		qCDebug(logSuperDrag) << "Refocus after close: under the pointer" << root << "foreground"
-		                      << GetForegroundWindow();
-	}
-	if (root == nullptr || isOwnProcessWindow(root)) return;
-
-	auto* foreground = GetForegroundWindow();
-	if (root == foreground) return;
-	if (foreground != nullptr) {
-		if (isOwnProcessWindow(foreground)) return;
-		if (GetAncestor(foreground, GA_ROOTOWNER) == root) return;
-		if (WindowTracker::instance()->windowFor(foreground) == nullptr) {
-			DWORD foregroundPid = 0;
-			DWORD rootPid = 0;
-			GetWindowThreadProcessId(foreground, &foregroundPid);
-			GetWindowThreadProcessId(root, &rootPid);
-			if (foregroundPid == rootPid) return;
-		}
-		GUITHREADINFO gui {.cbSize = sizeof(GUITHREADINFO)};
-		if (GetGUIThreadInfo(GetWindowThreadProcessId(foreground, nullptr), &gui)) {
-			constexpr DWORD busy = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
-			if ((gui.flags & busy) != 0 || gui.hwndCapture != nullptr) return;
-		}
-	}
-
-	auto* window = WindowTracker::instance()->windowFor(root);
-	if (window == nullptr || window->minimized() || !IsWindowVisible(root)) return;
-	if (tiling != nullptr && !tiling->allowsHoverFocus(window)) return;
-
-	auto floating = [tiling](TrackedWindow* w) { return tiling == nullptr || !tiling->isTiled(w); };
-	auto* focused = WindowTracker::instance()->windowFor(foreground);
-	if (focused != nullptr && floating(focused) && floating(window)) return;
-
-	auto* scratchpad = Scratchpad::instance();
-	if (scratchpad->shown() && !scratchpad->contains(window)) return;
-
-	auto* desktops = VirtualDesktops::instance();
-	if (desktops->shownIndex() != desktops->currentIndex()) return;
-
-	if (tiling != nullptr) tiling->noteHoverFocus(root);
-	forceForegroundWindow(root);
-}
+void SuperDragManager::onHover(POINT point, bool /*byLayout*/) { FocusManager::instance()->hover(point); }
 
 bool SuperDragManager::startWorker() {
 	if (this->workerRunning) return true;

@@ -15,6 +15,7 @@
 #include <qtimer.h>
 
 #include "dispatcher.hpp"
+#include "focus_manager.hpp"
 #include "hypr_options.hpp"
 #include "key_binds.hpp"
 #include "lua_config.hpp"
@@ -315,6 +316,7 @@ void StateLink::attach(Sink sink) {
 	auto* tiling = TilingManager::instance();
 
 	if (first) {
+		FocusManager::instance();
 		QObject::connect(tracker, &WindowTracker::windowAdded, this, [this](TrackedWindow* window) {
 			this->watch(window);
 			this->sendAdd(window);

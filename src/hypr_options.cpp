@@ -12,6 +12,7 @@
 #include <qvariant.h>
 
 #include "inactive_dim.hpp"
+#include "focus_manager.hpp"
 #include "tiling.hpp"
 #include "window_decorations.hpp"
 
@@ -67,7 +68,8 @@ QHash<QString, Option>& options() {
 		add("master:orientation", Kind::String, "left", [t](const QVariant& v) { t->setMasterOrientation(v.toString()); }, [t] { return QVariant(t->masterOrientation()); });
 		add("master:mfact", Kind::Float, 0.55, [t](const QVariant& v) { t->setMasterFactor(v.toDouble()); }, [t] { return QVariant(t->masterFactor()); });
 		add("input:kb_layout", Kind::String, "us");
-		add("input:follow_mouse", Kind::Int, 1);
+		add("input:follow_mouse", Kind::Int, 1, [](const QVariant& v) { FocusManager::instance()->setFollowMouse(v.toInt()); }, [] { return QVariant(FocusManager::instance()->followMouse()); });
+		add("input:focus_on_close", Kind::Int, 0, [](const QVariant& v) { FocusManager::instance()->setFocusOnClose(v.toInt()); }, [] { return QVariant(FocusManager::instance()->focusOnClose()); });
 		add("misc:vfr", Kind::Bool, true);
 		add("misc:vrr", Kind::Int, 0);
 		add("cursor:no_warps", Kind::Bool, false);
