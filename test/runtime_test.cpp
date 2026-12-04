@@ -1,14 +1,46 @@
+#include <string>
+
 #include <qdir.h>
 #include <qfile.h>
 #include <qprocess.h>
+#include <qscopeguard.h>
 #include <qtemporarydir.h>
 #include <qtest.h>
+#include <qt_windows.h>
 
 #include "file_engine.hpp"
 #include "profile.hpp"
 #include "runtime.hpp"
 
 namespace runtime = riceport::runtime;
+
+namespace {
+
+bool removeTreeKeepingLinkTargets(const std::wstring& path) {
+	const auto attributes = GetFileAttributesW(path.c_str());
+	if (attributes == INVALID_FILE_ATTRIBUTES) return true;
+	if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return DeleteFileW(path.c_str()) != FALSE;
+	if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return RemoveDirectoryW(path.c_str()) != FALSE;
+	WIN32_FIND_DATAW entry;
+	auto* find = FindFirstFileW((path + L"\\*").c_str(), &entry);
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			const std::wstring name(entry.cFileName);
+			if (name != L"." && name != L"..") removeTreeKeepingLinkTargets(path + L"\\" + name);
+		} while (FindNextFileW(find, &entry));
+		FindClose(find);
+	}
+	return RemoveDirectoryW(path.c_str()) != FALSE;
+}
+
+bool removeTemporaryTree(QTemporaryDir& dir) {
+	const auto path = QDir::cleanPath(QFileInfo(dir.path()).absoluteFilePath());
+	const auto temp = QDir::cleanPath(QFileInfo(QDir::tempPath()).absoluteFilePath());
+	if (!path.startsWith(temp + u'/', Qt::CaseInsensitive)) return false;
+	return removeTreeKeepingLinkTargets(QDir::toNativeSeparators(path).toStdWString());
+}
+
+} // namespace
 
 class RuntimeTest: public QObject {
 	Q_OBJECT;
@@ -20,6 +52,13 @@ private slots:
 	void initTestCase() {
 		QVERIFY(this->root.isValid());
 		QVERIFY(this->local.isValid());
+		this->root.setAutoRemove(false);
+		this->local.setAutoRemove(false);
+		const QDir folders(this->local.filePath(QStringLiteral("user-folders")));
+		for (const auto* name: {"Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"}) {
+			QVERIFY(folders.mkpath(QString::fromLatin1(name)));
+		}
+		qputenv("RICEPORT_USER_FOLDERS", QDir::toNativeSeparators(folders.path()).toUtf8());
 		qputenv("RICEPORT_ROOT", QDir::toNativeSeparators(this->root.path()).toUtf8());
 		qputenv("LOCALAPPDATA", QDir::toNativeSeparators(this->local.path()).toUtf8());
 		qputenv("USERNAME", "tester");
@@ -77,6 +116,37 @@ private slots:
 		QVERIFY(env.value(QStringLiteral("PATH")).startsWith(QDir::toNativeSeparators(this->root.filePath(QStringLiteral("riceport/bin")))));
 		QCOMPARE(runtime::environmentValue(QStringLiteral("HOME")), env.value(QStringLiteral("HOME")));
 		QVERIFY(QFileInfo(this->root.filePath(QStringLiteral("home/tester/.config"))).isDir());
+	}
+
+	void userFoldersLinkOnlyInsideTheTest() {
+		const auto local = QDir::cleanPath(QFileInfo(this->local.path()).absoluteFilePath());
+		for (const auto* name: {"Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"}) {
+			const QFileInfo link(this->root.filePath(QStringLiteral("home/tester/") + QString::fromLatin1(name)));
+			QVERIFY2(link.isJunction(), name);
+			QVERIFY2(QDir::cleanPath(QDir::fromNativeSeparators(link.junctionTarget())).startsWith(local + u'/', Qt::CaseInsensitive), name);
+		}
+	}
+
+	void treeRemovalLeavesLinkTargets() {
+		QTemporaryDir outside;
+		QTemporaryDir tree;
+		outside.setAutoRemove(false);
+		tree.setAutoRemove(false);
+		auto cleanup = qScopeGuard([&] { removeTemporaryTree(tree); removeTemporaryTree(outside); });
+		QFile kept(outside.filePath(QStringLiteral("kept.txt")));
+		QVERIFY(kept.open(QIODevice::WriteOnly));
+		kept.write("x");
+		kept.close();
+		const auto link = tree.filePath(QStringLiteral("deep/link"));
+		QVERIFY(QDir().mkpath(tree.filePath(QStringLiteral("deep"))));
+		QProcess mklink;
+		mklink.start(QStringLiteral("cmd.exe"), {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+		                                         QDir::toNativeSeparators(link), QDir::toNativeSeparators(outside.path())});
+		QVERIFY(mklink.waitForFinished(10000));
+		QVERIFY(QFileInfo(link).isJunction());
+		QVERIFY(removeTemporaryTree(tree));
+		QVERIFY(!QFileInfo::exists(tree.path()));
+		QVERIFY(QFileInfo::exists(outside.filePath(QStringLiteral("kept.txt"))));
 	}
 
 	void callerVariablesWin() {
@@ -144,6 +214,9 @@ private slots:
 	void junctionedFoldersBecomeRealCopies() {
 		QTemporaryDir rootDir;
 		QTemporaryDir productDir;
+		rootDir.setAutoRemove(false);
+		productDir.setAutoRemove(false);
+		auto cleanup = qScopeGuard([&] { removeTemporaryTree(rootDir); removeTemporaryTree(productDir); });
 		const QDir product(productDir.path());
 		QVERIFY(product.mkpath(QStringLiteral("State/user")));
 		QFile legacy(product.filePath(QStringLiteral("State/user/todo.json")));
@@ -185,6 +258,11 @@ private slots:
 		QStringList arguments;
 		runtime::prepareCommand(process, program, arguments);
 		QCOMPARE(process.processEnvironment().value(QStringLiteral("HOME")), runtime::environmentValue(QStringLiteral("HOME")));
+	}
+
+	void cleanupTestCase() {
+		QVERIFY(removeTemporaryTree(this->root));
+		QVERIFY(removeTemporaryTree(this->local));
 	}
 };
 

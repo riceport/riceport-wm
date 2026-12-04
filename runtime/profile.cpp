@@ -85,13 +85,19 @@ void writeDefault(const QString& path, const QByteArray& data) {
 	if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) file.write(data);
 }
 
+bool isReparsePoint(const QString& path) {
+	const auto attributes = GetFileAttributesW(QDir::toNativeSeparators(path).toStdWString().c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 bool copyTree(const QString& from, const QString& to) {
 	const QDir source(from);
 	if (!source.exists()) return false;
 	QDir().mkpath(to);
 	for (const auto& entry: source.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot | QDir::System)) {
 		const auto target = QDir(to).filePath(entry.fileName());
-		if (entry.isDir() && !entry.isSymLink()) copyTree(entry.filePath(), target);
+		if (isReparsePoint(entry.filePath())) continue;
+		if (entry.isDir()) copyTree(entry.filePath(), target);
 		else if (!QFileInfo::exists(target)) QFile::copy(entry.filePath(), target);
 	}
 	return true;
@@ -143,8 +149,10 @@ QHash<QString, QString> linuxProfilePaths(const QString& root, const QString& pr
 	    {QStringLiteral("PICTURES"), QStandardPaths::PicturesLocation},
 	    {QStringLiteral("VIDEOS"), QStandardPaths::MoviesLocation},
 	};
+	const auto userFolders = qEnvironmentVariable("RICEPORT_USER_FOLDERS");
 	for (auto it = userDirs.cbegin(); it != userDirs.cend(); ++it) {
-		const auto target = QStandardPaths::writableLocation(windowsDirs.value(it.key()));
+		const auto target = userFolders.isEmpty() ? QStandardPaths::writableLocation(windowsDirs.value(it.key()))
+		                                          : QDir(userFolders).filePath(it.value());
 		if (!target.isEmpty() && QFileInfo(target).isDir()) junction(home.filePath(it.value()), target);
 	}
 
