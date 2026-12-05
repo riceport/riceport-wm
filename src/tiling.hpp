@@ -427,7 +427,7 @@ private:
 	VirtualDesktops* desktops = nullptr;
 
 	bool mEnabled = false;
-	bool mSuppressWindowShadows = false;
+	bool mSuppressWindowShadows = true;
 	bool mAnimateMoves = true;
 	bool mEnvironmentChanging = false;
 	[[nodiscard]] bool sceneAnimationsEnabled() const;
