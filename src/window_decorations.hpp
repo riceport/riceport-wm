@@ -13,6 +13,8 @@
 #include <qtmetamacros.h>
 #include <qtypes.h>
 
+#include "inactive_dim.hpp"
+
 namespace qs::windows {
 
 class TrackedWindow;
@@ -47,6 +49,10 @@ public:
 	[[nodiscard]] bool titleBars() const { return this->mTitleBars; }
 	void setTitleBars(bool shown);
 	[[nodiscard]] BYTE windowAlpha(HWND hwnd) const;
+	[[nodiscard]] BYTE alphaFor(bool active) const;
+	[[nodiscard]] bool opacityOverriding() const;
+	[[nodiscard]] bool fadesOpacity(HWND hwnd) const;
+	void fadeTo(HWND hwnd, const DimLevel& level);
 
 signals:
 	void bordersChanged();
@@ -76,11 +82,12 @@ private:
 		BYTE alpha = 255;
 	};
 
+	void fadeAlpha(HWND hwnd, Applied& state, BYTE alpha);
+	void stepFades();
+
 	[[nodiscard]] BorderMode borderMode() const;
 	[[nodiscard]] DWORD cornerPreference() const;
 	[[nodiscard]] bool overriding() const;
-	[[nodiscard]] bool opacityOverriding() const;
-	[[nodiscard]] BYTE alphaFor(bool active) const;
 
 	void update();
 	void start();
@@ -99,6 +106,8 @@ private:
 	WindowTracker* tracker = nullptr;
 	QList<QMetaObject::Connection> connections;
 	QHash<HWND, Applied> applied;
+	QHash<HWND, DimLevel> fades;
+	QTimer fadeTimer;
 	QHash<TrackedWindow*, QList<QMetaObject::Connection>> watched;
 	QHash<HWND, Applied> pendingRestore;
 	QTimer* pendingTimer = nullptr;

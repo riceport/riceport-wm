@@ -16,6 +16,8 @@
 #include <qtimer.h>
 #include <qtypes.h>
 
+#include "inactive_dim.hpp"
+
 namespace qs::windows {
 
 void waitForCompositorFrame();
@@ -56,6 +58,11 @@ private:
 		QRect source;
 		bool fullscreen = false;
 		int offset = 0;
+		HWND shaded = nullptr;
+		DimLevel dim;
+		DimLevel alpha;
+		bool fadesAlpha = false;
+		int opacity = -1;
 	};
 
 	struct Still {
@@ -86,6 +93,7 @@ private:
 	void releaseBackdrop();
 	void run();
 	void layoutThumbs(double camera);
+	void previewFocus(qsizetype to);
 	void onSettled();
 	void onCommit();
 	void setClickThrough(bool through);

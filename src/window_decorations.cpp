@@ -161,6 +161,8 @@ DecorationManager::DecorationManager(QObject* parent): QObject(parent) {
 	this->pendingTimer = new QTimer(this);
 	this->pendingTimer->setInterval(2000);
 	QObject::connect(this->pendingTimer, &QTimer::timeout, this, &DecorationManager::retryPending);
+	this->fadeTimer.setInterval(16);
+	QObject::connect(&this->fadeTimer, &QTimer::timeout, this, &DecorationManager::stepFades);
 	this->publishCornerRadius();
 	QTimer::singleShot(0, this, &DecorationManager::update);
 	QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
@@ -320,6 +322,60 @@ bool DecorationManager::opacityOverriding() const {
 BYTE DecorationManager::windowAlpha(HWND hwnd) const {
 	const auto found = this->applied.constFind(hwnd);
 	return found != this->applied.constEnd() && found->opacity ? found->alpha : BYTE(255);
+}
+
+void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
+	const auto goal = static_cast<float>(alpha) / 255;
+	const auto existing = this->fades.constFind(hwnd);
+	if (existing != this->fades.constEnd() && existing->to == goal) return;
+	if (!state.opacity) {
+		this->fades.remove(hwnd);
+		if (alpha == 255 || SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == FALSE) return;
+		state.opacity = true;
+		state.alpha = 255;
+	}
+	if (existing == this->fades.constEnd() && state.alpha == alpha) return;
+	const auto from = existing != this->fades.constEnd() ? existing->now() : static_cast<float>(state.alpha) / 255;
+	this->fades.insert(hwnd, DimLevel {.from = from, .to = goal, .start = dimNowMs()});
+	if (!this->fadeTimer.isActive()) this->fadeTimer.start();
+}
+
+bool DecorationManager::fadesOpacity(HWND hwnd) const {
+	if (!this->running || !this->opacityOverriding() || this->tracker == nullptr) return false;
+	auto* window = this->tracker->windowFor(hwnd);
+	if (window == nullptr || window->isUwpFrame() || window->fullscreen()) return false;
+	const auto found = this->applied.constFind(hwnd);
+	return found == this->applied.constEnd() || (!found->foreign && !found->denied);
+}
+
+void DecorationManager::fadeTo(HWND hwnd, const DimLevel& level) {
+	const auto found = this->applied.constFind(hwnd);
+	if (found == this->applied.constEnd() || !found->addedLayered || !found->opacity || !this->fadesOpacity(hwnd)) return;
+	this->fades.insert(hwnd, level);
+	if (!this->fadeTimer.isActive()) this->fadeTimer.start();
+}
+
+void DecorationManager::stepFades() {
+	for (auto it = this->fades.begin(); it != this->fades.end();) {
+		auto* hwnd = it.key();
+		auto state = this->applied.find(hwnd);
+		if (state == this->applied.end() || IsWindow(hwnd) == FALSE || !state->addedLayered) {
+			it = this->fades.erase(it);
+			continue;
+		}
+		const auto alpha = static_cast<BYTE>(std::clamp(qRound(it->now() * 255), 26, 255));
+		if (SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)) {
+			state->alpha = alpha;
+			state->opacity = true;
+		}
+		if (it->finished()) {
+			if (alpha == 255) DecorationManager::restoreOpacity(hwnd, *state);
+			it = this->fades.erase(it);
+		} else {
+			++it;
+		}
+	}
+	if (this->fades.isEmpty()) this->fadeTimer.stop();
 }
 
 BYTE DecorationManager::alphaFor(bool active) const {
@@ -482,13 +538,11 @@ void DecorationManager::apply(TrackedWindow* window) {
 				if (state.addedLayered) SetPropW(hwnd, LAYERED_MARK, reinterpret_cast<HANDLE>(1));
 			}
 		}
-		if (state.addedLayered && (!state.opacity || state.alpha != alpha)
-		    && SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
-		{
-			state.opacity = true;
-			state.alpha = alpha;
-		}
+		if (state.addedLayered) this->fadeAlpha(hwnd, state, alpha);
+	} else if (eligible && alpha == 255 && state.opacity && state.addedLayered && state.alpha != 255) {
+		this->fadeAlpha(hwnd, state, alpha);
 	} else if (state.opacity || state.addedLayered) {
+		this->fades.remove(hwnd);
 		DecorationManager::restoreOpacity(hwnd, state);
 	} else if (!state.foreign && layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {
 		state.addedLayered = true;

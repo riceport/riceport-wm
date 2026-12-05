@@ -24,6 +24,8 @@
 
 #include "dim_plan.hpp"
 #include "dwindle_scene.hpp"
+#include "focus_shadow.hpp"
+#include "window_decorations.hpp"
 #include "inactive_dim.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -306,6 +308,7 @@ bool DesktopSlide::begin(qsizetype from, qsizetype to) {
 	if (to < 0) return false;
 	if (this->overlay != nullptr) this->retarget(to);
 	else if (from >= 0 && from != to) this->start(from, to);
+	if (this->overlay != nullptr && !this->swiping) this->previewFocus(to);
 	return this->overlay != nullptr;
 }
 
@@ -409,6 +412,7 @@ void DesktopSlide::swipeEnd(SwipeRelease release) {
 	}
 	qCDebug(logSlide) << "Swipe let go toward" << to << "from" << this->swipeFrom;
 	this->retarget(to);
+	this->previewFocus(to);
 	{
 		auto lock = std::lock_guard(this->mutex);
 		this->cameraFrom = this->manualCamera;
@@ -889,6 +893,9 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		auto mark = reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"qs.fullscreen"));
 		auto fullscreen = mark == 1 || mark == 2
 		               || (tracked != nullptr && tracked->borderlessFullscreen());
+		auto* decorations = DecorationManager::instance();
+		const auto fadesAlpha = decorations->fadesOpacity(hwnd);
+		const auto alpha = static_cast<float>(decorations->windowAlpha(hwnd)) / 255;
 		added.append({
 		    .thumbnail = thumbnail,
 		    .rect = local,
@@ -899,6 +906,8 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		    .fullscreen = fullscreen,
 		    .offset = keeping && previousThumb.rect == local && previousThumb.source == source
 		                  ? previousThumb.offset : std::numeric_limits<int>::min(),
+		    .alpha = keeping && previousThumb.fadesAlpha ? previousThumb.alpha : DimLevel {.from = alpha, .to = alpha},
+		    .fadesAlpha = fadesAlpha,
 		});
 		if (keeping) {
 			previousThumbs.remove(hwnd);
@@ -924,12 +933,12 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 	}
 	for (const auto& area: planDim(stack, 0)) {
 		auto* hwnd = reinterpret_cast<HWND>(area.id); // NOLINT(performance-no-int-to-ptr)
-		auto level = InactiveDim::levelOf(hwnd).to;
-		if (level == 0) continue;
+		if (!InactiveDim::instance()->enabled()) continue;
+		auto level = InactiveDim::levelOf(hwnd);
 		for (const auto& part: area.region) {
-			auto thumbnail = InactiveDim::shadeThumbnail(this->overlay, level);
+			auto thumbnail = InactiveDim::shadeThumbnail(this->overlay, level.now());
 			if (thumbnail == nullptr) continue;
-			added.append({.thumbnail = thumbnail, .rect = part, .desktop = desktop});
+			added.append({.thumbnail = thumbnail, .rect = part, .desktop = desktop, .shaded = hwnd, .dim = level});
 		}
 	}
 	auto known = std::ranges::any_of(this->thumbs, [desktop](const Thumb& thumb) {
@@ -1055,10 +1064,18 @@ void DesktopSlide::layoutThumbs(double camera) {
 		auto offset = static_cast<int>(std::lround(base.value() - camera));
 		auto rect = thumb.rect.translated(offset, 0);
 		auto visible = rect.intersected(viewport);
-		if (visible == thumb.visible && (visible.isEmpty() || offset == thumb.offset)) continue;
+		auto opacity = thumb.shaded != nullptr ? std::clamp(qRound(thumb.dim.now() * 255), 0, 255)
+		             : thumb.fadesAlpha          ? std::clamp(qRound(thumb.alpha.now() * 255), 26, 255)
+		                                         : -1;
+		auto fading = opacity != thumb.opacity && !visible.isEmpty();
+		if (!fading && visible == thumb.visible && (visible.isEmpty() || offset == thumb.offset)) continue;
 
 		DWM_THUMBNAIL_PROPERTIES props {};
 		props.dwFlags = DWM_TNP_VISIBLE;
+		if (opacity >= 0) {
+			props.dwFlags |= DWM_TNP_OPACITY;
+			props.opacity = static_cast<BYTE>(opacity);
+		}
 		props.fVisible = visible.isEmpty() ? FALSE : TRUE;
 		if (props.fVisible) {
 			props.dwFlags |= DWM_TNP_RECTDESTINATION;
@@ -1071,8 +1088,44 @@ void DesktopSlide::layoutThumbs(double camera) {
 		if (SUCCEEDED(DwmUpdateThumbnailProperties(thumb.thumbnail, &props))) {
 			thumb.visible = visible;
 			thumb.offset = offset;
+			if (opacity >= 0) thumb.opacity = opacity;
 		}
 	}
+}
+
+void DesktopSlide::previewFocus(qsizetype to) {
+	if (this->overlay == nullptr || !FocusShadow::instance()->ownsWorkspaceFocus()) return;
+	auto* focused = FocusShadow::instance()->focusAfterSwitch(to);
+	auto* dim = InactiveDim::instance();
+	auto* decorations = DecorationManager::instance();
+	const auto strength = dim->strength();
+	const auto dimming = dim->enabled();
+	QHash<HWND, DimLevel> shades;
+	QHash<HWND, DimLevel> alphas;
+	{
+		auto lock = std::lock_guard(this->mutex);
+		for (const auto& thumb: std::as_const(this->thumbs)) {
+			if (dimming && thumb.shaded != nullptr && !shades.contains(thumb.shaded)) {
+				const auto goal = thumb.shaded == focused ? 0.0f : strength;
+				auto level = thumb.dim.toward(goal);
+				if (level.start == 0) level.start = dimNowMs();
+				shades.insert(thumb.shaded, level);
+			}
+			if (thumb.fadesAlpha && thumb.window != nullptr && !alphas.contains(thumb.window)) {
+				const auto goal = static_cast<float>(decorations->alphaFor(thumb.window == focused)) / 255;
+				auto level = thumb.alpha.toward(goal);
+				if (level.start == 0) level.start = dimNowMs();
+				alphas.insert(thumb.window, level);
+			}
+		}
+		for (auto& thumb: this->thumbs) {
+			if (thumb.shaded != nullptr) thumb.dim = shades.value(thumb.shaded, thumb.dim);
+			if (thumb.fadesAlpha && thumb.window != nullptr) thumb.alpha = alphas.value(thumb.window, thumb.alpha);
+		}
+	}
+	for (auto it = shades.cbegin(); it != shades.cend(); ++it) InactiveDim::setLevel(it.key(), it.value());
+	for (auto it = alphas.cbegin(); it != alphas.cend(); ++it) decorations->fadeTo(it.key(), it.value());
+	qCDebug(logSlide) << "Focus preview toward desktop" << to << "focuses" << focused;
 }
 
 void DesktopSlide::run() {

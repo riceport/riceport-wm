@@ -463,16 +463,26 @@ float DimLevel::now() const {
 	return this->from + (this->to - this->from) * static_cast<float>(dimCurve(progress));
 }
 
+bool DimLevel::finished() const { return static_cast<double>(nowMs() - this->start) >= FADE_SECONDS * 1000; }
+
 DimLevel DimLevel::toward(float goal) const {
 	if (this->to == goal) return *this;
 	return {.from = this->now(), .to = goal, .start = nowMs()};
 }
+
+qint64 dimNowMs() { return nowMs(); }
 
 DimLevel InactiveDim::levelOf(HWND hwnd) {
 	auto* dim = InactiveDim::instance();
 	if (!dim->mEnabled) return {};
 	auto found = dim->levels.find(hwnd);
 	return found == dim->levels.end() ? DimLevel() : found->second;
+}
+
+void InactiveDim::setLevel(HWND hwnd, const DimLevel& level) {
+	auto* dim = InactiveDim::instance();
+	if (!dim->mEnabled) return;
+	dim->levels[hwnd] = level;
 }
 
 bool InactiveDim::applyLevel(
@@ -568,7 +578,7 @@ void InactiveDim::refresh() {
 		windows.append({.id = reinterpret_cast<quintptr>(hwnd), .rect = rect});
 		handles.append(hwnd);
 	}
-	this->updateLevels(shown);
+	if (!DesktopSlide::instance()->busy()) this->updateLevels(shown);
 
 	if (DesktopSlide::instance()->busy() || (!this->ignoreScene && DwindleScene::animating())) {
 		this->stepAside();

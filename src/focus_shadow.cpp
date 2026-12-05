@@ -275,11 +275,20 @@ void FocusShadow::onWorkspaceShown() {
 	this->workspaceTimer.start();
 }
 
+HWND FocusShadow::focusAfterSwitch(qsizetype desktop) const {
+	const auto workspace = QString::number(desktop + 1);
+	const auto focused = this->model.focused();
+	if (focused != 0) {
+		const auto facts = this->facts(focused);
+		if (facts.exists && facts.mapped && !facts.pinned && facts.workspace == workspace) return toHwnd(focused);
+	}
+	return toHwnd(this->model.lastFocusedOn(workspace));
+}
+
 void FocusShadow::waitForWorkspace() {
 	auto* desktops = VirtualDesktops::instance();
 	const auto current = desktops->currentIndex();
-	const auto settled = !DesktopSlide::instance()->busy() && desktops->shownIndex() == current
-	                  && desktops->nativeCurrentIndex() == current;
+	const auto settled = desktops->nativeCurrentIndex() == current;
 	if (!settled && ++this->workspaceWaits < WORKSPACE_MAX_WAITS) {
 		this->workspaceTimer.start();
 		return;

@@ -22,8 +22,11 @@ struct DimLevel {
 
 	[[nodiscard]] float now() const;
 	[[nodiscard]] DimLevel toward(float goal) const;
+	[[nodiscard]] bool finished() const;
 	[[nodiscard]] bool operator==(const DimLevel& other) const = default;
 };
+
+[[nodiscard]] qint64 dimNowMs();
 
 class InactiveDim: public QObject {
 	Q_OBJECT;
@@ -38,6 +41,7 @@ public:
 	void setStrength(float strength);
 
 	[[nodiscard]] static DimLevel levelOf(HWND hwnd);
+	static void setLevel(HWND hwnd, const DimLevel& level);
 	static bool applyLevel(
 	    IDCompositionDevice* device,
 	    IDCompositionEffectGroup* effect,

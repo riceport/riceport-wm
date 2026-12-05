@@ -29,6 +29,7 @@ public:
 	void activationRequested(HWND hwnd);
 	[[nodiscard]] bool ownsWorkspaceFocus() const { return this->mRunning && this->mDriveWorkspace; }
 	[[nodiscard]] HWND placeholder() const { return this->mPlaceholder; }
+	[[nodiscard]] HWND focusAfterSwitch(qsizetype desktop) const;
 
 	[[nodiscard]] FocusFacts facts(FocusId id) const override;
 	[[nodiscard]] QString activeWorkspace() const override;
