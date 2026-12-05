@@ -3,6 +3,7 @@
 
 #include "dwindle_scene.hpp"
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <climits>
@@ -61,6 +62,26 @@ constexpr LPARAM FLAG_TOP = 4;
 constexpr LRESULT STARTED_TILED_RESIZE = 1;
 constexpr LRESULT STARTED_WATCHED = 2;
 constexpr LRESULT STARTED_TILED_MOVE = 4;
+constexpr LRESULT STARTED_CENTER = 8;
+constexpr double CENTER_MS = 300;
+constexpr DWORD CENTER_STEP_MS = 7;
+
+double emphasizedDecel(double x) {
+	if (x <= 0) return 0;
+	if (x >= 1) return 1;
+	auto axis = [](double a, double b, double t) {
+		auto u = 1.0 - t;
+		return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+	};
+	auto low = 0.0;
+	auto high = 1.0;
+	for (auto i = 0; i < 30; i++) {
+		auto mid = (low + high) / 2;
+		if (axis(0.05, 0.1, mid) < x) low = mid;
+		else high = mid;
+	}
+	return axis(0.7, 1.0, (low + high) / 2);
+}
 
 constexpr UINT GUI_TIMEOUT_MS = 250;
 constexpr DWORD IN_FLIGHT_TIMEOUT_MS = 50;
@@ -231,6 +252,8 @@ struct Drag {
 	bool top = false;
 	bool inFlight = false;
 	bool dirty = false;
+	bool centering = false;
+	std::chrono::steady_clock::time_point centerStart;
 	DWORD sentAt = 0;
 	POINT start {};
 	POINT last {};
@@ -460,6 +483,8 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 			drag.tiled = (result & STARTED_TILED_RESIZE) != 0;
 			drag.watched = (result & STARTED_WATCHED) != 0;
 			tiledMove = (result & STARTED_TILED_MOVE) != 0;
+			drag.centering = tiledMove && (result & STARTED_CENTER) != 0;
+			drag.centerStart = std::chrono::steady_clock::now();
 		}
 
 		if (GetWindowRect(hwnd, &drag.origin)) drag.requested = drag.origin;
@@ -546,6 +571,25 @@ void updateDrag(Drag& drag, POINT point, bool force) {
 	if (drag.resize) {
 		learnLimits(drag);
 		target = resizedRect(drag, dx, dy);
+	} else if (drag.centering) {
+		auto progress = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drag.centerStart).count()
+		              / CENTER_MS;
+		auto eased = emphasizedDecel(progress);
+		auto width = widthOf(drag.origin);
+		auto height = heightOf(drag.origin);
+		auto grabX = static_cast<double>(drag.start.x - drag.origin.left);
+		auto grabY = static_cast<double>(drag.start.y - drag.origin.top);
+		auto hotX = grabX + (width / 2.0 - grabX) * eased;
+		auto hotY = grabY + (height / 2.0 - grabY) * eased;
+		target.left = point.x - std::lround(hotX);
+		target.top = point.y - std::lround(hotY);
+		target.right = target.left + width;
+		target.bottom = target.top + height;
+		if (progress >= 1) {
+			drag.centering = false;
+			drag.origin = target;
+			drag.start = point;
+		}
 	} else {
 		OffsetRect(&target, dx, dy);
 
@@ -884,7 +928,7 @@ void SuperDragManager::workerMain() {
 	auto drag = Drag();
 
 	for (;;) {
-		auto timeout = drag.dirty ? RETRY_MS : INFINITE;
+		auto timeout = drag.dirty ? RETRY_MS : drag.centering ? CENTER_STEP_MS : INFINITE;
 		auto wait = MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
 		if (wait == WAIT_TIMEOUT) {
@@ -1143,7 +1187,8 @@ LRESULT SuperDragManager::onStarted(HWND hwnd, LPARAM flags) {
 	if (tiled && (flags & FLAG_RESIZE) == 0) tiling->detachTile(window);
 	tracker->noteMoveSize(hwnd, true);
 	this->guiDrag.notified = true;
-	return STARTED_WATCHED | (tiled ? STARTED_TILED_MOVE : 0);
+	auto center = tiled && (flags & FLAG_RESIZE) == 0 && tiling->dragCenterWindow();
+	return STARTED_WATCHED | (tiled ? STARTED_TILED_MOVE : 0) | (center ? STARTED_CENTER : 0);
 }
 
 void SuperDragManager::onTiledResize() {

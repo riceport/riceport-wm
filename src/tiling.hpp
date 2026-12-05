@@ -63,6 +63,8 @@ public:
 	void setGapsOut(qint32 gaps);
 	[[nodiscard]] bool preserveSplit() const { return this->mPreserveSplit; }
 	void setPreserveSplit(bool preserve);
+	[[nodiscard]] bool dragCenterWindow() const { return this->mDragCenterWindow; }
+	void setDragCenterWindow(bool center) { this->mDragCenterWindow = center; }
 	[[nodiscard]] QStringList excluded() const { return this->mExcluded; }
 	[[nodiscard]] QStringList fullscreenScreens() const { return this->mFullscreenScreens; }
 	void setExcluded(const QStringList& excluded);
@@ -440,6 +442,7 @@ private:
 	int mSpecialOffset = 0;
 	bool mSpecialShifting = false;
 	bool mPreserveSplit = true;
+	bool mDragCenterWindow = true;
 	QStringList mExcluded;
 	QStringList mFullscreenScreens;
 	QSet<HWND> mNativeFullscreen;

@@ -87,6 +87,7 @@ QHash<QString, Option>& options() {
 		add("misc:vrr", Kind::Int, 0);
 		add("cursor:no_warps", Kind::Bool, false, focus([](FocusOptions& o, const QVariant& v) { o.noWarps = v.toBool(); }));
 		add("binds:workspace_back_and_forth", Kind::Bool, false);
+		add("binds:drag_center_window", Kind::Bool, true, [t](const QVariant& v) { t->setDragCenterWindow(v.toBool()); }, [t] { return QVariant(t->dragCenterWindow()); });
 		return o;
 	}();
 	return table;

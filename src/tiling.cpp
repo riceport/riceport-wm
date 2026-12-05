@@ -129,7 +129,6 @@ constexpr int VERIFY_DELAY_MS = 150;
 constexpr int DEADLINE_MS = 2000;
 constexpr int HUNG_RETRY_MS = 500;
 constexpr int HEAL_MS = 500;
-constexpr double DETACHED_SIZE = 0.8489;
 constexpr int UNMAXIMIZE_LIMIT = 6;
 constexpr qint64 UNMAXIMIZE_RESET_MS = 500;
 constexpr int UNMAXIMIZE_SETTLE_MS = 400;
@@ -4345,7 +4344,7 @@ bool TilingManager::detachTile(TrackedWindow* window) {
 	const auto point = cursorPos();
 	const auto tile = this->tileRect(layout, window);
 	if (shown.isEmpty() || tile.isEmpty()) return false;
-	const auto size = QSizeF(tile.size()) * DETACHED_SIZE;
+	const auto size = QSizeF(shown.size());
 	const auto across = qBound(0.0, static_cast<double>(point.x() - shown.left()) / shown.width(), 1.0);
 	const auto down = qBound(0.0, static_cast<double>(point.y() - shown.top()) / shown.height(), 1.0);
 
