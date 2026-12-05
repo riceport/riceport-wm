@@ -41,6 +41,21 @@ QCborValue rectValue(const QRect& rect) {
 	return QCborArray {rect.x(), rect.y(), rect.width(), rect.height()};
 }
 
+QRect rectFrom(const QCborValue& value) {
+	const auto array = value.toArray();
+	if (array.size() != 4) return {};
+	return {
+	    static_cast<int>(array[0].toInteger()),
+	    static_cast<int>(array[1].toInteger()),
+	    static_cast<int>(array[2].toInteger()),
+	    static_cast<int>(array[3].toInteger()),
+	};
+}
+
+HWND hwndFrom(const QCborMap& command) {
+	return reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())); // NOLINT
+}
+
 QString screenName(QScreen* screen) { return screen == nullptr ? QString() : screen->name(); }
 
 QScreen* screenNamed(const QString& name) {
@@ -506,6 +521,20 @@ void StateLink::handle(const QCborMap& command) {
 	} else if (type == QStringLiteral("workArea")) {
 		auto* tiling = command.value(QStringLiteral("off")).toBool() ? TilingManager::instance() : TilingManager::active();
 		if (tiling != nullptr) tiling->workAreaChanged();
+	} else if (type == QStringLiteral("reservation")) {
+		setOwnReservation(
+		    hwndFrom(command),
+		    rectFrom(command.value(QStringLiteral("m"))),
+		    static_cast<UINT>(command.value(QStringLiteral("e")).toInteger()),
+		    rectFrom(command.value(QStringLiteral("r")))
+		);
+		if (auto* tiling = TilingManager::active()) tiling->workAreaChanged();
+	} else if (type == QStringLiteral("reservationClear")) {
+		clearOwnReservation(hwndFrom(command));
+		if (auto* tiling = TilingManager::active()) tiling->workAreaChanged();
+	} else if (type == QStringLiteral("taskbarHidden")) {
+		setRiceportWorkArea(command.value(QStringLiteral("v")).toBool());
+		if (auto* tiling = TilingManager::active()) tiling->workAreaChanged();
 	} else if (type == QStringLiteral("superDragSuspended")) {
 		SuperDragManager::setSuspended(command.value(QStringLiteral("v")).toBool());
 	} else if (type == QStringLiteral("workspaceWheel")) {
