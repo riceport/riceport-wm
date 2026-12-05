@@ -62,7 +62,7 @@ private:
 
 	bool mBackAndForth = false;
 	qint32 mWarpOnChange = 0;
-	bool mHideSwitchPopup = false;
+	bool mHideSwitchPopup = true;
 	HWND switchPopup = nullptr;
 
 	GUID currentId {};
