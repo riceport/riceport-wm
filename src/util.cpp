@@ -2,6 +2,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "util.hpp"
+#include "key_input.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -277,6 +278,7 @@ bool forceForegroundWindow(HWND hwnd) {
 	gRequestAt.store(GetTickCount64());
 	if (GetForegroundWindow() == hwnd) return true;
 	if (SetForegroundWindow(hwnd)) return true;
+	if (keys::sendKey(keys::MASK_KEY) && SetForegroundWindow(hwnd)) return true;
 
 	INPUT input {};
 	input.type = INPUT_MOUSE;
