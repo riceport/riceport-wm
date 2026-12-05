@@ -1,6 +1,7 @@
 #include "focus_shadow.hpp"
 
 #include <functional>
+#include <limits>
 
 #include <qdatetime.h>
 #include <qdir.h>
@@ -243,24 +244,95 @@ void FocusShadow::onAdded(TrackedWindow* window) {
 		if (WindowTracker::instance()->windowFor(hwnd) == nullptr) return;
 		this->model.mapped(toId(hwnd));
 		this->report(QStringLiteral("Abierta ") + this->label(hwnd));
+		if (!this->mDriveWorkspace || this->model.focused() != toId(hwnd)) return;
+		this->closedAt = GetTickCount64();
+		this->applyFocus(QStringLiteral("Paso 2 (abrir): "), false);
+		QTimer::singleShot(WORKSPACE_VERIFY_MS, this, [this] { this->applyFocus(QStringLiteral("Paso 2 (abrir, comprobación): "), true); });
 	});
+}
+
+void FocusShadow::rememberTiling() {
+	auto* tiling = TilingManager::active();
+	for (auto* window: WindowTracker::instance()->windows()) {
+		this->tiled.insert(window->hwnd(), tiling != nullptr && tiling->isTiled(window));
+	}
+}
+
+FocusId FocusShadow::closeCandidate(HWND closing, const QRect& rect) const {
+	const auto workspace = this->dyingFacts.workspace;
+	if (!this->tiled.value(closing, false)) return this->historyCandidate(toId(closing), workspace);
+
+	const auto middle = rect.center();
+	FocusId best = 0;
+	qint64 bestDistance = std::numeric_limits<qint64>::max();
+	for (auto* window: WindowTracker::instance()->windows()) {
+		auto* hwnd = window->hwnd();
+		if (hwnd == closing || !this->tiled.value(hwnd, false)) continue;
+		const auto facts = this->liveFacts(window);
+		if (!facts.mapped || facts.workspace != workspace) continue;
+		const auto box = window->rect();
+		const auto dx = std::max({box.left() - middle.x(), 0, middle.x() - box.right()});
+		const auto dy = std::max({box.top() - middle.y(), 0, middle.y() - box.bottom()});
+		const auto distance = static_cast<qint64>(dx) * dx + static_cast<qint64>(dy) * dy;
+		if (distance < bestDistance) {
+			bestDistance = distance;
+			best = toId(hwnd);
+		}
+	}
+	return best != 0 ? best : this->historyCandidate(toId(closing), workspace);
 }
 
 void FocusShadow::onRemoved(TrackedWindow* window) {
 	const auto hwnd = window->hwnd();
 	this->dyingFacts = this->liveFacts(window);
 	this->dyingFacts.mapped = false;
+	this->dyingFacts.floating = !this->tiled.value(hwnd, false);
 	const auto text = this->label(hwnd);
+	const auto rect = window->rect();
 	this->dying = hwnd;
 	const auto id = toId(hwnd);
-	const auto candidate = this->historyCandidate(id, this->dyingFacts.workspace);
+	const auto wasFocused = this->model.focused() == id;
+	const auto candidate = this->closeCandidate(hwnd, rect);
 	const auto under = this->underCursor();
 	this->model.unmapped(id, under, candidate);
 	this->dying = nullptr;
 	this->dyingFacts = {};
 	this->activatedAt.remove(hwnd);
+	this->tiled.remove(hwnd);
 	this->report(QStringLiteral("Cerrada ") + text);
 	this->labels.remove(hwnd);
+	if (!wasFocused || !this->mDriveWorkspace) return;
+	this->closedAt = GetTickCount64();
+	QTimer::singleShot(0, this, [this] { this->applyFocus(QStringLiteral("Paso 2 (cerrar): "), false); });
+	QTimer::singleShot(WORKSPACE_VERIFY_MS, this, [this] { this->applyFocus(QStringLiteral("Paso 2 (cerrar, comprobación): "), true); });
+}
+
+void FocusShadow::applyFocus(const QString& tag, bool retry) {
+	if (retry) {
+		const auto press = keys::lastPressTime();
+		const auto click = keys::lastClickTime();
+		const auto since = static_cast<DWORD>(GetTickCount64() - this->closedAt);
+		if ((press != 0 && GetTickCount() - press < since) || (click != 0 && GetTickCount() - click < since)) return;
+	}
+	auto* foreground = root(GetForegroundWindow());
+	const auto target = toHwnd(this->model.focused());
+	if (target != nullptr) {
+		if (foreground == target || (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == target)) {
+			if (!retry) this->write(tag + QStringLiteral("el teclado ya está en ") + this->label(target));
+			return;
+		}
+		auto* popup = GetLastActivePopup(target);
+		if (popup == nullptr || IsWindowVisible(popup) == FALSE) popup = target;
+		const auto ok = forceForegroundWindow(popup);
+		this->write(tag + QStringLiteral("teclado a ") + this->label(target) + QStringLiteral(" (estaba en ")
+		            + this->label(foreground) + (ok ? QStringLiteral(")") : QStringLiteral(") — Windows lo rechazó")));
+		return;
+	}
+	if (WindowTracker::instance()->windowFor(foreground) == nullptr) return;
+	this->createPlaceholder();
+	const auto ok = this->mPlaceholder != nullptr && forceForegroundWindow(this->mPlaceholder);
+	this->write(tag + QStringLiteral("sin ventana que enfocar: teclado fuera de ") + this->label(foreground)
+	            + (ok ? QString() : QStringLiteral(" — Windows lo rechazó")));
 }
 
 void FocusShadow::onWorkspaceShown() {
@@ -391,6 +463,7 @@ void FocusShadow::activationRequested(HWND hwnd) {
 }
 
 void FocusShadow::onForeground(HWND hwnd) {
+	this->rememberTiling();
 	auto* top = root(hwnd);
 	auto* window = WindowTracker::instance()->windowFor(top);
 	if (window == nullptr) {
@@ -416,6 +489,11 @@ void FocusShadow::onForeground(HWND hwnd) {
 		this->settleTimer.start();
 		return;
 	}
+	if (this->closedAt != 0 && now - this->closedAt < WORKSPACE_VERIFY_MS * 2 && !this->clickedOn(top)) {
+		this->write(QStringLiteral("Real: al cerrar, Windows activó ") + text + QStringLiteral(" (se ignora)"));
+		this->settleTimer.start();
+		return;
+	}
 	if (this->clickedOn(top)) {
 		this->model.clicked(id);
 		this->report(QStringLiteral("Real: clic en ") + text);
@@ -432,6 +510,7 @@ void FocusShadow::onForeground(HWND hwnd) {
 }
 
 void FocusShadow::settle() {
+	this->rememberTiling();
 	auto* foreground = root(GetForegroundWindow());
 	auto* tracker = WindowTracker::instance();
 	auto* real = tracker->windowFor(foreground);
@@ -466,7 +545,8 @@ void FocusShadow::settle() {
 	                .arg(this->label(modelFocus), this->label(foreground), this->label(activeHwnd)));
 
 	const auto switching = this->workspaceTimer.isActive()
-	                    || (this->workspaceAppliedAt != 0 && GetTickCount64() - this->workspaceAppliedAt < 1000);
+	                    || (this->workspaceAppliedAt != 0 && GetTickCount64() - this->workspaceAppliedAt < 1000)
+	                    || (this->closedAt != 0 && GetTickCount64() - this->closedAt < 1000);
 	if (!switching && real != nullptr && this->facts(toId(realHwnd)).workspace == this->activeWorkspace()) {
 		this->model.foregroundTaken(toId(realHwnd));
 		this->model.takeEffects();

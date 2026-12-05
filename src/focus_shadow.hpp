@@ -51,6 +51,9 @@ private:
 	void write(const QString& line);
 	void waitForWorkspace();
 	void applyWorkspaceFocus(bool retry);
+	void applyFocus(const QString& tag, bool retry);
+	void rememberTiling();
+	[[nodiscard]] FocusId closeCandidate(HWND closing, const QRect& rect) const;
 	void createPlaceholder();
 
 	[[nodiscard]] FocusFacts liveFacts(const TrackedWindow* window) const;
@@ -73,6 +76,8 @@ private:
 	QTimer workspaceTimer;
 	int workspaceWaits = 0;
 	ULONGLONG workspaceAppliedAt = 0;
+	ULONGLONG closedAt = 0;
+	QHash<HWND, bool> tiled;
 	int matches = 0;
 	int differences = 0;
 };

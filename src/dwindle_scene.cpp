@@ -867,10 +867,10 @@ bool Scene::makeTileColor() {
 
 bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
 	if (thumb.handle == nullptr) return false;
-	const auto alpha = DecorationManager::instance()->windowAlpha(window);
+	const auto alpha = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(window).now() * 255), 26L, 255L));
 	if (alpha == thumb.alpha) return false;
 	DWM_THUMBNAIL_PROPERTIES props {};
-	props.dwFlags = DWM_TNP_OPACITY;
+	props.dwFlags = DWM_TNP_OPACITY | CompositionThumbnail;
 	props.opacity = alpha;
 	if (FAILED(DwmUpdateThumbnailProperties(thumb.handle, &props))) return false;
 	thumb.alpha = alpha;
@@ -878,7 +878,7 @@ bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
 }
 
 bool Scene::addSource(Thumbnail& thumb, HWND window, const QRect& crop) {
-	thumb.alpha = DecorationManager::instance()->windowAlpha(window);
+	thumb.alpha = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(window).now() * 255), 26L, 255L));
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION
 	             | DWM_TNP_RECTSOURCE | CompositionThumbnail;
@@ -1964,15 +1964,15 @@ void Scene::refresh() {
 	bool changed = this->removeFinishedClosingTiles(now);
 	for (auto& [hwnd, under]: this->underlay) {
 		changed |= this->syncShade(under->shade, hwnd);
-		Scene::syncAlpha(under->source, hwnd);
+		changed |= Scene::syncAlpha(under->source, hwnd);
 	}
 	for (auto& [hwnd, copy]: this->floats) {
 		changed |= this->syncShade(copy->shade, hwnd);
-		Scene::syncAlpha(copy->source, hwnd);
+		changed |= Scene::syncAlpha(copy->source, hwnd);
 	}
 	for (auto& [hwnd, tile]: this->tiles) {
 		changed |= this->syncShade(tile->shade, hwnd);
-		Scene::syncAlpha(tile->source, hwnd);
+		changed |= Scene::syncAlpha(tile->source, hwnd);
 	}
 	for (auto& [hwnd, copy]: this->floats) {
 		if (IsWindow(hwnd) && frame(hwnd) != copy->shown) changed |= this->followFloating(hwnd, *copy);

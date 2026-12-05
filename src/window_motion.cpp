@@ -1,4 +1,5 @@
 #include "window_motion.hpp"
+#include "window_decorations.hpp"
 #include "elevated_helper/client.hpp"
 #include <algorithm>
 #include <cmath>
@@ -471,7 +472,7 @@ void WindowMotion::layout(Entry& entry, double progress) {
 	entry.progress = progress;
 	auto eased = ease(progress);
 	entry.current = lerp(entry.from, entry.to, eased);
-	auto opacity = 255.0;
+	auto opacity = std::clamp(DecorationManager::opacityOf(entry.hwnd).now() * 255.0, 26.0, 255.0);
 	auto shown = entry.current;
 	if (entry.pop) {
 		auto scale = 0.8 + 0.2 * eased;
@@ -485,7 +486,7 @@ void WindowMotion::layout(Entry& entry, double progress) {
 		)
 		            .toRect();
 		entry.current = entry.to;
-		opacity = 255.0 * eased;
+		opacity *= eased;
 	}
 	if (entry.snapshot != nullptr) {
 		auto dest = shown.translated(-this->coverRect.topLeft());
