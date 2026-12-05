@@ -44,6 +44,8 @@ public:
 	void setActiveOpacity(qreal opacity);
 	[[nodiscard]] qreal inactiveOpacity() const { return this->mInactiveOpacity; }
 	void setInactiveOpacity(qreal opacity);
+	[[nodiscard]] bool titleBars() const { return this->mTitleBars; }
+	void setTitleBars(bool shown);
 	[[nodiscard]] BYTE windowAlpha(HWND hwnd) const;
 
 signals:
@@ -54,6 +56,7 @@ signals:
 	void cornerRadiusChanged();
 	void activeOpacityChanged();
 	void inactiveOpacityChanged();
+	void titleBarsChanged();
 
 private:
 	explicit DecorationManager(QObject* parent);
@@ -67,6 +70,7 @@ private:
 		bool addedLayered = false;
 		bool foreign = false;
 		bool denied = false;
+		bool title = false;
 		COLORREF color = 0;
 		DWORD preference = 0;
 		BYTE alpha = 255;
@@ -110,6 +114,7 @@ private:
 	void publishCornerRadius();
 	qreal mActiveOpacity = 1;
 	qreal mInactiveOpacity = 1;
+	bool mTitleBars = false;
 };
 
 } // namespace qs::windows

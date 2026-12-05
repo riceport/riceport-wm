@@ -24,12 +24,14 @@ namespace {
 constexpr DWORD WINDOWS_11_BUILD = 22000;
 constexpr std::size_t CRASH_SLOTS = 512;
 constexpr auto LAYERED_MARK = L"RiceportAddedLayered";
+constexpr auto NO_TITLE_MARK = L"qs.notitle";
 
 std::array<std::atomic<HWND>, CRASH_SLOTS> gSlots {};        // NOLINT
 std::array<std::atomic<HWND>, CRASH_SLOTS> gLayeredSlots {}; // NOLINT
 std::atomic<bool> gBordersOverridden = false;          // NOLINT
 std::atomic<bool> gCornersOverridden = false;          // NOLINT
 std::atomic<bool> gOpacityOverridden = false;          // NOLINT
+std::atomic<bool> gTitlesOverridden = false;           // NOLINT
 
 void rememberIn(std::array<std::atomic<HWND>, CRASH_SLOTS>& table, HWND hwnd) {
 	std::atomic<HWND>* free = nullptr;
@@ -88,6 +90,23 @@ bool coversMonitor(HWND hwnd) {
 
 bool layered(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
 
+void refreshFrame(HWND hwnd) {
+	SetWindowPos(
+	    hwnd, nullptr, 0, 0, 0, 0,
+	    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+	        | SWP_ASYNCWINDOWPOS
+	);
+}
+
+void giveTitleBack(HWND hwnd) {
+	RemovePropW(hwnd, NO_TITLE_MARK);
+	refreshFrame(hwnd);
+}
+
+bool titled(HWND hwnd) {
+	return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && GetMenu(hwnd) == nullptr;
+}
+
 } // namespace
 
 DecorationManager* DecorationManager::instance() {
@@ -120,13 +139,15 @@ void DecorationManager::restoreForCrash() {
 	auto borders = gBordersOverridden.load();
 	auto corners = gCornersOverridden.load();
 	auto opacity = gOpacityOverridden.load();
-	if (!borders && !corners && !opacity) return;
+	auto titles = gTitlesOverridden.load();
+	if (!borders && !corners && !opacity && !titles) return;
 
 	for (auto& slot: gSlots) {
 		auto* hwnd = slot.load();
 		if (hwnd == nullptr || !reachable(hwnd)) continue;
 		if (borders) setBorder(hwnd, DWMWA_COLOR_DEFAULT);
 		if (corners) setCorner(hwnd, DWMWCP_DEFAULT);
+		if (titles && GetPropW(hwnd, NO_TITLE_MARK) != nullptr) giveTitleBack(hwnd);
 	}
 
 	if (!opacity) return;
@@ -241,8 +262,15 @@ DWORD DecorationManager::cornerPreference() const {
 	return DWMWCP_ROUND;
 }
 
+void DecorationManager::setTitleBars(bool shown) {
+	if (shown == this->mTitleBars) return;
+	this->mTitleBars = shown;
+	this->update();
+	emit this->titleBarsChanged();
+}
+
 bool DecorationManager::overriding() const {
-	if (this->opacityOverriding()) return true;
+	if (this->opacityOverriding() || !this->mTitleBars) return true;
 	if (!DecorationManager::supported()) return false;
 	return this->borderMode() != BorderMode::System || this->cornerPreference() != DWMWCP_DEFAULT;
 }
@@ -268,8 +296,10 @@ void DecorationManager::update() {
 	auto corners = supported && this->cornerPreference() != DWMWCP_DEFAULT;
 
 	auto opacity = this->opacityOverriding();
+	auto titles = !this->mTitleBars;
 
 	if (borders) gBordersOverridden.store(true);
+	if (titles) gTitlesOverridden.store(true);
 	if (corners) gCornersOverridden.store(true);
 	if (opacity) gOpacityOverridden.store(true);
 
@@ -284,6 +314,7 @@ void DecorationManager::update() {
 	gBordersOverridden.store(borders);
 	gCornersOverridden.store(corners);
 	gOpacityOverridden.store(opacity);
+	gTitlesOverridden.store(titles);
 }
 
 void DecorationManager::start() {
@@ -426,9 +457,21 @@ void DecorationManager::apply(TrackedWindow* window) {
 		DecorationManager::restoreOpacity(hwnd, state);
 	}
 
-	if (state.border || state.corner || state.opacity || state.addedLayered || state.foreign || state.denied) {
+	auto untitled = !this->mTitleBars && titled(hwnd) && !window->isUwpFrame();
+	if (untitled && !state.title) {
+		SetPropW(hwnd, NO_TITLE_MARK, reinterpret_cast<HANDLE>(1));
+		refreshFrame(hwnd);
+		state.title = true;
+	} else if (!untitled && state.title) {
+		giveTitleBack(hwnd);
+		state.title = false;
+	}
+
+	if (state.border || state.corner || state.opacity || state.addedLayered || state.foreign || state.denied
+	    || state.title)
+	{
 		this->applied.insert(hwnd, state);
-		if (state.border || state.corner) rememberForCrash(hwnd);
+		if (state.border || state.corner || state.title) rememberForCrash(hwnd);
 		if (state.addedLayered) rememberIn(gLayeredSlots, hwnd);
 		else forgetIn(gLayeredSlots, hwnd);
 	} else {
@@ -488,6 +531,7 @@ void DecorationManager::restore(HWND hwnd, const Applied& state) {
 
 	if (state.border) setBorder(hwnd, DWMWA_COLOR_DEFAULT);
 	if (state.corner) setCorner(hwnd, DWMWCP_DEFAULT);
+	if (state.title) giveTitleBack(hwnd);
 
 	auto copy = state;
 	DecorationManager::restoreOpacity(hwnd, copy);

@@ -38,11 +38,17 @@ using SetWindowPosFn = BOOL(WINAPI*)(HWND, HWND, int, int, int, int, UINT);
 using MoveWindowFn = BOOL(WINAPI*)(HWND, int, int, int, int, BOOL);
 using SetWindowPlacementFn = BOOL(WINAPI*)(HWND, const WINDOWPLACEMENT*);
 using DeferWindowPosFn = HDWP(WINAPI*)(HDWP, HWND, HWND, int, int, int, int, UINT);
+using DefWindowProcFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
 
 SetWindowPosFn gSetWindowPos = nullptr;             // NOLINT
 MoveWindowFn gMoveWindow = nullptr;                 // NOLINT
 SetWindowPlacementFn gSetWindowPlacement = nullptr; // NOLINT
 DeferWindowPosFn gDeferWindowPos = nullptr;         // NOLINT
+DefWindowProcFn gDefWindowProcW = nullptr;          // NOLINT
+DefWindowProcFn gDefWindowProcA = nullptr;          // NOLINT
+DefWindowProcFn gDefDlgProcW = nullptr;             // NOLINT
+DefWindowProcFn gDefDlgProcA = nullptr;             // NOLINT
+constexpr const wchar_t* PROP_NO_TITLE = L"qs.notitle";
 #endif
 thread_local bool gOwnCall = false;                 // NOLINT
 
@@ -144,6 +150,68 @@ HDWP WINAPI hookDeferWindowPos(HDWP batch, HWND hwnd, HWND after, int x, int y, 
 	return gDeferWindowPos(batch, hwnd, after, x, y, cx, cy, flags);
 }
 
+bool untitled(HWND hwnd) {
+	if (GetPropW(hwnd, PROP_NO_TITLE) == nullptr) return false;
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	return (style & WS_CAPTION) == WS_CAPTION && (style & WS_CHILD) == 0 && GetMenu(hwnd) == nullptr;
+}
+
+int maximizedInset(HWND hwnd) {
+	const auto dpi = GetDpiForWindow(hwnd);
+	if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) == 0) return GetSystemMetricsForDpi(SM_CYFIXEDFRAME, dpi);
+	return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+}
+
+LRESULT dropTitle(DefWindowProcFn original, HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	auto* rect = wParam != FALSE ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0] // NOLINT
+	                             : reinterpret_cast<RECT*>(lParam);                         // NOLINT
+	const auto top = rect->top;
+	const auto result = original(hwnd, message, wParam, lParam);
+	rect->top = top + (IsZoomed(hwnd) != FALSE ? maximizedInset(hwnd) : 0);
+	return result;
+}
+
+LRESULT WINAPI hookDefWindowProcW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	if (message == WM_NCCALCSIZE && lParam != 0 && untitled(hwnd)) {
+		return dropTitle(gDefWindowProcW, hwnd, message, wParam, lParam);
+	}
+	return gDefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+LRESULT WINAPI hookDefWindowProcA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	if (message == WM_NCCALCSIZE && lParam != 0 && untitled(hwnd)) {
+		return dropTitle(gDefWindowProcA, hwnd, message, wParam, lParam);
+	}
+	return gDefWindowProcA(hwnd, message, wParam, lParam);
+}
+
+LRESULT WINAPI hookDefDlgProcW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	if (message == WM_NCCALCSIZE && lParam != 0 && untitled(hwnd)) {
+		return dropTitle(gDefDlgProcW, hwnd, message, wParam, lParam);
+	}
+	return gDefDlgProcW(hwnd, message, wParam, lParam);
+}
+
+LRESULT WINAPI hookDefDlgProcA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	if (message == WM_NCCALCSIZE && lParam != 0 && untitled(hwnd)) {
+		return dropTitle(gDefDlgProcA, hwnd, message, wParam, lParam);
+	}
+	return gDefDlgProcA(hwnd, message, wParam, lParam);
+}
+
+BOOL CALLBACK restoreTitle(HWND hwnd, LPARAM process) {
+	DWORD owner = 0;
+	GetWindowThreadProcessId(hwnd, &owner);
+	if (owner == static_cast<DWORD>(process) && GetPropW(hwnd, PROP_NO_TITLE) != nullptr) {
+		SetWindowPos(
+		    hwnd, nullptr, 0, 0, 0, 0,
+		    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+		        | SWP_ASYNCWINDOWPOS
+		);
+	}
+	return TRUE;
+}
+
 DWORD WINAPI superviseHooks(void* parameter) {
 	auto* self = static_cast<HMODULE>(parameter);
 	const DWORD shellPid = gShellPid;
@@ -163,6 +231,7 @@ DWORD WINAPI superviseHooks(void* parameter) {
 	if (shell != nullptr) CloseHandle(shell);
 	InterlockedExchange(&gHere, static_cast<LONG>(Here::Inert));
 	MH_DisableHook(MH_ALL_HOOKS);
+	EnumWindows(&restoreTitle, static_cast<LPARAM>(GetCurrentProcessId()));
 	MH_Uninitialize();
 	FreeLibraryAndExitThread(self, 0);
 }
@@ -188,6 +257,10 @@ void hookHere() {
 	hookApi("MoveWindow", &hookMoveWindow, &gMoveWindow);
 	hookApi("SetWindowPlacement", &hookSetWindowPlacement, &gSetWindowPlacement);
 	hookApi("DeferWindowPos", &hookDeferWindowPos, &gDeferWindowPos);
+	hookApi("DefWindowProcW", &hookDefWindowProcW, &gDefWindowProcW);
+	hookApi("DefWindowProcA", &hookDefWindowProcA, &gDefWindowProcA);
+	hookApi("DefDlgProcW", &hookDefDlgProcW, &gDefDlgProcW);
+	hookApi("DefDlgProcA", &hookDefDlgProcA, &gDefDlgProcA);
 	auto* worker = CreateThread(nullptr, 0, &superviseHooks, self, 0, nullptr);
 	if (worker == nullptr) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); FreeLibrary(self); return; }
 	CloseHandle(worker);

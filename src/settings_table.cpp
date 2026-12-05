@@ -92,6 +92,7 @@ QList<SettingEntry> windowManagerEntries() {
 	    {"wm.corners", [d] { return QVariant(d->corners()); }, [d](const QVariant& v) { d->setCorners(v.toString()); }, on(d, &DecorationManager::cornersChanged)},
 	    {"wm.cornerRadius", [d] { return QVariant(d->cornerRadius()); }, [d](const QVariant& v) { d->setCornerRadius(v.toInt()); }, on(d, &DecorationManager::cornerRadiusChanged)},
 	    {"wm.activeOpacity", [d] { return QVariant(d->activeOpacity()); }, [d](const QVariant& v) { d->setActiveOpacity(v.toDouble()); }, on(d, &DecorationManager::activeOpacityChanged)},
+	    {"wm.titleBars", [d] { return QVariant(d->titleBars()); }, [d](const QVariant& v) { d->setTitleBars(v.toBool()); }, on(d, &DecorationManager::titleBarsChanged)},
 	    {"wm.inactiveOpacity", [d] { return QVariant(d->inactiveOpacity()); }, [d](const QVariant& v) { d->setInactiveOpacity(v.toDouble()); }, on(d, &DecorationManager::inactiveOpacityChanged)},
 	    {"wm.workspaceBackAndForth", [w] { return QVariant(w->backAndForth()); }, [w](const QVariant& v) { w->setBackAndForth(v.toBool()); }, on(w, &WorkspaceBehavior::backAndForthChanged)},
 	    {"wm.warpOnChangeWorkspace", [w] { return QVariant(w->warpOnChange()); }, [w](const QVariant& v) { w->setWarpOnChange(v.toInt()); }, on(w, &WorkspaceBehavior::warpOnChangeChanged)},
