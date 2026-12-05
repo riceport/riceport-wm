@@ -30,6 +30,7 @@
 #include "window_decorations.hpp"
 #include "util.hpp"
 #include "window_tracker.hpp"
+#include "output_names.hpp"
 
 namespace qs::windows {
 
@@ -44,10 +45,7 @@ QString screenName(QScreen* screen) { return screen == nullptr ? QString() : scr
 
 QScreen* screenNamed(const QString& name) {
 	if (name.isEmpty()) return nullptr;
-	for (auto* screen: QGuiApplication::screens()) {
-		if (screen->name() == name) return screen;
-	}
-	return nullptr;
+	return riceport::outputs::screenNamed(name);
 }
 
 PanelStack::Panel panelFrom(const QCborMap& command) {

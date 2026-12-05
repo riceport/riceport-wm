@@ -19,6 +19,7 @@
 #include "util.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
+#include "output_names.hpp"
 
 namespace qs::windows {
 
@@ -252,7 +253,7 @@ QString HyprModel::workspaceName(qint32 id) const {
 	return this->names.at(id - 1);
 }
 
-QByteArray HyprModel::monitorName(QScreen* screen) const { return screen == nullptr ? QByteArray() : screen->name().toUtf8(); }
+QByteArray HyprModel::monitorName(QScreen* screen) const { return riceport::outputs::name(screen).toUtf8(); }
 
 QJsonObject HyprModel::client(TrackedWindow* window) const {
 	const auto rect = window->rect();
@@ -315,7 +316,7 @@ QJsonObject HyprModel::workspace(qint32 id) const {
 	return {
 	    {"id", id},
 	    {"name", this->workspaceName(id)},
-	    {"monitor", monitor == nullptr ? QString() : monitor->name()},
+	    {"monitor", riceport::outputs::name(monitor)},
 	    {"monitorID", monitor == nullptr ? -1 : static_cast<int>(QGuiApplication::screens().indexOf(monitor))},
 	    {"windows", count},
 	    {"hasfullscreen", fullscreen},
@@ -352,7 +353,7 @@ QJsonObject HyprModel::monitor(QScreen* screen) const {
 	const auto active = this->focusedWorkspace();
 	return {
 	    {"id", static_cast<int>(QGuiApplication::screens().indexOf(screen))},
-	    {"name", screen->name()},
+	    {"name", riceport::outputs::name(screen)},
 	    {"description", (screen->manufacturer() + " " + screen->model()).trimmed()},
 	    {"make", screen->manufacturer()},
 	    {"model", screen->model()},

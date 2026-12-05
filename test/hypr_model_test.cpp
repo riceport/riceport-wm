@@ -1,3 +1,4 @@
+#include "output_names.hpp"
 #include <algorithm>
 
 #include <qguiapplication.h>
@@ -64,7 +65,7 @@ private slots:
 		QCOMPARE(monitors.size(), screens.size());
 		for (qsizetype i = 0; i < screens.size(); ++i) {
 			const auto monitor = monitors[i].toObject();
-			QCOMPARE(monitor.value("name").toString(), screens[i]->name());
+			QCOMPARE(monitor.value("name").toString(), riceport::outputs::name(screens[i]));
 			QCOMPARE(monitor.value("id").toInt(), i);
 			QCOMPARE(monitor.value("reserved").toArray().size(), 4);
 		}

@@ -52,6 +52,7 @@
 #include "window_decorations.hpp"
 #include "window_motion.hpp"
 #include "window_tracker.hpp"
+#include "output_names.hpp"
 
 #include <dwmapi.h>
 
@@ -1148,10 +1149,7 @@ void TilingManager::relayout() {
 
 void TilingManager::expectBarSpace(const QString& screenName, bool top, int reserved) {
 	if (!this->mEnabled) return;
-	QScreen* screen = nullptr;
-	for (auto* candidate: QGuiApplication::screens()) {
-		if (candidate->name() == screenName) screen = candidate;
-	}
+	auto* screen = riceport::outputs::screenNamed(screenName);
 	if (screen == nullptr) return;
 	auto* monitor = monitorForScreen(screen);
 	auto rects = monitorRects(monitor);
