@@ -441,14 +441,14 @@ void HyprModel::onActiveWindowChanged() {
 	if (window == this->lastActive && window != nullptr) return;
 	this->lastActive = window;
 	if (window == nullptr) {
-		this->publishEvent("activewindowv2", "");
 		this->publishEvent("activewindow", ",");
+		this->publishEvent("activewindowv2", "");
 		return;
 	}
 	const auto index = this->focusOrder.indexOf(window);
 	if (index > 0) this->focusOrder.move(index, 0);
-	this->publishEvent("activewindowv2", hex(window));
 	this->publishEvent("activewindow", window->appId().toUtf8() + "," + window->title().toUtf8());
+	this->publishEvent("activewindowv2", hex(window));
 }
 
 void HyprModel::onCurrentDesktopChanged() {

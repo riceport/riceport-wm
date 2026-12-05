@@ -15,6 +15,8 @@ struct SharedState {
 	std::atomic<std::uint32_t> superChord;
 	std::atomic<std::uint32_t> lastPress;
 	std::atomic<std::uint64_t> pressForeground;
+	std::atomic<std::uint32_t> lastClick;
+	std::atomic<std::uint64_t> clickPoint;
 };
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
@@ -159,6 +161,21 @@ void notePress(DWORD eventTime) {
 }
 
 DWORD lastPressTime() { return state().lastPress.load(std::memory_order_relaxed); }
+
+void noteClick(POINT point, DWORD eventTime) {
+	const auto packed = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(point.x)) << 32)
+	                  | static_cast<std::uint32_t>(point.y);
+	state().clickPoint.store(packed, std::memory_order_relaxed);
+	state().lastClick.store(eventTime == 0 ? 1 : eventTime, std::memory_order_relaxed);
+}
+
+DWORD lastClickTime() { return state().lastClick.load(std::memory_order_relaxed); }
+
+POINT lastClickPoint() {
+	const auto packed = state().clickPoint.load(std::memory_order_relaxed);
+	return {.x = static_cast<LONG>(static_cast<std::int32_t>(packed >> 32)),
+	        .y = static_cast<LONG>(static_cast<std::int32_t>(packed & 0xffffffffU))};
+}
 
 HWND lastPressForeground() {
 	return reinterpret_cast<HWND>(static_cast<std::uintptr_t>(state().pressForeground.load(std::memory_order_relaxed))); // NOLINT

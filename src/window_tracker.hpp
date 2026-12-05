@@ -149,6 +149,8 @@ public:
 	[[nodiscard]] const QList<TrackedWindow*>& windows() const { return this->mWindows; }
 	[[nodiscard]] TrackedWindow* activeWindow() const { return this->mActive; }
 	void syncActive() { this->updateActive(); }
+	void setFocusDriven(bool driven) { this->mFocusDriven = driven; }
+	void setActiveWindow(TrackedWindow* window) { this->setActive(window); }
 	[[nodiscard]] TrackedWindow* windowFor(HWND hwnd) const { return this->byHwnd.value(hwnd); }
 	[[nodiscard]] VirtualDesktops* desktops() const { return this->mDesktops; }
 
@@ -170,6 +172,7 @@ signals:
 	void moveSizeStarted(TrackedWindow* window);
 	void moveSizeEnded(TrackedWindow* window);
 	void foregroundChanged(HWND hwnd, quint32 time);
+	void foregroundSettled(HWND hwnd);
 	void windowCreated(HWND hwnd);
 
 private:
@@ -204,6 +207,7 @@ private:
 	QList<TrackedWindow*> mWindows;
 	QHash<HWND, TrackedWindow*> byHwnd;
 	bool mScanned = false;
+	bool mFocusDriven = false;
 	TrackedWindow* mActive = nullptr;
 	VirtualDesktops* mDesktops = nullptr;
 

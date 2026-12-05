@@ -43,6 +43,9 @@ public:
 	[[nodiscard]] bool swipeCanGo(int way) const;
 	[[nodiscard]] bool busy() const { return this->swiping || this->overlay != nullptr; }
 
+signals:
+	void sliding(qsizetype to);
+
 private:
 	explicit DesktopSlide(QObject* parent);
 	~DesktopSlide() override;

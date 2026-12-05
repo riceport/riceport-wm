@@ -30,6 +30,7 @@
 #include "window_manager.hpp"
 #include "window_motion.hpp"
 #include "window_tracker.hpp"
+#include "focus_manager.hpp"
 
 #include <dwmapi.h>
 
@@ -332,6 +333,8 @@ void Dispatcher::dispatchLua(const LuaCall& call) {
 			} else {
 				closeFocused(WindowTracker::instance());
 			}
+	} else if (fn == "hl.dsp.window.kill") {
+		if (auto* window = this->resolveWindow(windowArg)) KillMode::killWindow(window->hwnd());
 	} else if (fn == "hl.dsp.window.kill_active" || fn == "hl.dsp.kill_active") {
 			closeFocused(WindowTracker::instance());
 	} else if (fn == "hl.dsp.window.pin") {
@@ -354,7 +357,8 @@ void Dispatcher::dispatchLua(const LuaCall& call) {
 		auto off = action == "disable" || action == "unset" || action == "off" || action == "false";
 		auto floating = (fn == "hl.dsp.window.float") != off;
 		auto mode = QStringLiteral("toggle");
-		if (action != "toggle") mode = floating ? QStringLiteral("float") : QStringLiteral("tile");
+		const auto toggles = action == "toggle" || (action.isEmpty() && fn == "hl.dsp.window.float");
+		if (!toggles) mode = floating ? QStringLiteral("float") : QStringLiteral("tile");
 		this->toggleFloating(this->resolveWindow(windowArg), mode);
 	} else if (fn == "hl.dsp.window.swap") {
 		if (t.contains("direction")) this->swapWindow(t.value("direction"));
@@ -400,6 +404,10 @@ void Dispatcher::dispatchClassic(const QString& name, const QString& args) {
 			} else if (auto* window = this->resolveWindow(args)) {
 				window->close();
 			}
+	} else if (name == "focuscurrentorlast") {
+		FocusManager::instance()->focusCurrentOrLast();
+	} else if (name == "focusurgentorlast") {
+		FocusManager::instance()->focusUrgentOrLast();
 	} else if (name == "focuswindow") {
 		if (auto* window = this->resolveWindow(args)) window->activate();
 	} else if (name == "fullscreen" || name == "fullscreenstate") {
@@ -455,6 +463,8 @@ void Dispatcher::dispatchClassic(const QString& name, const QString& args) {
 		this->centerWindow();
 	} else if (name == "togglespecialworkspace") {
 		Scratchpad::instance()->toggle(args);
+	} else if (name == "killwindow") {
+		if (auto* window = this->resolveWindow(args)) KillMode::killWindow(window->hwnd());
 	} else if (name == "kill") {
 		KillMode::instance()->start();
 	} else if (name == "screenzoom") {

@@ -31,6 +31,7 @@
 #include "util.hpp"
 #include "window_tracker.hpp"
 #include "output_names.hpp"
+#include "focus_manager.hpp"
 
 namespace qs::windows {
 
@@ -335,6 +336,7 @@ void StateLink::attach(Sink sink) {
 	auto* tiling = TilingManager::instance();
 
 	if (first) {
+		FocusManager::instance()->start();
 		QObject::connect(tracker, &WindowTracker::windowAdded, this, [this](TrackedWindow* window) {
 			this->watch(window);
 			this->sendAdd(window);

@@ -98,6 +98,7 @@ LRESULT CALLBACK MouseHook::hookProc(int code, WPARAM wParam, LPARAM lParam) {
 		auto button = wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN
 		           || wParam == WM_XBUTTONDOWN;
 		if (button && (info->flags & LLMHF_INJECTED) == 0) keys::notePress(info->time);
+		if (button && info->dwExtraInfo != keys::INJECTION_MARKER) keys::noteClick(info->pt, GetTickCount());
 	}
 
 	return CallNextHookEx(nullptr, code, wParam, lParam);

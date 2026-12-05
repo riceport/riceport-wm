@@ -56,6 +56,9 @@ private:
 [[nodiscard]] QRect toQRect(const RECT& rect);
 [[nodiscard]] RECT toRECT(const QRect& rect);
 
+using ForegroundIntentObserver = void (*)(HWND hwnd);
+void setForegroundIntentObserver(ForegroundIntentObserver observer);
+void noteForegroundIntent(HWND hwnd);
 bool forceForegroundWindow(HWND hwnd);
 void runLauncher(std::function<void()> task);
 

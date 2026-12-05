@@ -431,6 +431,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 		if (!window->minimized() && (desktop == from || desktop == to)) any = true;
 	}
 	if (!any) return false;
+	emit this->sliding(to);
 
 	this->monitor = cursorMonitor();
 	if (this->monitor.isEmpty()) return false;
@@ -481,6 +482,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 
 void DesktopSlide::retarget(qsizetype to) {
 	if (to == this->target) return;
+	emit this->sliding(to);
 
 	this->destinationRefreshPending = false;
 	if (auto* tiling = TilingManager::active()) tiling->prepareDesktopPreview();

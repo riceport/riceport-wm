@@ -22,6 +22,7 @@
 #include "inactive_dim.hpp"
 #include "window_rules.hpp"
 #include "window_tracker.hpp"
+#include "focus_manager.hpp"
 
 #include <dwmapi.h>
 
@@ -361,6 +362,7 @@ void WorkspaceBehavior::expectFocus(qsizetype desktop) {
 }
 
 void WorkspaceBehavior::repairFocus() {
+	if (FocusManager::instance()->running()) return;
 	auto desktop = this->focusDesktop;
 	this->focusDesktop = -1;
 	if (desktop < 0 || this->desktops->currentIndex() != desktop) return;

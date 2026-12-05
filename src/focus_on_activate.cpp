@@ -10,6 +10,7 @@
 #include "mouse_hook.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
+#include "focus_manager.hpp"
 
 #include <windows.h>
 
@@ -43,6 +44,10 @@ TrackedWindow* trackedFor(HWND hwnd) {
 }
 
 void onFlash(HWND hwnd) {
+	if (FocusManager::instance()->running()) {
+		FocusManager::instance()->activationRequested(hwnd);
+		return;
+	}
 	const auto now = GetTickCount();
 	const auto previous = gLastFlash.value(hwnd, 0);
 	gLastFlash.insert(hwnd, now);

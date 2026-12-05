@@ -22,6 +22,7 @@ private:
 
 	void stop();
 	static void killAt(POINT point);
+	static void killWindow(HWND root);
 	static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 	HWND cover = nullptr;

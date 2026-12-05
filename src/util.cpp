@@ -264,8 +264,19 @@ void runLauncher(std::function<void()> task) {
 	});
 }
 
+namespace {
+std::atomic<ForegroundIntentObserver> gForegroundIntent = nullptr; // NOLINT
+}
+
+void setForegroundIntentObserver(ForegroundIntentObserver observer) { gForegroundIntent.store(observer); }
+
+void noteForegroundIntent(HWND hwnd) {
+	if (auto* observer = gForegroundIntent.load()) observer(hwnd);
+}
+
 bool forceForegroundWindow(HWND hwnd) {
 	if (hwnd == nullptr) return false;
+	noteForegroundIntent(hwnd);
 	if (GetForegroundWindow() == hwnd) return true;
 	if (SetForegroundWindow(hwnd)) return true;
 

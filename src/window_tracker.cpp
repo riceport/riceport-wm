@@ -525,6 +525,7 @@ void TrackedWindow::activate(bool followDesktop) {
 
 void TrackedWindow::raise() {
 	if (IsIconic(this->mHwnd) && !elevated::showWindowAsync(this->mHwnd, SW_RESTORE)) {
+		noteForegroundIntent(this->mHwnd);
 		SwitchToThisWindow(this->mHwnd, TRUE);
 		return;
 	}
@@ -1131,7 +1132,7 @@ void WindowTracker::removeWindow(TrackedWindow* window) {
 		gTracked.erase(window->hwnd());
 	}
 
-	if (this->mActive == window) this->setActive(nullptr);
+	if (this->mActive == window && !this->mFocusDriven) this->setActive(nullptr);
 
 	emit this->windowRemoved(window);
 	emit window->closed();
@@ -1140,6 +1141,14 @@ void WindowTracker::removeWindow(TrackedWindow* window) {
 
 void WindowTracker::updateActive() {
 	auto* foreground = GetForegroundWindow();
+
+	if (this->mFocusDriven) {
+		if (foreground != nullptr && this->byHwnd.value(foreground) == nullptr && this->isEligible(foreground)) {
+			this->addWindow(foreground);
+		}
+		emit this->foregroundSettled(foreground);
+		return;
+	}
 
 	if (foreground == nullptr) {
 		this->setActive(nullptr);

@@ -1,6 +1,7 @@
 #include "wm_host.hpp"
 
 #include <atomic>
+#include <cwchar>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -28,6 +29,8 @@
 #include "state_link.hpp"
 #include "supervisor.hpp"
 #include "util.hpp"
+
+#include <dbghelp.h>
 
 namespace riceport::wm {
 
@@ -107,7 +110,24 @@ std::atomic<bool> crashing = false; // NOLINT
 	for (;;) Sleep(INFINITE);
 }
 
-LONG WINAPI crashFilter(EXCEPTION_POINTERS*) { restoreAndExit(); }
+void writeCrashDump(EXCEPTION_POINTERS* info) {
+	wchar_t base[MAX_PATH] {};
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH) == 0) return;
+	wchar_t path[MAX_PATH * 2] {};
+	std::swprintf(path, std::size(path), L"%ls\\Riceport\\logs\\riceport-wm-%llu.dmp", base, GetTickCount64());
+	auto* file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return;
+	MINIDUMP_EXCEPTION_INFORMATION exception {.ThreadId = GetCurrentThreadId(), .ExceptionPointers = info, .ClientPointers = FALSE};
+	MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+	                  static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo),
+	                  info != nullptr ? &exception : nullptr, nullptr, nullptr);
+	CloseHandle(file);
+}
+
+LONG WINAPI crashFilter(EXCEPTION_POINTERS* info) {
+	writeCrashDump(info);
+	restoreAndExit();
+}
 
 void installCrashHandler() {
 	SetUnhandledExceptionFilter(&crashFilter);
