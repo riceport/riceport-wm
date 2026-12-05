@@ -27,6 +27,7 @@ public:
 	void setOptions(const FocusOptions& options);
 	[[nodiscard]] FocusOptions options() const { return this->model.options(); }
 	void activationRequested(HWND hwnd);
+	static void notePointer(POINT point);
 	[[nodiscard]] bool ownsWorkspaceFocus() const { return this->mRunning && this->mDriveWorkspace; }
 	[[nodiscard]] HWND placeholder() const { return this->mPlaceholder; }
 	[[nodiscard]] HWND focusAfterSwitch(qsizetype desktop) const;
@@ -52,6 +53,11 @@ private:
 	void waitForWorkspace();
 	void applyWorkspaceFocus(bool retry);
 	void applyFocus(const QString& tag, bool retry);
+	void onPointer();
+	void focusWithoutRaise(HWND target);
+	[[nodiscard]] FocusId hovered(POINT point) const;
+	[[nodiscard]] HWND hoveredOn(POINT point, qsizetype desktop) const;
+	[[nodiscard]] static bool foreignForeground();
 	void rememberTiling();
 	[[nodiscard]] FocusId closeCandidate(HWND closing, const QRect& rect) const;
 	void createPlaceholder();
@@ -77,6 +83,10 @@ private:
 	int workspaceWaits = 0;
 	ULONGLONG workspaceAppliedAt = 0;
 	ULONGLONG closedAt = 0;
+	POINT lastPointer {};
+	HWND slideHover = nullptr;
+	bool movedDuringSlide = false;
+	bool pointerKnown = false;
 	QHash<HWND, bool> tiled;
 	int matches = 0;
 	int differences = 0;

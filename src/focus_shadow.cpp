@@ -1,8 +1,12 @@
 #include "focus_shadow.hpp"
 
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 
+#include <dwmapi.h>
 #include <qdatetime.h>
 #include <qdir.h>
 #include <qlogging.h>
@@ -33,6 +37,32 @@ constexpr int WORKSPACE_POLL_MS = 30;
 constexpr int WORKSPACE_MAX_WAITS = 60;
 constexpr int WORKSPACE_VERIFY_MS = 150;
 constexpr auto PLACEHOLDER_CLASS = L"RiceportFocusPlaceholder";
+
+std::atomic<FocusShadow*> gPointerTarget = nullptr; // NOLINT
+std::atomic<std::uint64_t> gPointer = 0;          // NOLINT
+std::atomic<bool> gPointerPending = false;        // NOLINT
+
+bool buttonsDown() {
+	return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
+	    || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+}
+
+bool isDesktop(HWND hwnd) {
+	wchar_t name[32] {};
+	if (GetClassNameW(hwnd, name, 32) == 0) return false;
+	return wcscmp(name, L"Progman") == 0 || wcscmp(name, L"WorkerW") == 0 || hwnd == GetShellWindow();
+}
+
+bool cloaked(HWND hwnd) {
+	DWORD value = 0;
+	return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &value, sizeof(value))) && value != 0;
+}
+
+bool ownWindow(HWND hwnd) {
+	DWORD pid = 0;
+	GetWindowThreadProcessId(hwnd, &pid);
+	return pid == GetCurrentProcessId();
+}
 
 LRESULT CALLBACK placeholderProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
 	return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -86,6 +116,7 @@ FocusShadow::FocusShadow() {
 void FocusShadow::start() {
 	if (this->mRunning || qEnvironmentVariable("RICEPORT_FOCUS_SHADOW") == QStringLiteral("0")) return;
 	this->mRunning = true;
+	gPointerTarget.store(this);
 	this->mDriveWorkspace = qEnvironmentVariable("RICEPORT_FOCUS_WORKSPACE") != QStringLiteral("0");
 
 	const auto base = qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs");
@@ -337,6 +368,14 @@ void FocusShadow::applyFocus(const QString& tag, bool retry) {
 
 void FocusShadow::onWorkspaceShown() {
 	this->model.workspaceShown(this->activeWorkspace(), this->underCursor());
+	if (this->movedDuringSlide && this->model.options().followMouse == 1 && this->slideHover != nullptr) {
+		auto* window = WindowTracker::instance()->windowFor(this->slideHover);
+		if (window != nullptr && this->workspaceOf(window) == this->activeWorkspace()) {
+			this->model.pointerMoved({.hovered = toId(this->slideHover), .distance = 1e9, .timeMs = static_cast<qint64>(GetTickCount64())});
+		}
+	}
+	this->slideHover = nullptr;
+	this->movedDuringSlide = false;
 	this->report(QStringLiteral("Escritorio ") + this->activeWorkspace() + QStringLiteral(" visible"));
 	if (!this->mDriveWorkspace) return;
 	if (WindowTracker::instance()->activationPending()) {
@@ -349,6 +388,10 @@ void FocusShadow::onWorkspaceShown() {
 
 HWND FocusShadow::focusAfterSwitch(qsizetype desktop) const {
 	const auto workspace = QString::number(desktop + 1);
+	if (this->slideHover != nullptr && this->model.options().followMouse == 1) {
+		auto* window = WindowTracker::instance()->windowFor(this->slideHover);
+		if (window != nullptr && window->desktop() == desktop) return this->slideHover;
+	}
 	const auto focused = this->model.focused();
 	if (focused != 0) {
 		const auto facts = this->facts(focused);
@@ -387,6 +430,7 @@ void FocusShadow::createPlaceholder() {
 }
 
 void FocusShadow::applyWorkspaceFocus(bool retry) {
+	if (!DesktopSlide::instance()->busy()) this->slideHover = nullptr;
 	const auto tag = retry ? QStringLiteral("Paso 1 (reintento): ") : QStringLiteral("Paso 1: ");
 	if (Scratchpad::instance()->shown()) {
 		this->write(tag + QStringLiteral("especial abierto, no se toca"));
@@ -551,6 +595,120 @@ void FocusShadow::settle() {
 		this->model.foregroundTaken(toId(realHwnd));
 		this->model.takeEffects();
 		this->write(QStringLiteral("     (el modelo se pone al día con lo real para seguir comparando)"));
+	}
+}
+
+} // namespace qs::windows
+
+namespace qs::windows {
+
+void FocusShadow::notePointer(POINT point) {
+	auto* self = gPointerTarget.load();
+	if (self == nullptr) return;
+	gPointer.store((static_cast<std::uint64_t>(static_cast<std::uint32_t>(point.x)) << 32)
+	               | static_cast<std::uint32_t>(point.y));
+	if (gPointerPending.exchange(true)) return;
+	QMetaObject::invokeMethod(self, [self] { self->onPointer(); }, Qt::QueuedConnection);
+}
+
+bool FocusShadow::foreignForeground() {
+	auto* foreground = GetForegroundWindow();
+	auto* top = root(foreground);
+	if (top == nullptr || IsWindowVisible(top) == FALSE) return false;
+	if (WindowTracker::instance()->windowFor(top) != nullptr) {
+		GUITHREADINFO gui {.cbSize = sizeof(GUITHREADINFO)};
+		constexpr DWORD modes = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
+		return GetGUIThreadInfo(GetWindowThreadProcessId(foreground, nullptr), &gui) != FALSE && (gui.flags & modes) != 0;
+	}
+	if (ownWindow(top) || isDesktop(top)) return false;
+	if (auto* owner = GetAncestor(top, GA_ROOTOWNER); owner != top && WindowTracker::instance()->windowFor(owner) != nullptr) {
+		return true;
+	}
+	return true;
+}
+
+FocusId FocusShadow::hovered(POINT point) const {
+	auto* tracker = WindowTracker::instance();
+	auto* top = root(WindowFromPoint(point));
+	if (top == nullptr) return 0;
+	if (auto* window = tracker->windowFor(top)) return toId(window->hwnd());
+	if (!ownWindow(top)) return 0;
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		auto* window = tracker->windowFor(hwnd);
+		if (window == nullptr || IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE || cloaked(hwnd)) continue;
+		if (window->rect().contains(QPoint(point.x, point.y))) return toId(hwnd);
+	}
+	return 0;
+}
+
+HWND FocusShadow::hoveredOn(POINT point, qsizetype desktop) const {
+	auto* tracker = WindowTracker::instance();
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		auto* window = tracker->windowFor(hwnd);
+		if (window == nullptr || window->minimized() || window->desktop() != desktop || Scratchpad::holds(window)) continue;
+		if (window->rect().contains(QPoint(point.x, point.y))) return hwnd;
+	}
+	return nullptr;
+}
+
+void FocusShadow::onPointer() {
+	gPointerPending.store(false);
+	if (!this->mDriveWorkspace) return;
+	const auto packed = gPointer.load();
+	const POINT point {.x = static_cast<LONG>(static_cast<std::int32_t>(packed >> 32)),
+	                   .y = static_cast<LONG>(static_cast<std::int32_t>(packed & 0xffffffffU))};
+	const auto distance = this->pointerKnown ? std::hypot(point.x - this->lastPointer.x, point.y - this->lastPointer.y) : 0.0;
+	this->lastPointer = point;
+	this->pointerKnown = true;
+	auto* slide = DesktopSlide::instance();
+	if (slide->busy() || this->workspaceTimer.isActive()) {
+		const auto desktop = slide->destination();
+		if (desktop < 0 || desktop != VirtualDesktops::instance()->nativeCurrentIndex() || this->workspaceTimer.isActive()) {
+			if (desktop < 0 || buttonsDown() || distance == 0) return;
+			this->movedDuringSlide = true;
+			auto* hover = this->hoveredOn(point, desktop);
+			if (hover == nullptr || hover == this->slideHover) return;
+			this->slideHover = hover;
+			this->write(QStringLiteral("Ratón durante el cambio: vista previa del foco en ") + this->label(hover));
+			slide->refreshFocusPreview();
+			return;
+		}
+	}
+	if (!slide->busy()) this->slideHover = nullptr;
+	if (buttonsDown() || foreignForeground()) return;
+
+	const auto before = this->model.focused();
+	this->model.pointerMoved({
+	    .hovered = this->hovered(point),
+	    .buttonsHeld = false,
+	    .dragging = false,
+	    .distance = distance,
+	    .timeMs = static_cast<qint64>(GetTickCount64()),
+	});
+	const auto effects = this->model.takeEffects();
+	const auto after = this->model.focused();
+	if (after == before || after == 0) return;
+	this->write(QStringLiteral("Ratón: foco a ") + this->label(toHwnd(after)));
+	this->focusWithoutRaise(toHwnd(after));
+	if (slide->busy()) {
+		this->slideHover = toHwnd(after);
+		slide->refreshFocusPreview();
+	}
+}
+
+void FocusShadow::focusWithoutRaise(HWND target) {
+	auto* foreground = root(GetForegroundWindow());
+	if (foreground == target || (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == target)) return;
+	auto* anchor = GetWindow(target, GW_HWNDPREV);
+	while (anchor != nullptr && (GetWindowLongPtrW(anchor, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) anchor = nullptr;
+	auto* popup = GetLastActivePopup(target);
+	if (popup == nullptr || IsWindowVisible(popup) == FALSE) popup = target;
+	if (!forceForegroundWindow(popup)) {
+		this->write(QStringLiteral("   Ratón: Windows lo rechazó"));
+		return;
+	}
+	if (anchor != nullptr && IsWindow(anchor) != FALSE && popup == target) {
+		SetWindowPos(target, anchor, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 	}
 }
 

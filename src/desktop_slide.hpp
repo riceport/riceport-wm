@@ -44,6 +44,10 @@ public:
 	void swipeEnd(SwipeRelease release);
 	[[nodiscard]] bool swipeCanGo(int way) const;
 	[[nodiscard]] bool busy() const { return this->swiping || this->overlay != nullptr; }
+	[[nodiscard]] qsizetype destination() const { return this->swiping ? -1 : this->target; }
+	void refreshFocusPreview() {
+		if (this->overlay != nullptr && !this->swiping) this->previewFocus(this->target);
+	}
 
 private:
 	explicit DesktopSlide(QObject* parent);
