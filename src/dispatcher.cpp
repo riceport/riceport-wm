@@ -1,4 +1,5 @@
 #include "dispatcher.hpp"
+#include "focus_shadow.hpp"
 
 #include <cstdlib>
 #include <limits>
@@ -306,7 +307,9 @@ void Dispatcher::dispatchLua(const LuaCall& call) {
 	auto windowArg = t.value("window");
 
 	if (fn == "hl.dsp.focus") {
-		if (t.contains("workspace")) this->focusWorkspace(t.value("workspace"));
+		if (t.value("last") == "true") FocusShadow::instance()->focusCurrentOrLast();
+		else if (t.value("urgent_or_last") == "true") FocusShadow::instance()->focusUrgentOrLast();
+		else if (t.contains("workspace")) this->focusWorkspace(t.value("workspace"));
 		else if (t.contains("direction")) this->moveFocus(t.value("direction"));
 		else if (t.contains("window")) {
 			if (auto* window = this->resolveWindow(windowArg)) window->activate();
@@ -403,6 +406,10 @@ void Dispatcher::dispatchClassic(const QString& name, const QString& args) {
 			} else if (auto* window = this->resolveWindow(args)) {
 				window->close();
 			}
+	} else if (name == "focuscurrentorlast") {
+		FocusShadow::instance()->focusCurrentOrLast();
+	} else if (name == "focusurgentorlast") {
+		FocusShadow::instance()->focusUrgentOrLast();
 	} else if (name == "focuswindow") {
 		if (auto* window = this->resolveWindow(args)) window->activate();
 	} else if (name == "fullscreen" || name == "fullscreenstate") {

@@ -28,6 +28,8 @@ public:
 	[[nodiscard]] FocusOptions options() const { return this->model.options(); }
 	void activationRequested(HWND hwnd);
 	static void notePointer(POINT point);
+	void focusCurrentOrLast();
+	void focusUrgentOrLast();
 	[[nodiscard]] bool ownsWorkspaceFocus() const { return this->mRunning && this->mDriveWorkspace; }
 	[[nodiscard]] HWND placeholder() const { return this->mPlaceholder; }
 	[[nodiscard]] HWND focusAfterSwitch(qsizetype desktop) const;
@@ -48,7 +50,8 @@ private:
 	void onWorkspaceShown();
 	void onSpecialChanged();
 	void settle();
-	void report(const QString& cause);
+	QList<FocusEffect> report(const QString& cause);
+	void applyDispatch(const QList<FocusEffect>& effects, const QString& tag);
 	void write(const QString& line);
 	void waitForWorkspace();
 	void applyWorkspaceFocus(bool retry);
@@ -85,6 +88,7 @@ private:
 	ULONGLONG closedAt = 0;
 	POINT lastPointer {};
 	HWND slideHover = nullptr;
+	HWND urgent = nullptr;
 	bool movedDuringSlide = false;
 	bool pointerKnown = false;
 	QHash<HWND, bool> tiled;

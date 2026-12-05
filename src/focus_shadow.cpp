@@ -14,6 +14,7 @@
 #include <qpointer.h>
 
 #include "desktop_slide.hpp"
+#include "hypr_model.hpp"
 #include "key_input.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
@@ -256,12 +257,62 @@ bool FocusShadow::clickedOn(HWND hwnd) const {
 	return clicked == hwnd || (clicked != nullptr && GetAncestor(clicked, GA_ROOTOWNER) == hwnd);
 }
 
-void FocusShadow::report(const QString& cause) {
+QList<FocusEffect> FocusShadow::report(const QString& cause) {
 	const auto effects = this->model.takeEffects();
 	QStringList parts;
 	for (const auto& effect: effects) parts.append(effectText(effect, [this](HWND hwnd) { return this->label(hwnd); }));
 	this->write(cause + QStringLiteral(" → modelo: ") + (parts.isEmpty() ? QStringLiteral("nada") : parts.join(QStringLiteral("; "))));
 	this->settleTimer.start();
+	return effects;
+}
+
+void FocusShadow::applyDispatch(const QList<FocusEffect>& effects, const QString& tag) {
+	auto* tracker = WindowTracker::instance();
+	for (const auto& effect: effects) {
+		auto* window = tracker->windowFor(toHwnd(effect.window));
+		switch (effect.kind) {
+		case FocusEffect::Kind::SwitchWorkspace:
+			if (window != nullptr && window->desktop() >= 0) {
+				this->write(tag + QStringLiteral("cambia al escritorio ") + effect.workspace);
+				tracker->activateAfterSwitch(window, window->desktop());
+			}
+			break;
+		case FocusEffect::Kind::Focus:
+			if (window != nullptr) {
+				auto* popup = GetLastActivePopup(window->hwnd());
+				if (popup == nullptr || IsWindowVisible(popup) == FALSE) popup = window->hwnd();
+				const auto ok = forceForegroundWindow(popup);
+				this->write(tag + QStringLiteral("teclado a ") + this->label(window->hwnd())
+				            + (ok ? QString() : QStringLiteral(" — Windows lo rechazó")));
+			}
+			break;
+		case FocusEffect::Kind::WarpCursor:
+			if (RECT rect {}; window != nullptr && GetWindowRect(window->hwnd(), &rect) != FALSE) {
+				SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+			}
+			break;
+		default: break;
+		}
+	}
+}
+
+void FocusShadow::focusCurrentOrLast() {
+	if (!this->mRunning) return;
+	this->model.focusCurrentOrLast();
+	this->applyDispatch(this->report(QStringLiteral("Atajo: ventana anterior")), QStringLiteral("   Atajo: "));
+}
+
+void FocusShadow::focusUrgentOrLast() {
+	if (!this->mRunning) return;
+	auto* window = WindowTracker::instance()->windowFor(this->urgent);
+	if (window == nullptr || toId(this->urgent) == this->model.focused()) {
+		this->urgent = nullptr;
+		this->focusCurrentOrLast();
+		return;
+	}
+	this->model.switchToWindow(toId(this->urgent));
+	this->urgent = nullptr;
+	this->applyDispatch(this->report(QStringLiteral("Atajo: ventana urgente")), QStringLiteral("   Atajo: "));
 }
 
 void FocusShadow::onAdded(TrackedWindow* window) {
@@ -503,7 +554,14 @@ void FocusShadow::activationRequested(HWND hwnd) {
 	if (now - this->activatedAt.value(window->hwnd(), 0) < ACTIVATION_REPEAT_MS) return;
 	this->activatedAt.insert(window->hwnd(), now);
 	this->model.activationRequested(toId(window->hwnd()));
-	this->report(QStringLiteral("Pide foco ") + this->label(window->hwnd()));
+	const auto effects = this->report(QStringLiteral("Pide foco ") + this->label(window->hwnd()));
+	for (const auto& effect: effects) {
+		if (effect.kind != FocusEffect::Kind::Urgent || !this->mDriveWorkspace) continue;
+		this->urgent = window->hwnd();
+		if (auto* hypr = HyprModel::current()) {
+			hypr->publishEvent("urgent", QByteArray::number(static_cast<qulonglong>(reinterpret_cast<quintptr>(window->hwnd())), 16));
+		}
+	}
 }
 
 void FocusShadow::onForeground(HWND hwnd) {
