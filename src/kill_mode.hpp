@@ -16,6 +16,7 @@ public:
 	Q_DISABLE_COPY_MOVE(KillMode);
 
 	void start();
+	static void killWindow(HWND root);
 
 private:
 	explicit KillMode(QObject* parent);

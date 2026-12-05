@@ -128,7 +128,10 @@ void KillMode::stop() {
 
 void KillMode::killAt(POINT point) {
 	auto* hit = WindowFromPhysicalPoint(point);
-	auto* root = hit == nullptr ? nullptr : GetAncestor(hit, GA_ROOT);
+	killWindow(hit == nullptr ? nullptr : GetAncestor(hit, GA_ROOT));
+}
+
+void KillMode::killWindow(HWND root) {
 	if (root == nullptr || isOwnProcessWindow(root) || isShell(root)) return;
 
 	DWORD pid = 0;

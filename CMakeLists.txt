@@ -208,7 +208,7 @@ if (WIN32)
     add_executable(riceport-wm WIN32 app/main.cpp app/hub.cpp app/supervisor.cpp app/wm_host.cpp)
     target_compile_features(riceport-wm PRIVATE cxx_std_20)
     target_compile_definitions(riceport-wm PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX RICEPORT_PRODUCT_NAME="${RICEPORT_PRODUCT_NAME}")
-    target_link_libraries(riceport-wm PRIVATE riceport-ipc Riceport::State Riceport::WindowManager Riceport::Runtime Qt6::Gui shell32)
+    target_link_libraries(riceport-wm PRIVATE riceport-ipc Riceport::State Riceport::WindowManager Riceport::Runtime Qt6::Gui shell32 dbghelp)
 
     add_executable(hyprctl app/hyprctl.cpp)
     target_compile_features(hyprctl PRIVATE cxx_std_20)
