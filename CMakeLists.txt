@@ -187,6 +187,11 @@ if (RICEPORT_WINDOW_MANAGER_TESTS)
         target_link_libraries(key_names_test PRIVATE Riceport::WindowPlatform Qt6::Test)
         add_test(NAME key_names_test COMMAND key_names_test)
 
+        add_executable(riceport-focus-window WIN32 test/focus_window.cpp)
+        set_target_properties(riceport-focus-window PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        target_compile_definitions(riceport-focus-window PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(riceport-focus-window PRIVATE user32 gdi32 shell32)
+
         add_executable(hypr_model_test test/hypr_model_test.cpp)
         set_target_properties(hypr_model_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         target_link_libraries(hypr_model_test PRIVATE Riceport::WindowManager Riceport::Runtime Qt6::Test)
