@@ -212,7 +212,7 @@ WindowRules::Kind WindowRules::kindOf(HWND hwnd) {
 		return pictureTitle().match(title).hasMatch() ? Kind::PictureInPicture : Kind::None;
 	}
 
-	auto sizable = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+	auto sizable = (appStyle(hwnd) & WS_THICKFRAME) != 0;
 	return sizable && showsFiles(hwnd) ? Kind::FileDialog : Kind::Dialog;
 }
 

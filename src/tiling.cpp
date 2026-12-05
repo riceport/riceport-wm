@@ -1582,7 +1582,7 @@ TilingManager::State TilingManager::stateOf(const Managed& m) const {
 	if (window->minimized()) return State::Hidden;
 	if (window->maximized() && !m.maximizedTile) return State::Suspended;
 
-	auto framed = captioned(window->hwnd()) && (GetWindowLongPtrW(window->hwnd(), GWL_STYLE) & WS_THICKFRAME) != 0;
+	auto framed = (appStyle(window->hwnd()) & (WS_CAPTION | WS_THICKFRAME)) == (WS_CAPTION | WS_THICKFRAME);
 	if (window->fullscreen() && !framed) {
 		if (m.layout == nullptr || m.target.isNull() || this->managedFrame(m) != m.target) {
 			return State::Suspended;
@@ -1598,7 +1598,7 @@ bool TilingManager::floatsByRule(const Managed& m) const {
 	auto* owner = GetWindow(hwnd, GW_OWNER);
 	if (owner != nullptr && IsWindowVisible(owner)) return true;
 
-	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	auto style = appStyle(hwnd);
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 
 	auto floatingEx = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME;
@@ -3103,7 +3103,7 @@ bool TilingManager::needsNativeFrameRefresh(Managed& m) {
 	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 	BOOL enabled = FALSE;
 	return !m.nativeFrameRefreshRequested && IsWindowVisible(hwnd) && !IsHungAppWindow(hwnd)
-	    && captioned(hwnd) && (style & WS_THICKFRAME) != 0
+	    && (style & (WS_CAPTION | WS_THICKFRAME)) == (WS_CAPTION | WS_THICKFRAME)
 	    && SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_NCRENDERING_ENABLED, &enabled, sizeof(enabled)))
 	    && enabled;
 }

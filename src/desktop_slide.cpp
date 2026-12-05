@@ -158,7 +158,7 @@ bool ownWindow(HWND hwnd) {
 
 bool ownAppWindow(HWND hwnd) {
 	if (!ownWindow(hwnd)) return false;
-	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	auto style = appStyle(hwnd);
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 	return (style & WS_THICKFRAME) != 0 && captioned(hwnd)
 	    && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0;

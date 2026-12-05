@@ -13,15 +13,15 @@ inline bool standardDialog(HWND hwnd) {
 
 inline bool parkable(HWND hwnd) {
 	if (GetAncestor(hwnd, GA_ROOT) != hwnd) return false;
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	const auto removed = reinterpret_cast<LONG_PTR>(GetPropW(hwnd, L"qs.notitle")) & (WS_CAPTION | WS_THICKFRAME); // NOLINT
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE) | removed;
 	const auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 	if ((style & (WS_CHILD | WS_MINIMIZE)) != 0) return false;
 	if ((exStyle & (WS_EX_TOPMOST | WS_EX_NOACTIVATE)) != 0) return false;
 	if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return false;
 	const auto owned = GetWindow(hwnd, GW_OWNER) != nullptr;
 	if ((style & WS_THICKFRAME) != 0) return !owned;
-	if (((style & WS_CAPTION) != WS_CAPTION && GetPropW(hwnd, L"qs.notitle") == nullptr) || GetWindowTextLengthW(hwnd) == 0)
-		return false;
+	if ((style & WS_CAPTION) != WS_CAPTION || GetWindowTextLengthW(hwnd) == 0) return false;
 	return !owned || standardDialog(hwnd);
 }
 

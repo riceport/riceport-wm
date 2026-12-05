@@ -191,7 +191,7 @@ HWND dragTarget(POINT point) {
 	if (hwnd == nullptr) return nullptr;
 	if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return nullptr;
 
-	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	auto style = appStyle(hwnd);
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 	if ((style & WS_CHILD) != 0) return nullptr;
 	if (isOwnProcessWindow(hwnd) && (exStyle & WS_EX_NOACTIVATE) != 0) return nullptr;
@@ -411,7 +411,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 	drag.requested = drag.origin;
 
 	auto maximized = IsZoomed(hwnd) != FALSE;
-	auto sizable = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) != 0;
+	auto sizable = (appStyle(hwnd) & WS_THICKFRAME) != 0;
 
 	qCDebug(logSuperDrag) << (resize ? "Resize" : "Move") << "drag of" << hwnd << "from" << point.x
 	                      << point.y << "maximized" << maximized << "sizable" << sizable;
@@ -772,7 +772,7 @@ bool isMotionCover(HWND hwnd) {
 
 bool shellAppWindow(HWND hwnd) {
 	if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return false;
-	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	auto style = appStyle(hwnd);
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 	return (style & WS_THICKFRAME) != 0 && captioned(hwnd)
 	    && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0;

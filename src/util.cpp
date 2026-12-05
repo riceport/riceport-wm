@@ -364,9 +364,12 @@ bool isRiceportProcess(DWORD pid) {
 	return shellExecutables[pid] = runsShellExecutable(pid);
 }
 
-bool captioned(HWND hwnd) {
-	return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION || GetPropW(hwnd, NO_TITLE_PROP) != nullptr;
+LONG_PTR appStyle(HWND hwnd) {
+	const auto removed = reinterpret_cast<LONG_PTR>(GetPropW(hwnd, NO_TITLE_PROP)) & (WS_CAPTION | WS_THICKFRAME); // NOLINT
+	return GetWindowLongPtrW(hwnd, GWL_STYLE) | removed;
 }
+
+bool captioned(HWND hwnd) { return (appStyle(hwnd) & WS_CAPTION) == WS_CAPTION; }
 
 bool isOwnProcessWindow(HWND hwnd) {
 	if (hwnd == nullptr) return false;

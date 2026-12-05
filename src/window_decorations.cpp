@@ -98,50 +98,51 @@ void refreshFrame(HWND hwnd) {
 	);
 }
 
-int titleHeight(HWND hwnd, LONG_PTR style) {
-	const auto dpi = GetDpiForWindow(hwnd);
+bool floating(HWND hwnd) {
+	return GetPropW(hwnd, L"qs.nomin") == nullptr && IsZoomed(hwnd) == FALSE && IsIconic(hwnd) == FALSE;
+}
+
+void fitFrame(HWND hwnd, LONG_PTR style) {
+	RECT client {};
+	POINT origin {};
+	if (!floating(hwnd) || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin)) {
+		refreshFrame(hwnd);
+		return;
+	}
+	OffsetRect(&client, origin.x, origin.y);
 	const auto exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-	const auto menu = GetMenu(hwnd) != nullptr;
-	RECT with {};
-	RECT without {};
-	if (!AdjustWindowRectExForDpi(&with, static_cast<DWORD>(style), menu, exStyle, dpi)) return 0;
-	if (!AdjustWindowRectExForDpi(&without, static_cast<DWORD>(style & ~WS_CAPTION), menu, exStyle, dpi)) return 0;
-	return std::max(0L, without.top - with.top);
+	if (!AdjustWindowRectExForDpi(&client, static_cast<DWORD>(style), GetMenu(hwnd) != nullptr, exStyle, GetDpiForWindow(hwnd))) {
+		refreshFrame(hwnd);
+		return;
+	}
+	SetWindowPos(
+	    hwnd, nullptr, client.left, client.top, client.right - client.left, client.bottom - client.top,
+	    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
+	);
+}
+
+bool drawsOwnTitle(HWND hwnd) {
+	RECT window {};
+	POINT client {};
+	if (!GetWindowRect(hwnd, &window) || !ClientToScreen(hwnd, &client)) return false;
+	return client.y - window.top < GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(hwnd)) / 2;
 }
 
 void stripTitle(HWND hwnd) {
 	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-	if ((style & WS_CAPTION) != WS_CAPTION) return;
-	const auto floating = GetPropW(hwnd, L"qs.nomin") == nullptr && IsZoomed(hwnd) == FALSE && IsIconic(hwnd) == FALSE;
-	const auto shift = floating ? titleHeight(hwnd, style) : 0;
-	SetPropW(hwnd, NO_TITLE_PROP, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(shift + 1))); // NOLINT
-	SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CAPTION);
-	RECT rect {};
-	if (shift > 0 && GetWindowRect(hwnd, &rect)) {
-		SetWindowPos(
-		    hwnd, nullptr, rect.left, rect.top + shift, rect.right - rect.left, rect.bottom - rect.top - shift,
-		    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
-		);
-	} else {
-		refreshFrame(hwnd);
-	}
+	if ((style & WS_CAPTION) != WS_CAPTION || drawsOwnTitle(hwnd)) return;
+	const auto removed = style & (WS_CAPTION | WS_THICKFRAME);
+	SetPropW(hwnd, NO_TITLE_PROP, reinterpret_cast<HANDLE>(removed)); // NOLINT
+	SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~removed);
+	fitFrame(hwnd, style & ~removed);
 }
 
 void giveTitleBack(HWND hwnd) {
-	const auto mark = reinterpret_cast<INT_PTR>(RemovePropW(hwnd, NO_TITLE_PROP)); // NOLINT
-	if (mark == 0) return;
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-	if ((style & WS_CAPTION) == 0) SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CAPTION);
-	const auto shift = static_cast<int>(mark - 1);
-	RECT rect {};
-	if (shift > 0 && GetWindowRect(hwnd, &rect)) {
-		SetWindowPos(
-		    hwnd, nullptr, rect.left, rect.top - shift, rect.right - rect.left, rect.bottom - rect.top + shift,
-		    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
-		);
-	} else {
-		refreshFrame(hwnd);
-	}
+	const auto removed = reinterpret_cast<LONG_PTR>(RemovePropW(hwnd, NO_TITLE_PROP)) & (WS_CAPTION | WS_THICKFRAME); // NOLINT
+	if (removed == 0) return;
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE) | removed;
+	SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+	fitFrame(hwnd, style);
 }
 
 } // namespace
