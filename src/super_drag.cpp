@@ -196,7 +196,7 @@ HWND dragTarget(POINT point) {
 	if ((style & WS_CHILD) != 0) return nullptr;
 	if (isOwnProcessWindow(hwnd) && (exStyle & WS_EX_NOACTIVATE) != 0) return nullptr;
 
-	auto caption = (style & WS_CAPTION) == WS_CAPTION;
+	auto caption = captioned(hwnd);
 	if (!caption && (style & WS_THICKFRAME) == 0) return nullptr;
 	if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return nullptr;
 
@@ -774,7 +774,7 @@ bool shellAppWindow(HWND hwnd) {
 	if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return false;
 	auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-	return (style & WS_THICKFRAME) != 0 && (style & WS_CAPTION) == WS_CAPTION
+	return (style & WS_THICKFRAME) != 0 && captioned(hwnd)
 	    && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0;
 }
 } // namespace

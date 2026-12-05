@@ -20,7 +20,8 @@ inline bool parkable(HWND hwnd) {
 	if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return false;
 	const auto owned = GetWindow(hwnd, GW_OWNER) != nullptr;
 	if ((style & WS_THICKFRAME) != 0) return !owned;
-	if ((style & WS_CAPTION) != WS_CAPTION || GetWindowTextLengthW(hwnd) == 0) return false;
+	if (((style & WS_CAPTION) != WS_CAPTION && GetPropW(hwnd, L"qs.notitle") == nullptr) || GetWindowTextLengthW(hwnd) == 0)
+		return false;
 	return !owned || standardDialog(hwnd);
 }
 

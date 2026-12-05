@@ -94,7 +94,7 @@ void setCorner(HWND hwnd, DWM_WINDOW_CORNER_PREFERENCE corner) {
 }
 
 bool squareByDefault(HWND hwnd) {
-	if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+	if (captioned(hwnd)) return false;
 	auto corner = DWM_WINDOW_CORNER_PREFERENCE {};
 	auto hr = DwmGetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
 	return SUCCEEDED(hr) && corner == DWMWCP_DEFAULT;

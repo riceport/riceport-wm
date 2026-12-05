@@ -22,8 +22,7 @@ HWND focusedDialog() {
 	auto* hwnd = GetAncestor(GetForegroundWindow(), GA_ROOT);
 	if (hwnd == nullptr || isOwnProcessWindow(hwnd)) return nullptr;
 	auto* owner = GetWindow(hwnd, GW_OWNER);
-	auto captioned = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
-	return owner != nullptr && captioned ? hwnd : nullptr;
+	return owner != nullptr && captioned(hwnd) ? hwnd : nullptr;
 }
 }
 

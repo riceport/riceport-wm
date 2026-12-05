@@ -1582,8 +1582,7 @@ TilingManager::State TilingManager::stateOf(const Managed& m) const {
 	if (window->minimized()) return State::Hidden;
 	if (window->maximized() && !m.maximizedTile) return State::Suspended;
 
-	auto framed = (GetWindowLongPtrW(window->hwnd(), GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME))
-	           == (WS_CAPTION | WS_THICKFRAME);
+	auto framed = captioned(window->hwnd()) && (GetWindowLongPtrW(window->hwnd(), GWL_STYLE) & WS_THICKFRAME) != 0;
 	if (window->fullscreen() && !framed) {
 		if (m.layout == nullptr || m.target.isNull() || this->managedFrame(m) != m.target) {
 			return State::Suspended;
@@ -1820,7 +1819,7 @@ bool TilingManager::ignoreMaximize(Managed& m) {
 	auto* window = m.window;
 	auto* hwnd = window->hwnd();
 	if (!window->maximized() || window->minimized() || m.stuck() || m.maximizedTile || m.maximizePending
-	    || !startup::settled() || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
+	    || !startup::settled() || !captioned(hwnd))
 		return false;
 	const auto now = QDateTime::currentMSecsSinceEpoch();
 	if (now - m.unmaximizedAt > UNMAXIMIZE_RESET_MS) m.unmaximized = 0;
@@ -3104,7 +3103,7 @@ bool TilingManager::needsNativeFrameRefresh(Managed& m) {
 	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 	BOOL enabled = FALSE;
 	return !m.nativeFrameRefreshRequested && IsWindowVisible(hwnd) && !IsHungAppWindow(hwnd)
-	    && (style & (WS_CAPTION | WS_THICKFRAME)) == (WS_CAPTION | WS_THICKFRAME)
+	    && captioned(hwnd) && (style & WS_THICKFRAME) != 0
 	    && SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_NCRENDERING_ENABLED, &enabled, sizeof(enabled)))
 	    && enabled;
 }
@@ -3269,7 +3268,7 @@ bool looseFloating(HWND hwnd) {
 	DWORD cloaked = 0;
 	DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
 	if (cloaked != 0) return false;
-	if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return false;
+	if (!captioned(hwnd)) return false;
 	RECT rect {};
 	if (!GetWindowRect(hwnd, &rect)) return false;
 	auto width = rect.right - rect.left;

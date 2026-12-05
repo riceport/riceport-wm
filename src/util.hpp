@@ -66,6 +66,8 @@ void runCrashRestorers();
 void setShellProcess(DWORD pid);
 [[nodiscard]] bool isRiceportProcess(DWORD pid);
 [[nodiscard]] bool isOwnProcessWindow(HWND hwnd);
+inline constexpr auto NO_TITLE_PROP = L"qs.notitle";
+[[nodiscard]] bool captioned(HWND hwnd);
 [[nodiscard]] bool isMoreElevated(HWND hwnd);
 [[nodiscard]] bool isProcessElevated(DWORD pid);
 

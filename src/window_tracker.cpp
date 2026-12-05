@@ -570,7 +570,7 @@ void TrackedWindow::setMaximized(bool maximized) {
 }
 
 bool TrackedWindow::borderlessFullscreen() const {
-	return this->fullscreen() && (GetWindowLongPtrW(this->mHwnd, GWL_STYLE) & WS_CAPTION) == 0;
+	return this->fullscreen() && !captioned(this->mHwnd);
 }
 
 void TrackedWindow::setFullscreen(bool fullscreen) {
@@ -1028,7 +1028,7 @@ namespace {
 bool isDialog(HWND hwnd) {
 	auto* owner = GetWindow(hwnd, GW_OWNER);
 	if (owner == nullptr || !IsWindowVisible(owner) || isOwnProcessWindow(owner)) return false;
-	if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return false;
+	if (!captioned(hwnd)) return false;
 	constexpr auto passive = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
 	return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & passive) == 0;
 }

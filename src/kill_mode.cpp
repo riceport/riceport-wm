@@ -51,7 +51,7 @@ bool hasOtherWindows(HWND hwnd, DWORD pid) {
 	    [](HWND other, LPARAM param) -> BOOL {
 		    auto* search = reinterpret_cast<Search*>(param);
 		    if (other == search->skip || !IsWindowVisible(other) || GetWindow(other, GW_OWNER) != nullptr) return TRUE;
-		    if ((GetWindowLongPtrW(other, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return TRUE;
+		    if (!captioned(other)) return TRUE;
 		    DWORD pid = 0;
 		    GetWindowThreadProcessId(other, &pid);
 		    search->found = pid == search->pid;

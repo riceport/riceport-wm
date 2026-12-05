@@ -1680,7 +1680,7 @@ QList<HWND> Scene::floatingWindows(HWND cover) const {
 		if (special != Scratchpad::holds(window)) continue;
 		auto* owner = GetWindow(hwnd, GW_OWNER);
 		const auto dialog = owner != nullptr && tracker->windowFor(GetAncestor(owner, GA_ROOTOWNER)) != nullptr
-		                 && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+		                 && captioned(hwnd);
 		if (window == nullptr && !dialog) continue;
 		if (frame(hwnd).intersects(this->visibleWork)) windows.prepend(hwnd);
 	}

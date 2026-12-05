@@ -625,9 +625,9 @@ void Scratchpad::onForeground(HWND hwnd) {
 		return;
 	}
 	if (isOwnProcessWindow(hwnd) || WindowTracker::instance()->windowFor(hwnd) != nullptr) return;
-	auto captioned = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+	auto titled = captioned(hwnd);
 	auto topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-	if (!captioned || topmost || IsZoomed(hwnd) || !IsWindowVisible(hwnd)) return;
+	if (!titled || topmost || IsZoomed(hwnd) || !IsWindowVisible(hwnd)) return;
 
 	this->lifted.insert(hwnd);
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;

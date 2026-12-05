@@ -125,7 +125,7 @@ QRect visibleFrame(HWND hwnd) {
 }
 
 bool isDialogOfTracked(HWND hwnd) {
-	if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return false;
+	if (!captioned(hwnd)) return false;
 	auto* owner = GetWindow(hwnd, GW_OWNER);
 	return owner != nullptr
 	    && WindowTracker::instance()->windowFor(GetAncestor(owner, GA_ROOTOWNER)) != nullptr;

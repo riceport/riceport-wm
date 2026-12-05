@@ -1,4 +1,5 @@
 #include "window_decorations.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -24,7 +25,6 @@ namespace {
 constexpr DWORD WINDOWS_11_BUILD = 22000;
 constexpr std::size_t CRASH_SLOTS = 512;
 constexpr auto LAYERED_MARK = L"RiceportAddedLayered";
-constexpr auto NO_TITLE_MARK = L"qs.notitle";
 
 std::array<std::atomic<HWND>, CRASH_SLOTS> gSlots {};        // NOLINT
 std::array<std::atomic<HWND>, CRASH_SLOTS> gLayeredSlots {}; // NOLINT
@@ -98,13 +98,50 @@ void refreshFrame(HWND hwnd) {
 	);
 }
 
-void giveTitleBack(HWND hwnd) {
-	RemovePropW(hwnd, NO_TITLE_MARK);
-	refreshFrame(hwnd);
+int titleHeight(HWND hwnd, LONG_PTR style) {
+	const auto dpi = GetDpiForWindow(hwnd);
+	const auto exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+	const auto menu = GetMenu(hwnd) != nullptr;
+	RECT with {};
+	RECT without {};
+	if (!AdjustWindowRectExForDpi(&with, static_cast<DWORD>(style), menu, exStyle, dpi)) return 0;
+	if (!AdjustWindowRectExForDpi(&without, static_cast<DWORD>(style & ~WS_CAPTION), menu, exStyle, dpi)) return 0;
+	return std::max(0L, without.top - with.top);
 }
 
-bool titled(HWND hwnd) {
-	return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && GetMenu(hwnd) == nullptr;
+void stripTitle(HWND hwnd) {
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	if ((style & WS_CAPTION) != WS_CAPTION) return;
+	const auto floating = GetPropW(hwnd, L"qs.nomin") == nullptr && IsZoomed(hwnd) == FALSE && IsIconic(hwnd) == FALSE;
+	const auto shift = floating ? titleHeight(hwnd, style) : 0;
+	SetPropW(hwnd, NO_TITLE_PROP, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(shift + 1))); // NOLINT
+	SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_CAPTION);
+	RECT rect {};
+	if (shift > 0 && GetWindowRect(hwnd, &rect)) {
+		SetWindowPos(
+		    hwnd, nullptr, rect.left, rect.top + shift, rect.right - rect.left, rect.bottom - rect.top - shift,
+		    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
+		);
+	} else {
+		refreshFrame(hwnd);
+	}
+}
+
+void giveTitleBack(HWND hwnd) {
+	const auto mark = reinterpret_cast<INT_PTR>(RemovePropW(hwnd, NO_TITLE_PROP)); // NOLINT
+	if (mark == 0) return;
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	if ((style & WS_CAPTION) == 0) SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CAPTION);
+	const auto shift = static_cast<int>(mark - 1);
+	RECT rect {};
+	if (shift > 0 && GetWindowRect(hwnd, &rect)) {
+		SetWindowPos(
+		    hwnd, nullptr, rect.left, rect.top - shift, rect.right - rect.left, rect.bottom - rect.top + shift,
+		    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
+		);
+	} else {
+		refreshFrame(hwnd);
+	}
 }
 
 } // namespace
@@ -147,7 +184,7 @@ void DecorationManager::restoreForCrash() {
 		if (hwnd == nullptr || !reachable(hwnd)) continue;
 		if (borders) setBorder(hwnd, DWMWA_COLOR_DEFAULT);
 		if (corners) setCorner(hwnd, DWMWCP_DEFAULT);
-		if (titles && GetPropW(hwnd, NO_TITLE_MARK) != nullptr) giveTitleBack(hwnd);
+		if (titles) giveTitleBack(hwnd);
 	}
 
 	if (!opacity) return;
@@ -457,10 +494,12 @@ void DecorationManager::apply(TrackedWindow* window) {
 		DecorationManager::restoreOpacity(hwnd, state);
 	}
 
-	auto untitled = !this->mTitleBars && titled(hwnd) && !window->isUwpFrame();
-	if (untitled && !state.title) {
-		SetPropW(hwnd, NO_TITLE_MARK, reinterpret_cast<HANDLE>(1));
-		refreshFrame(hwnd);
+	auto untitled = !this->mTitleBars && !window->isUwpFrame();
+	if (untitled && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
+		if (state.title) RemovePropW(hwnd, NO_TITLE_PROP);
+		stripTitle(hwnd);
+		state.title = GetPropW(hwnd, NO_TITLE_PROP) != nullptr;
+	} else if (untitled && !state.title && GetPropW(hwnd, NO_TITLE_PROP) != nullptr) {
 		state.title = true;
 	} else if (!untitled && state.title) {
 		giveTitleBack(hwnd);
@@ -506,7 +545,7 @@ void DecorationManager::watch(TrackedWindow* window) {
 	if (window == nullptr || this->watched.contains(window)) return;
 
 	auto reapply = [this, window]() {
-		if (this->running && this->opacityOverriding()) this->apply(window);
+		if (this->running && (this->opacityOverriding() || !this->mTitleBars)) this->apply(window);
 	};
 	this->watched.insert(
 	    window,

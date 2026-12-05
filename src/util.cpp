@@ -364,6 +364,10 @@ bool isRiceportProcess(DWORD pid) {
 	return shellExecutables[pid] = runsShellExecutable(pid);
 }
 
+bool captioned(HWND hwnd) {
+	return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION || GetPropW(hwnd, NO_TITLE_PROP) != nullptr;
+}
+
 bool isOwnProcessWindow(HWND hwnd) {
 	if (hwnd == nullptr) return false;
 	DWORD pid = 0;
