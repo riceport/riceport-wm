@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Network CorePrivate)
 
-add_library(riceport-window-layout STATIC src/tiling_layout.cpp)
+add_library(riceport-window-layout STATIC src/tiling_layout.cpp src/focus_model.cpp)
 add_library(Riceport::WindowLayout ALIAS riceport-window-layout)
 target_compile_features(riceport-window-layout PUBLIC cxx_std_20)
 target_include_directories(riceport-window-layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -152,7 +152,7 @@ option(RICEPORT_WINDOW_MANAGER_TESTS "Build the window layout tests" ${PROJECT_I
 if (RICEPORT_WINDOW_MANAGER_TESTS)
     enable_testing()
     find_package(Qt6 6.11 REQUIRED COMPONENTS Test)
-    foreach(test_name IN ITEMS tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test touchpad_swipe_test layer_plan_test hypr_window_rules_test)
+    foreach(test_name IN ITEMS focus_model_test tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test touchpad_swipe_test layer_plan_test hypr_window_rules_test)
         add_executable(${test_name} "test/${test_name}.cpp")
         set_target_properties(${test_name} PROPERTIES
             AUTOMOC ON
