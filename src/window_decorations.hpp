@@ -53,6 +53,7 @@ public:
 	[[nodiscard]] bool opacityOverriding() const;
 	[[nodiscard]] bool fadesOpacity(HWND hwnd) const;
 	void fadeTo(HWND hwnd, const DimLevel& level);
+	[[nodiscard]] static DimLevel opacityOf(HWND hwnd);
 
 signals:
 	void bordersChanged();

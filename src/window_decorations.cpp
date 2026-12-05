@@ -1,5 +1,7 @@
 #include "window_decorations.hpp"
 #include <algorithm>
+#include <mutex>
+#include <unordered_map>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -324,6 +326,23 @@ BYTE DecorationManager::windowAlpha(HWND hwnd) const {
 	return found != this->applied.constEnd() && found->opacity ? found->alpha : BYTE(255);
 }
 
+namespace {
+std::mutex gOpacityMutex;                         // NOLINT
+std::unordered_map<HWND, DimLevel> gOpacityShown; // NOLINT
+
+void publishOpacity(HWND hwnd, const DimLevel& level) {
+	auto lock = std::lock_guard(gOpacityMutex);
+	if (level.from == 1.0f && level.to == 1.0f) gOpacityShown.erase(hwnd);
+	else gOpacityShown[hwnd] = level;
+}
+} // namespace
+
+DimLevel DecorationManager::opacityOf(HWND hwnd) {
+	auto lock = std::lock_guard(gOpacityMutex);
+	const auto found = gOpacityShown.find(hwnd);
+	return found == gOpacityShown.end() ? DimLevel {.from = 1.0f, .to = 1.0f} : found->second;
+}
+
 void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
 	const auto goal = static_cast<float>(alpha) / 255;
 	const auto existing = this->fades.constFind(hwnd);
@@ -336,7 +355,9 @@ void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
 	}
 	if (existing == this->fades.constEnd() && state.alpha == alpha) return;
 	const auto from = existing != this->fades.constEnd() ? existing->now() : static_cast<float>(state.alpha) / 255;
-	this->fades.insert(hwnd, DimLevel {.from = from, .to = goal, .start = dimNowMs()});
+	const auto level = DimLevel {.from = from, .to = goal, .start = dimNowMs()};
+	this->fades.insert(hwnd, level);
+	publishOpacity(hwnd, level);
 	if (!this->fadeTimer.isActive()) this->fadeTimer.start();
 }
 
@@ -352,6 +373,7 @@ void DecorationManager::fadeTo(HWND hwnd, const DimLevel& level) {
 	const auto found = this->applied.constFind(hwnd);
 	if (found == this->applied.constEnd() || !found->addedLayered || !found->opacity || !this->fadesOpacity(hwnd)) return;
 	this->fades.insert(hwnd, level);
+	publishOpacity(hwnd, level);
 	if (!this->fadeTimer.isActive()) this->fadeTimer.start();
 }
 
@@ -369,6 +391,8 @@ void DecorationManager::stepFades() {
 			state->opacity = true;
 		}
 		if (it->finished()) {
+			const auto settled = static_cast<float>(alpha) / 255;
+			publishOpacity(hwnd, DimLevel {.from = settled, .to = settled});
 			if (alpha == 255) DecorationManager::restoreOpacity(hwnd, *state);
 			it = this->fades.erase(it);
 		} else {
@@ -675,6 +699,7 @@ void DecorationManager::restoreOpacity(HWND hwnd, Applied& state) {
 	state.opacity = false;
 	state.addedLayered = false;
 	state.alpha = 255;
+	publishOpacity(hwnd, DimLevel {.from = 1.0f, .to = 1.0f});
 }
 
 void DecorationManager::onActiveWindowChanged() {

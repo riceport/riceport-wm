@@ -1,4 +1,5 @@
 #include "scratchpad.hpp"
+#include "window_decorations.hpp"
 #include "elevated_helper/client.hpp"
 #include <algorithm>
 #include <array>
@@ -864,7 +865,7 @@ void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, do
 		auto dest = thumb.frame.translated(-origin).translated(0, shift);
 		props.rcDestination =
 		    {dest.left(), dest.top(), dest.left() + dest.width(), dest.top() + dest.height()};
-		props.opacity = 255;
+		props.opacity = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(thumb.hwnd).now() * 255), 26L, 255L));
 		props.fVisible = TRUE;
 		props.fSourceClientAreaOnly = FALSE;
 		DwmUpdateThumbnailProperties(thumb.thumbnail, &props);
