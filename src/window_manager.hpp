@@ -36,6 +36,7 @@ public:
 	void prepareWarp(qsizetype desktop, bool fromActive = false);
 	void warpToActive();
 	void expectFocus(qsizetype desktop);
+	void expectSwitchFocus(qsizetype desktop);
 
 signals:
 	void backAndForthChanged();

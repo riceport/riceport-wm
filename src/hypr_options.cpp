@@ -14,6 +14,7 @@
 #include "inactive_dim.hpp"
 #include "tiling.hpp"
 #include "window_decorations.hpp"
+#include "focus_shadow.hpp"
 
 namespace qs::windows::hypr {
 
@@ -67,10 +68,24 @@ QHash<QString, Option>& options() {
 		add("master:orientation", Kind::String, "left", [t](const QVariant& v) { t->setMasterOrientation(v.toString()); }, [t] { return QVariant(t->masterOrientation()); });
 		add("master:mfact", Kind::Float, 0.55, [t](const QVariant& v) { t->setMasterFactor(v.toDouble()); }, [t] { return QVariant(t->masterFactor()); });
 		add("input:kb_layout", Kind::String, "us");
-		add("input:follow_mouse", Kind::Int, 1);
+		auto focus = [](auto change) {
+			return [change](const QVariant& v) {
+				auto options = FocusShadow::instance()->options();
+				change(options, v);
+				FocusShadow::instance()->setOptions(options);
+			};
+		};
+		add("input:follow_mouse", Kind::Int, 1, focus([](FocusOptions& o, const QVariant& v) { o.followMouse = v.toInt(); }));
+		add("input:follow_mouse_threshold", Kind::Float, 0.0, focus([](FocusOptions& o, const QVariant& v) { o.followMouseThreshold = v.toDouble(); }));
+		add("input:mouse_refocus", Kind::Bool, true, focus([](FocusOptions& o, const QVariant& v) { o.mouseRefocus = v.toBool(); }));
+		add("input:float_switch_override_focus", Kind::Int, 1, focus([](FocusOptions& o, const QVariant& v) { o.floatSwitchOverrideFocus = v.toInt(); }));
+		add("input:focus_on_close", Kind::Int, 0, focus([](FocusOptions& o, const QVariant& v) { o.focusOnClose = v.toInt(); }));
+		add("input:special_fallthrough", Kind::Bool, false, focus([](FocusOptions& o, const QVariant& v) { o.specialFallthrough = v.toBool(); }));
+		add("misc:focus_on_activate", Kind::Bool, false, focus([](FocusOptions& o, const QVariant& v) { o.focusOnActivate = v.toBool(); }));
+		add("misc:on_focus_under_fullscreen", Kind::Int, 2, focus([](FocusOptions& o, const QVariant& v) { o.onFocusUnderFullscreen = v.toInt(); }));
 		add("misc:vfr", Kind::Bool, true);
 		add("misc:vrr", Kind::Int, 0);
-		add("cursor:no_warps", Kind::Bool, false);
+		add("cursor:no_warps", Kind::Bool, false, focus([](FocusOptions& o, const QVariant& v) { o.noWarps = v.toBool(); }));
 		add("binds:workspace_back_and_forth", Kind::Bool, false);
 		return o;
 	}();

@@ -264,8 +264,17 @@ void runLauncher(std::function<void()> task) {
 	});
 }
 
+namespace {
+std::atomic<HWND> gRequestHwnd = nullptr; // NOLINT
+std::atomic<ULONGLONG> gRequestAt = 0;    // NOLINT
+} // namespace
+
+ForegroundRequest lastForegroundRequest() { return {.hwnd = gRequestHwnd.load(), .at = gRequestAt.load()}; }
+
 bool forceForegroundWindow(HWND hwnd) {
 	if (hwnd == nullptr) return false;
+	gRequestHwnd.store(GetAncestor(hwnd, GA_ROOT));
+	gRequestAt.store(GetTickCount64());
 	if (GetForegroundWindow() == hwnd) return true;
 	if (SetForegroundWindow(hwnd)) return true;
 

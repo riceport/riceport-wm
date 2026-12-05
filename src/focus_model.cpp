@@ -216,6 +216,13 @@ void FocusModel::clicked(FocusId hovered) {
 }
 
 void FocusModel::workspaceShown(const QString& workspace, FocusId underCursor) {
+	if (this->mFocused != 0 && this->mFocusedLayer == 0) {
+		const auto facts = this->world.facts(this->mFocused);
+		if (facts.exists && facts.mapped && !facts.pinned && facts.workspace == workspace) {
+			this->mLastFocused.insert(workspace, this->mFocused);
+			return;
+		}
+	}
 	const auto candidate = this->candidateFor(workspace, underCursor);
 	if (candidate != 0) this->fullFocus(candidate);
 	else this->clear();

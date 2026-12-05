@@ -1,0 +1,468 @@
+#include "focus_shadow.hpp"
+
+#include <functional>
+
+#include <qdatetime.h>
+#include <qdir.h>
+#include <qlogging.h>
+#include <qloggingcategory.h>
+#include <qpointer.h>
+
+#include "desktop_slide.hpp"
+#include "key_input.hpp"
+#include "scratchpad.hpp"
+#include "tiling.hpp"
+#include "util.hpp"
+#include "virtual_desktops.hpp"
+#include "window_tracker.hpp"
+
+namespace qs::windows {
+
+namespace {
+
+Q_LOGGING_CATEGORY(logShadow, "riceport.wm.focus.shadow", QtInfoMsg);
+
+constexpr int SETTLE_MS = 600;
+constexpr DWORD CLICK_MS = 1500;
+constexpr DWORD KEY_MS = 1000;
+constexpr ULONGLONG REQUEST_MS = 2000;
+constexpr ULONGLONG ACTIVATION_REPEAT_MS = 1500;
+constexpr qsizetype TITLE_CHARS = 40;
+constexpr int WORKSPACE_POLL_MS = 30;
+constexpr int WORKSPACE_MAX_WAITS = 60;
+constexpr int WORKSPACE_VERIFY_MS = 150;
+constexpr auto PLACEHOLDER_CLASS = L"RiceportFocusPlaceholder";
+
+LRESULT CALLBACK placeholderProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+	return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+HWND root(HWND hwnd) { return hwnd == nullptr ? nullptr : GetAncestor(hwnd, GA_ROOT); }
+
+HWND toHwnd(FocusId id) { return reinterpret_cast<HWND>(static_cast<quintptr>(id)); } // NOLINT(performance-no-int-to-ptr)
+FocusId toId(HWND hwnd) { return static_cast<FocusId>(reinterpret_cast<quintptr>(hwnd)); }
+
+QString className(HWND hwnd) {
+	wchar_t name[128] {};
+	GetClassNameW(hwnd, name, static_cast<int>(std::size(name)));
+	return QString::fromWCharArray(name);
+}
+
+QString effectText(const FocusEffect& effect, const std::function<QString(HWND)>& label) {
+	const auto window = toHwnd(effect.window);
+	switch (effect.kind) {
+	case FocusEffect::Kind::Focus: return QStringLiteral("enfocar ") + label(window);
+	case FocusEffect::Kind::FocusLayer: return QStringLiteral("enfocar capa ") + label(window);
+	case FocusEffect::Kind::Clear: return QStringLiteral("dejar sin foco");
+	case FocusEffect::Kind::Raise: return QStringLiteral("subir ") + label(window);
+	case FocusEffect::Kind::WarpCursor: return QStringLiteral("mover el cursor a ") + label(window);
+	case FocusEffect::Kind::SwitchWorkspace:
+		return QStringLiteral("!! CAMBIARÍA AL ESCRITORIO ") + effect.workspace + QStringLiteral(" por ") + label(window);
+	case FocusEffect::Kind::CloseSpecial: return QStringLiteral("!! CERRARÍA EL ESPECIAL ") + effect.workspace;
+	case FocusEffect::Kind::ExitFullscreen: return QStringLiteral("quitar pantalla completa a ") + label(window);
+	case FocusEffect::Kind::TakeFullscreen: return QStringLiteral("pasar pantalla completa a ") + label(window);
+	case FocusEffect::Kind::Urgent: return QStringLiteral("marcar urgente ") + label(window);
+	}
+	return {};
+}
+
+} // namespace
+
+FocusShadow* FocusShadow::instance() {
+	static auto* shadow = new FocusShadow(); // NOLINT
+	return shadow;
+}
+
+FocusShadow::FocusShadow() {
+	this->settleTimer.setSingleShot(true);
+	this->settleTimer.setInterval(SETTLE_MS);
+	QObject::connect(&this->settleTimer, &QTimer::timeout, this, &FocusShadow::settle);
+	this->workspaceTimer.setSingleShot(true);
+	this->workspaceTimer.setInterval(WORKSPACE_POLL_MS);
+	QObject::connect(&this->workspaceTimer, &QTimer::timeout, this, &FocusShadow::waitForWorkspace);
+}
+
+void FocusShadow::start() {
+	if (this->mRunning || qEnvironmentVariable("RICEPORT_FOCUS_SHADOW") == QStringLiteral("0")) return;
+	this->mRunning = true;
+	this->mDriveWorkspace = qEnvironmentVariable("RICEPORT_FOCUS_WORKSPACE") != QStringLiteral("0");
+
+	const auto base = qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs");
+	QDir().mkpath(base);
+	this->file.setFileName(
+	    base + QStringLiteral("/foco-sombra-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))
+	    + QStringLiteral(".log")
+	);
+	if (!this->file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+		qCWarning(logShadow) << "Cannot write" << this->file.fileName();
+	}
+
+	auto* tracker = WindowTracker::instance();
+	for (auto* window: tracker->windows()) this->model.mapped(toId(window->hwnd()), true);
+	this->model.takeEffects();
+	if (auto* window = tracker->windowFor(root(GetForegroundWindow()))) {
+		this->model.foregroundTaken(toId(window->hwnd()));
+		this->model.takeEffects();
+	}
+
+	QObject::connect(tracker, &WindowTracker::windowAdded, this, &FocusShadow::onAdded);
+	QObject::connect(tracker, &WindowTracker::windowRemoved, this, &FocusShadow::onRemoved);
+	QObject::connect(tracker, &WindowTracker::foregroundChanged, this, [this](HWND hwnd, quint32) {
+		this->onForeground(hwnd);
+	});
+	QObject::connect(VirtualDesktops::instance(), &VirtualDesktops::currentChanged, this, &FocusShadow::onWorkspaceShown);
+	QObject::connect(Scratchpad::instance(), &Scratchpad::shownChanged, this, &FocusShadow::onSpecialChanged);
+
+	this->write(
+	    QStringLiteral("Modo sombra del foco: solo observa. Escritorio %1, %2 ventanas, foco del modelo: %3")
+	        .arg(this->activeWorkspace())
+	        .arg(tracker->windows().size())
+	        .arg(this->label(toHwnd(this->model.focused())))
+	);
+	qCInfo(logShadow) << "Focus shadow writing to" << this->file.fileName();
+}
+
+void FocusShadow::setOptions(const FocusOptions& options) { this->model.setOptions(options); }
+
+void FocusShadow::write(const QString& line) {
+	if (!this->file.isOpen()) return;
+	const auto text = QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz")) + QStringLiteral("  ") + line
+	                + QLatin1Char('\n');
+	this->file.write(text.toUtf8());
+	this->file.flush();
+}
+
+QString FocusShadow::label(HWND hwnd) const {
+	if (hwnd == nullptr) return QStringLiteral("(nada)");
+	if (auto* window = WindowTracker::instance()->windowFor(hwnd)) {
+		auto title = window->title();
+		if (title.size() > TITLE_CHARS) title = title.left(TITLE_CHARS) + QStringLiteral("…");
+		const auto text = QStringLiteral("%1 «%2» [%3 esc %4]")
+		                      .arg(window->appId(), title)
+		                      .arg(reinterpret_cast<quintptr>(hwnd), 0, 16)
+		                      .arg(this->workspaceOf(window));
+		this->labels.insert(hwnd, text);
+		return text;
+	}
+	if (auto it = this->labels.constFind(hwnd); it != this->labels.cend()) return *it + QStringLiteral(" (cerrada)");
+	return QStringLiteral("%1 [%2]").arg(className(hwnd)).arg(reinterpret_cast<quintptr>(hwnd), 0, 16);
+}
+
+QString FocusShadow::workspaceOf(const TrackedWindow* window) const {
+	if (Scratchpad::holds(window)) return QStringLiteral("special:") + Scratchpad::instance()->nameOf(window);
+	const auto desktop = window->desktop();
+	return desktop >= 0 ? QString::number(desktop + 1) : this->activeWorkspace();
+}
+
+FocusFacts FocusShadow::liveFacts(const TrackedWindow* window) const {
+	auto* tiling = TilingManager::active();
+	return {
+	    .exists = true,
+	    .mapped = !window->minimized() && IsWindowVisible(window->hwnd()) != FALSE,
+	    .floating = tiling == nullptr || !tiling->isTiled(const_cast<TrackedWindow*>(window)), // NOLINT
+	    .pinned = window->desktop() < 0 && !Scratchpad::holds(window),
+	    .workspace = this->workspaceOf(window),
+	};
+}
+
+FocusFacts FocusShadow::facts(FocusId id) const {
+	if (id == 0) return {};
+	const auto hwnd = toHwnd(id);
+	if (hwnd == this->dying) return this->dyingFacts;
+	auto* window = WindowTracker::instance()->windowFor(hwnd);
+	return window == nullptr ? FocusFacts {} : this->liveFacts(window);
+}
+
+QString FocusShadow::activeWorkspace() const {
+	return QString::number(VirtualDesktops::instance()->currentIndex() + 1);
+}
+
+QString FocusShadow::activeSpecial() const {
+	auto* scratchpad = Scratchpad::instance();
+	return scratchpad->shown() ? QStringLiteral("special:") + scratchpad->activeName() : QString();
+}
+
+FocusId FocusShadow::fullscreenOn(const QString& workspace) const {
+	for (auto* window: WindowTracker::instance()->windows()) {
+		if (window->hwnd() != this->dying && window->fullscreen() && this->workspaceOf(window) == workspace) {
+			return toId(window->hwnd());
+		}
+	}
+	return 0;
+}
+
+bool FocusShadow::workspaceEmpty(const QString& workspace) const {
+	for (auto* window: WindowTracker::instance()->windows()) {
+		if (window->hwnd() == this->dying || window->minimized()) continue;
+		if (this->workspaceOf(window) == workspace) return false;
+	}
+	return true;
+}
+
+FocusId FocusShadow::underCursor() const {
+	POINT cursor {};
+	if (!GetCursorPos(&cursor)) return 0;
+	auto* window = WindowTracker::instance()->windowFor(root(WindowFromPoint(cursor)));
+	return window == nullptr || window->hwnd() == this->dying ? 0 : toId(window->hwnd());
+}
+
+FocusId FocusShadow::historyCandidate(FocusId closing, const QString& workspace) const {
+	const auto& history = this->model.history();
+	for (auto i = history.size() - 1; i >= 0; --i) {
+		const auto id = history[i];
+		if (id == closing) continue;
+		const auto facts = this->facts(id);
+		if (facts.exists && facts.mapped && facts.workspace == workspace) return id;
+	}
+	return 0;
+}
+
+bool FocusShadow::clickedOn(HWND hwnd) const {
+	const auto at = keys::lastClickTime();
+	if (at == 0 || GetTickCount() - at > CLICK_MS) return false;
+	auto* clicked = root(WindowFromPoint(keys::lastClickPoint()));
+	return clicked == hwnd || (clicked != nullptr && GetAncestor(clicked, GA_ROOTOWNER) == hwnd);
+}
+
+void FocusShadow::report(const QString& cause) {
+	const auto effects = this->model.takeEffects();
+	QStringList parts;
+	for (const auto& effect: effects) parts.append(effectText(effect, [this](HWND hwnd) { return this->label(hwnd); }));
+	this->write(cause + QStringLiteral(" → modelo: ") + (parts.isEmpty() ? QStringLiteral("nada") : parts.join(QStringLiteral("; "))));
+	this->settleTimer.start();
+}
+
+void FocusShadow::onAdded(TrackedWindow* window) {
+	const auto hwnd = window->hwnd();
+	if (window->preexisting()) {
+		this->model.mapped(toId(hwnd), true);
+		this->model.takeEffects();
+		return;
+	}
+	QTimer::singleShot(0, this, [this, hwnd] {
+		if (WindowTracker::instance()->windowFor(hwnd) == nullptr) return;
+		this->model.mapped(toId(hwnd));
+		this->report(QStringLiteral("Abierta ") + this->label(hwnd));
+	});
+}
+
+void FocusShadow::onRemoved(TrackedWindow* window) {
+	const auto hwnd = window->hwnd();
+	this->dyingFacts = this->liveFacts(window);
+	this->dyingFacts.mapped = false;
+	const auto text = this->label(hwnd);
+	this->dying = hwnd;
+	const auto id = toId(hwnd);
+	const auto candidate = this->historyCandidate(id, this->dyingFacts.workspace);
+	const auto under = this->underCursor();
+	this->model.unmapped(id, under, candidate);
+	this->dying = nullptr;
+	this->dyingFacts = {};
+	this->activatedAt.remove(hwnd);
+	this->report(QStringLiteral("Cerrada ") + text);
+	this->labels.remove(hwnd);
+}
+
+void FocusShadow::onWorkspaceShown() {
+	this->model.workspaceShown(this->activeWorkspace(), this->underCursor());
+	this->report(QStringLiteral("Escritorio ") + this->activeWorkspace() + QStringLiteral(" visible"));
+	if (!this->mDriveWorkspace) return;
+	if (WindowTracker::instance()->activationPending()) {
+		this->write(QStringLiteral("Paso 1: el cambio es para activar una ventana concreta, no se toca"));
+		return;
+	}
+	this->workspaceWaits = 0;
+	this->workspaceTimer.start();
+}
+
+void FocusShadow::waitForWorkspace() {
+	auto* desktops = VirtualDesktops::instance();
+	const auto current = desktops->currentIndex();
+	const auto settled = !DesktopSlide::instance()->busy() && desktops->shownIndex() == current
+	                  && desktops->nativeCurrentIndex() == current;
+	if (!settled && ++this->workspaceWaits < WORKSPACE_MAX_WAITS) {
+		this->workspaceTimer.start();
+		return;
+	}
+	this->applyWorkspaceFocus(false);
+}
+
+void FocusShadow::createPlaceholder() {
+	if (this->mPlaceholder != nullptr && IsWindow(this->mPlaceholder) != FALSE) return;
+	auto* instance = GetModuleHandleW(nullptr);
+	WNDCLASSEXW cls {.cbSize = sizeof(WNDCLASSEXW)};
+	cls.lpfnWndProc = placeholderProc;
+	cls.hInstance = instance;
+	cls.lpszClassName = PLACEHOLDER_CLASS;
+	RegisterClassExW(&cls);
+	auto* owner = CreateWindowExW(WS_EX_TOOLWINDOW, PLACEHOLDER_CLASS, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+	this->mPlaceholder = CreateWindowExW(
+	    WS_EX_LAYERED | WS_EX_TRANSPARENT, PLACEHOLDER_CLASS, L"", WS_POPUP, 0, 0, 1, 1, owner, nullptr, instance, nullptr
+	);
+	if (this->mPlaceholder == nullptr) return;
+	SetLayeredWindowAttributes(this->mPlaceholder, 0, 0, LWA_ALPHA);
+	ShowWindow(this->mPlaceholder, SW_SHOWNOACTIVATE);
+	VirtualDesktops::instance()->pinWindow(this->mPlaceholder, true);
+}
+
+void FocusShadow::applyWorkspaceFocus(bool retry) {
+	const auto tag = retry ? QStringLiteral("Paso 1 (reintento): ") : QStringLiteral("Paso 1: ");
+	if (Scratchpad::instance()->shown()) {
+		this->write(tag + QStringLiteral("especial abierto, no se toca"));
+		return;
+	}
+	if (retry) {
+		const auto press = keys::lastPressTime();
+		const auto click = keys::lastClickTime();
+		const auto since = static_cast<DWORD>(GetTickCount64() - this->workspaceAppliedAt);
+		if ((press != 0 && GetTickCount() - press < since) || (click != 0 && GetTickCount() - click < since)) {
+			this->write(tag + QStringLiteral("el usuario ya hizo algo, no se corrige"));
+			return;
+		}
+	}
+
+	auto* foreground = root(GetForegroundWindow());
+	const auto target = toHwnd(this->model.focused());
+	auto* tracker = WindowTracker::instance();
+	const auto targetFacts = this->facts(this->model.focused());
+	const auto onActive = targetFacts.exists && targetFacts.mapped
+	                   && (targetFacts.pinned || targetFacts.workspace == this->activeWorkspace());
+
+	if (target != nullptr && onActive) {
+		if (foreground == target || (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == target)) {
+			this->write(tag + QStringLiteral("el teclado ya está en ") + this->label(target));
+			return;
+		}
+		auto* popup = GetLastActivePopup(target);
+		if (popup == nullptr || IsWindowVisible(popup) == FALSE) popup = target;
+		const auto ok = forceForegroundWindow(popup);
+		this->write(tag + QStringLiteral("teclado a ") + this->label(target) + QStringLiteral(" (estaba en ")
+		            + this->label(foreground) + (ok ? QStringLiteral(")") : QStringLiteral(") — Windows lo rechazó")));
+	} else {
+		auto* window = tracker->windowFor(foreground);
+		if (window == nullptr) {
+			this->write(tag + QStringLiteral("sin ventana que enfocar; el primer plano no es una ventana (")
+			            + this->label(foreground) + QStringLiteral("), no se toca"));
+			return;
+		}
+		this->createPlaceholder();
+		const auto ok = this->mPlaceholder != nullptr && forceForegroundWindow(this->mPlaceholder);
+		this->write(tag + QStringLiteral("escritorio sin foco: teclado fuera de ") + this->label(foreground)
+		            + (ok ? QString() : QStringLiteral(" — Windows lo rechazó")));
+	}
+
+	if (retry) return;
+	this->workspaceAppliedAt = GetTickCount64();
+	QTimer::singleShot(WORKSPACE_VERIFY_MS, this, [this] {
+		auto* now = root(GetForegroundWindow());
+		const auto wanted = toHwnd(this->model.focused());
+		const auto good = wanted != nullptr ? (now == wanted || (now != nullptr && GetAncestor(now, GA_ROOTOWNER) == wanted))
+		                                    : WindowTracker::instance()->windowFor(now) == nullptr;
+		if (!good) this->applyWorkspaceFocus(true);
+	});
+}
+
+void FocusShadow::onSpecialChanged() {
+	const auto open = Scratchpad::instance()->shown();
+	this->model.specialToggled(open, this->underCursor());
+	this->report(open ? QStringLiteral("Especial abierto ") + this->activeSpecial() : QStringLiteral("Especial cerrado"));
+}
+
+void FocusShadow::activationRequested(HWND hwnd) {
+	if (!this->mRunning) return;
+	auto* tracker = WindowTracker::instance();
+	auto* window = tracker->windowFor(root(hwnd));
+	if (window == nullptr) window = tracker->windowFor(GetAncestor(hwnd, GA_ROOTOWNER));
+	if (window == nullptr) return;
+	const auto now = GetTickCount64();
+	if (now - this->activatedAt.value(window->hwnd(), 0) < ACTIVATION_REPEAT_MS) return;
+	this->activatedAt.insert(window->hwnd(), now);
+	this->model.activationRequested(toId(window->hwnd()));
+	this->report(QStringLiteral("Pide foco ") + this->label(window->hwnd()));
+}
+
+void FocusShadow::onForeground(HWND hwnd) {
+	auto* top = root(hwnd);
+	auto* window = WindowTracker::instance()->windowFor(top);
+	if (window == nullptr) {
+		this->write(QStringLiteral("Real: primer plano fuera de las ventanas → ") + this->label(top));
+		this->settleTimer.start();
+		return;
+	}
+
+	const auto id = toId(top);
+	const auto text = this->label(top);
+	if (id == this->model.focused()) {
+		this->write(QStringLiteral("Real: ") + text + QStringLiteral(" (coincide)"));
+		this->settleTimer.start();
+		return;
+	}
+
+	const auto now = GetTickCount64();
+	const auto request = lastForegroundRequest();
+	const auto switching = this->workspaceTimer.isActive()
+	                    || (this->workspaceAppliedAt != 0 && now - this->workspaceAppliedAt < WORKSPACE_VERIFY_MS * 2);
+	if (switching && !this->clickedOn(top)) {
+		this->write(QStringLiteral("Real: durante el cambio de escritorio Windows activó ") + text + QStringLiteral(" (se ignora)"));
+		this->settleTimer.start();
+		return;
+	}
+	if (this->clickedOn(top)) {
+		this->model.clicked(id);
+		this->report(QStringLiteral("Real: clic en ") + text);
+	} else if (request.hwnd == top && now - request.at < REQUEST_MS) {
+		this->write(QStringLiteral("Real: el gestor actual enfocó ") + text);
+		this->settleTimer.start();
+	} else if (keys::lastPressTime() != 0 && GetTickCount() - keys::lastPressTime() < KEY_MS) {
+		this->model.foregroundTaken(id);
+		this->report(QStringLiteral("Real: tras una tecla (Alt+Tab u otra) ") + text);
+	} else {
+		this->model.activationRequested(id);
+		this->report(QStringLiteral("Real: se activó sola ") + text);
+	}
+}
+
+void FocusShadow::settle() {
+	auto* foreground = root(GetForegroundWindow());
+	auto* tracker = WindowTracker::instance();
+	auto* real = tracker->windowFor(foreground);
+	const auto modelFocus = toHwnd(this->model.focused());
+	auto* active = tracker->activeWindow();
+	const auto activeHwnd = active == nullptr ? nullptr : active->hwnd();
+
+	if (real == nullptr && foreground != nullptr && isOwnProcessWindow(foreground)) {
+		this->write(QStringLiteral("   = sin comparar: el primer plano es del gestor (") + this->label(foreground) + QStringLiteral(")"));
+		return;
+	}
+	if (real == nullptr && foreground != nullptr && modelFocus != nullptr) {
+		this->write(QStringLiteral("   = sin comparar: primer plano en algo que no es ventana (panel, menú o sistema) ")
+		            + this->label(foreground));
+		return;
+	}
+
+	const auto realHwnd = real == nullptr ? nullptr : real->hwnd();
+	if (realHwnd == modelFocus) {
+		++this->matches;
+		this->write(QStringLiteral("   = COINCIDE: ") + this->label(modelFocus));
+		if (activeHwnd != modelFocus) {
+			this->write(QStringLiteral("   ? los dots ven otra ventana activa: ") + this->label(activeHwnd));
+		}
+		return;
+	}
+
+	++this->differences;
+	this->write(QStringLiteral("   ≠ DIFERENCIA #%1 (coinciden %2): modelo = %3 | Windows = %4 | dots = %5")
+	                .arg(this->differences)
+	                .arg(this->matches)
+	                .arg(this->label(modelFocus), this->label(foreground), this->label(activeHwnd)));
+
+	const auto switching = this->workspaceTimer.isActive()
+	                    || (this->workspaceAppliedAt != 0 && GetTickCount64() - this->workspaceAppliedAt < 1000);
+	if (!switching && real != nullptr && this->facts(toId(realHwnd)).workspace == this->activeWorkspace()) {
+		this->model.foregroundTaken(toId(realHwnd));
+		this->model.takeEffects();
+		this->write(QStringLiteral("     (el modelo se pone al día con lo real para seguir comparando)"));
+	}
+}
+
+} // namespace qs::windows

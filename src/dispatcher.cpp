@@ -619,7 +619,7 @@ void Dispatcher::focusWorkspace(const QString& arg) {
 		desktops->ensureCount(index + 1, [desktops, index](bool ok) {
 			if (!ok) return;
 			WorkspaceBehavior::instance()->prepareWarp(index);
-			WorkspaceBehavior::instance()->expectFocus(index);
+			WorkspaceBehavior::instance()->expectSwitchFocus(index);
 			desktops->switchToAsync(index);
 		});
 
@@ -627,7 +627,7 @@ void Dispatcher::focusWorkspace(const QString& arg) {
 	}
 
 	behavior->prepareWarp(index);
-	behavior->expectFocus(index);
+	behavior->expectSwitchFocus(index);
 	desktops->switchToAsync(index);
 }
 

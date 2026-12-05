@@ -249,6 +249,25 @@ private slots:
 		QCOMPARE(model.focused(), FocusId(1));
 	}
 
+	void movingTheFocusedWindowAndFollowingKeepsItFocused() {
+		World world;
+		FocusModel model(world);
+		world.add(4, QStringLiteral("2"));
+		model.mapped(4, true);
+		world.add(1);
+		model.mapped(1);
+		world.active = QStringLiteral("2");
+		model.workspaceShown(QStringLiteral("2"), 0);
+		world.active = QStringLiteral("1");
+		model.workspaceShown(QStringLiteral("1"), 0);
+		QCOMPARE(model.focused(), FocusId(1));
+		world.windows[1].workspace = QStringLiteral("2");
+		world.active = QStringLiteral("2");
+		model.workspaceShown(QStringLiteral("2"), 0);
+		QCOMPARE(model.focused(), FocusId(1));
+		QCOMPARE(model.lastFocusedOn(QStringLiteral("2")), FocusId(1));
+	}
+
 	void focusingAWindowOnAHiddenWorkspaceSwitchesToIt() {
 		World world;
 		FocusModel model(world);

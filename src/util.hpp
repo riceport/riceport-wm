@@ -56,6 +56,11 @@ private:
 [[nodiscard]] QRect toQRect(const RECT& rect);
 [[nodiscard]] RECT toRECT(const QRect& rect);
 
+struct ForegroundRequest {
+	HWND hwnd = nullptr;
+	ULONGLONG at = 0;
+};
+[[nodiscard]] ForegroundRequest lastForegroundRequest();
 bool forceForegroundWindow(HWND hwnd);
 void runLauncher(std::function<void()> task);
 

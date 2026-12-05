@@ -1,0 +1,79 @@
+#pragma once
+
+#include <qfile.h>
+#include <qhash.h>
+#include <qobject.h>
+#include <qstring.h>
+#include <qt_windows.h>
+#include <qtimer.h>
+
+#include "focus_model.hpp"
+
+namespace qs::windows {
+
+class TrackedWindow;
+
+class FocusShadow
+    : public QObject
+    , public FocusWorld {
+	Q_OBJECT;
+
+public:
+	static FocusShadow* instance();
+	~FocusShadow() override = default;
+	Q_DISABLE_COPY_MOVE(FocusShadow);
+
+	void start();
+	void setOptions(const FocusOptions& options);
+	[[nodiscard]] FocusOptions options() const { return this->model.options(); }
+	void activationRequested(HWND hwnd);
+	[[nodiscard]] bool ownsWorkspaceFocus() const { return this->mRunning && this->mDriveWorkspace; }
+	[[nodiscard]] HWND placeholder() const { return this->mPlaceholder; }
+
+	[[nodiscard]] FocusFacts facts(FocusId id) const override;
+	[[nodiscard]] QString activeWorkspace() const override;
+	[[nodiscard]] QString activeSpecial() const override;
+	[[nodiscard]] FocusId fullscreenOn(const QString& workspace) const override;
+	[[nodiscard]] bool exclusiveLayerOpen() const override { return false; }
+	[[nodiscard]] bool workspaceEmpty(const QString& workspace) const override;
+
+private:
+	FocusShadow();
+
+	void onAdded(TrackedWindow* window);
+	void onRemoved(TrackedWindow* window);
+	void onForeground(HWND hwnd);
+	void onWorkspaceShown();
+	void onSpecialChanged();
+	void settle();
+	void report(const QString& cause);
+	void write(const QString& line);
+	void waitForWorkspace();
+	void applyWorkspaceFocus(bool retry);
+	void createPlaceholder();
+
+	[[nodiscard]] FocusFacts liveFacts(const TrackedWindow* window) const;
+	[[nodiscard]] QString workspaceOf(const TrackedWindow* window) const;
+	[[nodiscard]] QString label(HWND hwnd) const;
+	[[nodiscard]] FocusId underCursor() const;
+	[[nodiscard]] FocusId historyCandidate(FocusId closing, const QString& workspace) const;
+	[[nodiscard]] bool clickedOn(HWND hwnd) const;
+
+	FocusModel model {*this};
+	bool mRunning = false;
+	HWND dying = nullptr;
+	FocusFacts dyingFacts;
+	mutable QHash<HWND, QString> labels;
+	QHash<HWND, ULONGLONG> activatedAt;
+	QFile file;
+	QTimer settleTimer;
+	bool mDriveWorkspace = true;
+	HWND mPlaceholder = nullptr;
+	QTimer workspaceTimer;
+	int workspaceWaits = 0;
+	ULONGLONG workspaceAppliedAt = 0;
+	int matches = 0;
+	int differences = 0;
+};
+
+} // namespace qs::windows

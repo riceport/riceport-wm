@@ -22,6 +22,7 @@
 #include "inactive_dim.hpp"
 #include "window_rules.hpp"
 #include "window_tracker.hpp"
+#include "focus_shadow.hpp"
 
 #include <dwmapi.h>
 
@@ -353,6 +354,11 @@ void WorkspaceBehavior::warpToActive() {
 	if (desktop != -1 && desktop != this->desktops->currentIndex()) return;
 
 	WorkspaceBehavior::warpCursor(window->hwnd());
+}
+
+void WorkspaceBehavior::expectSwitchFocus(qsizetype desktop) {
+	if (FocusShadow::instance()->ownsWorkspaceFocus()) return;
+	this->expectFocus(desktop);
 }
 
 void WorkspaceBehavior::expectFocus(qsizetype desktop) {

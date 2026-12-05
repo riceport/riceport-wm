@@ -26,5 +26,8 @@ void clearSuperChord();
 void notePress(DWORD eventTime);
 [[nodiscard]] DWORD lastPressTime();
 [[nodiscard]] HWND lastPressForeground();
+void noteClick(POINT point, DWORD tick);
+[[nodiscard]] DWORD lastClickTime();
+[[nodiscard]] POINT lastClickPoint();
 
 } // namespace qs::windows::keys

@@ -10,6 +10,7 @@
 #include "mouse_hook.hpp"
 #include "virtual_desktops.hpp"
 #include "window_tracker.hpp"
+#include "focus_shadow.hpp"
 
 #include <windows.h>
 
@@ -43,6 +44,7 @@ TrackedWindow* trackedFor(HWND hwnd) {
 }
 
 void onFlash(HWND hwnd) {
+	FocusShadow::instance()->activationRequested(hwnd);
 	const auto now = GetTickCount();
 	const auto previous = gLastFlash.value(hwnd, 0);
 	gLastFlash.insert(hwnd, now);

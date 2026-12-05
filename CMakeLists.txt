@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 project(RiceportWindowManager LANGUAGES C CXX)
 
+if (MSVC)
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -128,6 +133,7 @@ if (WIN32)
         src/key_binds.cpp
         src/dwindle_scene.cpp
         src/focus_on_activate.cpp
+        src/focus_shadow.cpp
         src/inactive_dim.cpp
         src/kill_mode.cpp
         src/park_hook_host.cpp
