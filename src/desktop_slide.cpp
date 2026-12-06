@@ -27,6 +27,7 @@
 #include "focus_shadow.hpp"
 #include "window_decorations.hpp"
 #include "inactive_dim.hpp"
+#include "hypr_options.hpp"
 #include "lua_config.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -45,7 +46,6 @@ Q_LOGGING_CATEGORY(logSlide, "quickshell.windows.slide", QtWarningMsg);
 
 constexpr auto* OVERLAY_CLASS = L"QuickshellDesktopSlide";
 constexpr double SWIPE_CANCEL_RATIO = 0.2;
-constexpr int WORKSPACE_GAP = 50;
 constexpr int SETTLE_RETRY_MS = 30;
 constexpr int SETTLE_RETRIES = 30;
 constexpr int HOLD_MS = 150;
@@ -334,6 +334,8 @@ void DesktopSlide::swipeUpdate(double offset) {
 	{
 		auto lock = std::lock_guard(this->mutex);
 		this->manual = true;
+		this->perDesktop = false;
+		this->motions.clear();
 		this->manualCamera = this->bases.value(from) + std::clamp(offset, -1.0, 1.0) * this->travel;
 	}
 	this->retarget(to);
@@ -429,7 +431,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->overlay = this->liveOverlay;
 	this->setClickThrough(false);
 	auto dpr = GetDpiForWindow(this->overlay) / 96.0;
-	this->travel = this->monitor.width() + static_cast<int>(std::lround(WORKSPACE_GAP * dpr));
+	this->travel = this->monitor.width() + static_cast<int>(std::lround(hypr::optionValue(QStringLiteral("general:gaps_workspaces")).toDouble() * dpr));
 
 	this->findPinned();
 	if (!this->hurried) this->captureDialogs(from);
@@ -511,6 +513,13 @@ void DesktopSlide::retarget(qsizetype to) {
 			auto value = static_cast<double>(iter.value());
 			auto other = key != here && key != to;
 			auto inTheWay = other && value >= low && value <= high;
+			auto moving = this->motions.constFind(key);
+			auto stillShown = !this->manual && moving != this->motions.cend()
+			               && std::abs(motionAt(moving.value(), now)) < this->monitor.width();
+			if (stillShown) {
+				++iter;
+				continue;
+			}
 			auto outOfSight = !this->manual && other
 			               && std::abs(value - camera) >= this->monitor.width();
 			if (!inTheWay && !outOfSight) {
@@ -525,6 +534,20 @@ void DesktopSlide::retarget(qsizetype to) {
 			iter = this->bases.erase(iter);
 		}
 		this->bases.insert(to, base);
+
+		if (!this->manual) {
+			const auto old = this->target;
+			const auto left = to > old;
+			const auto distance = static_cast<double>(this->travel);
+			const auto current = this->leftOf(old, camera).value_or(0.0);
+			for (auto iter = this->motions.begin(); iter != this->motions.end();) {
+				if (!this->bases.contains(iter.key())) iter = this->motions.erase(iter);
+				else ++iter;
+			}
+			this->motions.insert(old, this->motionFor(QStringLiteral("workspacesOut"), current, left ? -distance : distance, now));
+			this->motions.insert(to, this->motionFor(QStringLiteral("workspacesIn"), left ? distance : -distance, 0.0, now));
+			this->perDesktop = true;
+		}
 
 		this->cameraFrom = camera;
 		this->cameraTo = this->bases.value(to);
@@ -1022,9 +1045,9 @@ void DesktopSlide::layoutThumbs(double camera) {
 	auto panelsRight = viewport.width();
 	for (const auto& thumb: this->thumbs) {
 		if (thumb.desktop < 0 || !thumb.fullscreen) continue;
-		auto base = this->bases.constFind(thumb.desktop);
-		if (base == this->bases.cend()) continue;
-		auto left = static_cast<int>(std::lround(base.value() - camera));
+		const auto shift = this->leftOf(thumb.desktop, camera);
+		if (!shift.has_value()) continue;
+		auto left = static_cast<int>(std::lround(*shift));
 		auto right = left + viewport.width();
 		if (right <= 0 || left >= viewport.width()) continue;
 		if (left <= 0) panelsLeft = std::max(panelsLeft, right);
@@ -1047,9 +1070,9 @@ void DesktopSlide::layoutThumbs(double camera) {
 			continue;
 		}
 		if (thumb.desktop < 0) continue;
-		auto base = this->bases.constFind(thumb.desktop);
-		if (base == this->bases.cend()) continue;
-		auto offset = static_cast<int>(std::lround(base.value() - camera));
+		const auto shift = this->leftOf(thumb.desktop, camera);
+		if (!shift.has_value()) continue;
+		auto offset = static_cast<int>(std::lround(*shift));
 		auto rect = thumb.rect.translated(offset, 0);
 		auto visible = rect.intersected(viewport);
 		auto opacity = thumb.shaded != nullptr ? std::clamp(qRound(thumb.dim.now() * 255), 0, 255)
@@ -1129,6 +1152,41 @@ double DesktopSlide::slideSpent(double elapsed) const {
 	return this->slideMs <= 0.0 ? 1.0 : std::clamp(elapsed / this->slideMs, 0.0, 1.0);
 }
 
+DesktopSlide::Motion DesktopSlide::motionFor(
+    const QString& leaf,
+    double from,
+    double to,
+    std::chrono::steady_clock::time_point now
+) const {
+	const auto& tree = LuaConfig::instance()->animations();
+	const auto animation = tree.animation(leaf);
+	return {.from = from, .to = to, .start = now, .ms = animation.enabled ? animation.durationMs() : 0.0, .curve = tree.bezier(animation.curve)};
+}
+
+double DesktopSlide::motionAt(const Motion& motion, std::chrono::steady_clock::time_point now) {
+	const auto elapsed = std::chrono::duration<double, std::milli>(now - motion.start).count();
+	const auto spent = motion.ms <= 0.0 ? 1.0 : std::clamp(elapsed / motion.ms, 0.0, 1.0);
+	return motion.from + (motion.to - motion.from) * static_cast<double>(motion.curve.at(static_cast<float>(spent)));
+}
+
+std::optional<double> DesktopSlide::leftOf(qsizetype desktop, double camera) const {
+	if (this->perDesktop && !this->manual) {
+		const auto motion = this->motions.constFind(desktop);
+		if (motion == this->motions.cend()) return std::nullopt;
+		return motionAt(motion.value(), std::chrono::steady_clock::now());
+	}
+	const auto base = this->bases.constFind(desktop);
+	if (base == this->bases.cend()) return std::nullopt;
+	return base.value() - camera;
+}
+
+bool DesktopSlide::motionsDone(std::chrono::steady_clock::time_point now) const {
+	for (const auto& motion: this->motions) {
+		if (std::chrono::duration<double, std::milli>(now - motion.start).count() < motion.ms) return false;
+	}
+	return true;
+}
+
 void DesktopSlide::run() {
 	auto last = std::chrono::steady_clock::now();
 	auto period = refreshPeriodMs();
@@ -1152,7 +1210,8 @@ void DesktopSlide::run() {
 			this->commitSent = true;
 			QMetaObject::invokeMethod(this, &DesktopSlide::onCommit, Qt::QueuedConnection);
 		}
-		if (progress >= 1.0 && !this->settledSent) {
+		const auto done = this->perDesktop ? this->motionsDone(last) : progress >= 1.0;
+		if (done && !this->settledSent) {
 			this->settledSent = true;
 			QMetaObject::invokeMethod(this, &DesktopSlide::onSettled, Qt::QueuedConnection);
 		}
@@ -1337,6 +1396,8 @@ void DesktopSlide::finish() {
 	this->thumbs.clear();
 	this->releaseSpecial();
 	this->bases.clear();
+	this->motions.clear();
+	this->perDesktop = false;
 	this->target = -1;
 	this->settledSent = false;
 	this->commitSent = false;

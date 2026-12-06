@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -96,8 +98,20 @@ private:
 	void liftFullscreen(qsizetype desktop = -1);
 	void prepareBackdrop();
 	void releaseBackdrop();
+	struct Motion {
+		double from = 0;
+		double to = 0;
+		std::chrono::steady_clock::time_point start;
+		double ms = 0;
+		HyprBezier curve;
+	};
+
 	void run();
 	void loadAnimation();
+	[[nodiscard]] Motion motionFor(const QString& leaf, double from, double to, std::chrono::steady_clock::time_point now) const;
+	[[nodiscard]] static double motionAt(const Motion& motion, std::chrono::steady_clock::time_point now);
+	[[nodiscard]] std::optional<double> leftOf(qsizetype desktop, double camera) const;
+	[[nodiscard]] bool motionsDone(std::chrono::steady_clock::time_point now) const;
 	[[nodiscard]] double slideSpent(double elapsed) const;
 	void layoutThumbs(double camera);
 	void previewFocus(qsizetype to);
@@ -131,6 +145,8 @@ private:
 	double cameraTo = 0;
 	std::chrono::steady_clock::time_point startedAt;
 	double slideMs = 700;
+	QHash<qsizetype, Motion> motions;
+	bool perDesktop = false;
 	HyprBezier slideCurve {{0.1, 1.0}, {0.0, 1.0}};
 	bool settledSent = false;
 	bool commitSent = false;

@@ -31,6 +31,11 @@ struct Option {
 	QVariant original;
 };
 
+int& workspaceGap() {
+	static int gap = 0;
+	return gap;
+}
+
 QHash<QString, Option>& options() {
 	static QHash<QString, Option> table = [] {
 		auto* t = TilingManager::instance();
@@ -44,6 +49,7 @@ QHash<QString, Option>& options() {
 		add("general:layout", Kind::String, "dwindle", [t](const QVariant& v) { t->setLayout(v.toString()); }, [t] { return QVariant(t->layout()); });
 		add("general:gaps_in", Kind::Gaps, 5, [t](const QVariant& v) { t->setGapsIn(v.toInt()); }, [t] { return QVariant(t->gapsIn()); });
 		add("general:gaps_out", Kind::Gaps, 20, [t](const QVariant& v) { t->setGapsOut(v.toInt()); }, [t] { return QVariant(t->gapsOut()); });
+		add("general:gaps_workspaces", Kind::Int, 0, [](const QVariant& v) { workspaceGap() = v.toInt(); }, [] { return QVariant(workspaceGap()); });
 		add("general:border_size", Kind::Int, 1);
 		add("general:col.active_border", Kind::Color, {}, [d](const QVariant& v) { d->setActiveColor(QColor(v.toString())); }, [d] { return QVariant(d->activeColor().name(QColor::HexArgb)); });
 		add("general:col.inactive_border", Kind::Color, {}, [d](const QVariant& v) { d->setInactiveColor(QColor(v.toString())); }, [d] { return QVariant(d->inactiveColor().name(QColor::HexArgb)); });
@@ -192,6 +198,13 @@ QByteArray keyword(const QString& name, const QString& value) {
 	found->set = true;
 	if (found->apply) found->apply(found->value);
 	return "ok";
+}
+
+QVariant optionValue(const QString& name) {
+	auto& table = options();
+	const auto found = table.constFind(name);
+	if (found == table.cend()) return {};
+	return found->current ? found->current() : found->value;
 }
 
 QByteArray reloadOptions() {
