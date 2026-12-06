@@ -28,6 +28,8 @@ bool restoreLayered(HWND hwnd);
 void stripTitle(HWND hwnd);
 void giveTitleBack(HWND hwnd);
 bool setDwmAttribute(HWND hwnd, DWORD attribute, DWORD value);
+// Load the park DLL from the helper's folder into the elevated app that owns hwnd, for its tray menu.
+bool hookTrayMenu(HWND hwnd);
 // Give the foreground to hwnd from the elevated helper, when an elevated window holds it.
 bool setForeground(HWND hwnd, std::uint8_t maskKey, ULONG_PTR marker);
 

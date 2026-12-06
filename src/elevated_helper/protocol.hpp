@@ -11,7 +11,7 @@
 namespace qs::windows::elevated {
 
 constexpr std::uint32_t MAGIC = 0x52505748;
-constexpr std::uint32_t VERSION = 7;
+constexpr std::uint32_t VERSION = 8;
 
 enum class Op : std::uint32_t {
 	Hello = 0,
@@ -27,6 +27,7 @@ enum class Op : std::uint32_t {
 	Foreground = 10,
 	Title = 11,
 	DwmAttribute = 12,
+	TrayMenuHook = 13,
 };
 
 // Op::Layered flags: change only the alpha, add the layered style we own, or give the window back as it was.

@@ -147,8 +147,9 @@ int guardedMoveCall(AccessorMoveFn fn, HWND hwnd, int index) {
 }
 
 INPUT markedKey(BYTE vk, bool up, WORD scan, bool extended, ULONG_PTR marker);
+bool hookTrayMenu(HWND hwnd, DWORD client);
 
-Reply handle(const Request& request) {
+Reply handle(const Request& request, DWORD client) {
 	Reply reply;
 	auto* hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.hwnd)); // NOLINT
 	if (request.magic != qs::windows::elevated::MAGIC || request.version != qs::windows::elevated::VERSION) {
@@ -322,6 +323,13 @@ Reply handle(const Request& request) {
 		if (!reply.ok) reply.error = static_cast<std::uint32_t>(hr);
 		return reply;
 	}
+	case Op::TrayMenuHook:
+		if (!validTarget(hwnd)) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		reply.ok = hookTrayMenu(hwnd, client) ? 1 : 0;
+		break;
 	default: reply.error = ERROR_NOT_SUPPORTED; return reply;
 	}
 
@@ -517,12 +525,63 @@ DWORD WINAPI serve(LPVOID param) {
 			listenForKeys(pipe.h, request);
 			break;
 		}
-		auto reply = handle(request);
+		auto reply = handle(request, client);
 		if (!pipeIo(pipe.h, true, &reply, sizeof(reply), INFINITE, nullptr)) break;
 	}
 
 	DisconnectNamedPipe(pipe.h);
 	return 0;
+}
+
+bool hookTrayMenu(HWND hwnd, DWORD client) {
+	using SetEnabledFn = void (*)(BOOL, DWORD);
+	struct Park {
+		HMODULE module = nullptr;
+		HOOKPROC proc = nullptr;
+		SetEnabledFn setEnabled = nullptr;
+	};
+	static Park park = [] {
+		Park p;
+		wchar_t path[MAX_PATH] {};
+		const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+		if (length == 0 || length >= MAX_PATH) return p;
+		std::wstring dll(path, length);
+		dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"qs-window-park.dll";
+		p.module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if (p.module == nullptr) return p;
+		p.proc = reinterpret_cast<HOOKPROC>(GetProcAddress(p.module, "qsParkCallWndProc"));             // NOLINT
+		p.setEnabled = reinterpret_cast<SetEnabledFn>(GetProcAddress(p.module, "qsParkSetEnabled")); // NOLINT
+		return p;
+	}();
+	static std::mutex mutex;
+	static std::vector<std::pair<DWORD, HHOOK>> hooks;
+
+	if (park.proc == nullptr || park.setEnabled == nullptr) {
+		SetLastError(ERROR_MOD_NOT_FOUND);
+		return false;
+	}
+	DWORD pid = 0;
+	const auto thread = GetWindowThreadProcessId(hwnd, &pid);
+	if (thread == 0 || !sameUser(pid) || integrityOf(pid) <= SECURITY_MANDATORY_MEDIUM_RID) {
+		SetLastError(ERROR_ACCESS_DENIED);
+		return false;
+	}
+
+	std::scoped_lock lock(mutex);
+	park.setEnabled(FALSE, client);
+	std::erase_if(hooks, [](const std::pair<DWORD, HHOOK>& entry) {
+		Handle alive(OpenThread(SYNCHRONIZE, FALSE, entry.first));
+		if (alive.h != nullptr && WaitForSingleObject(alive.h, 0) == WAIT_TIMEOUT) return false;
+		UnhookWindowsHookEx(entry.second);
+		return true;
+	});
+	for (const auto& entry: hooks) {
+		if (entry.first == thread) return true;
+	}
+	auto* hook = SetWindowsHookExW(WH_CALLWNDPROC, park.proc, park.module, thread);
+	if (hook == nullptr) return false;
+	hooks.emplace_back(thread, hook);
+	return true;
 }
 
 std::wstring securityDescriptor() {

@@ -847,6 +847,10 @@ void onPosChanged(HWND hwnd, const WINDOWPOS* pos) {
 
 } // namespace
 
+#ifdef _M_IX86
+#pragma comment(linker, "/EXPORT:qsParkCallWndProc=_qsParkCallWndProc@12")
+#endif
+
 extern "C" {
 
 __declspec(dllexport) LRESULT CALLBACK qsParkCallWndProc(int code, WPARAM wParam, LPARAM lParam) {

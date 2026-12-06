@@ -284,6 +284,12 @@ bool controlDwmClip(bool enabled) {
 	return send(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(GetCurrentProcessId())), request) != FALSE; // NOLINT
 }
 
+bool hookTrayMenu(HWND hwnd) {
+	Request request;
+	request.op = Op::TrayMenuHook;
+	return send(hwnd, request) != FALSE;
+}
+
 BOOL setProp(HWND hwnd, const wchar_t* name, HANDLE value) {
 	if (!needsHelper(hwnd)) return SetPropW(hwnd, name, value);
 	const auto index = propIndex(name);

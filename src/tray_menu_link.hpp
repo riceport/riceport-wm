@@ -28,6 +28,8 @@ void forget(DWORD pid);
 [[nodiscard]] UINT ownCloseMessage();
 [[nodiscard]] bool active(LONG seq, Report* report);
 void answer(LONG seq, HMENU menu, int pos, UINT id);
+void prepareFor(HWND owner);
+[[nodiscard]] bool reachable(HWND owner);
 
 } // namespace traymenu
 
