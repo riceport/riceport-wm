@@ -14,6 +14,7 @@ namespace {
 Q_LOGGING_CATEGORY(logTrayMenuLink, "quickshell.windows.traymenu", QtWarningMsg);
 
 using SetSinkFn = void (*)(HWND);
+using SetTraceFn = void (*)(BOOL);
 using WantFn = void (*)(DWORD);
 using ActiveFn = BOOL (*)(LONG, HWND*, DWORD*);
 using AnswerFn = void (*)(LONG, HMENU, int, UINT);
@@ -22,6 +23,7 @@ struct Link {
 	HMODULE module = nullptr;
 	QString path;
 	SetSinkFn setSink = nullptr;
+	SetTraceFn setTrace = nullptr;
 	WantFn want = nullptr;
 	ActiveFn active = nullptr;
 	AnswerFn answer = nullptr;
@@ -46,6 +48,7 @@ bool load() {
 	}
 
 	auto setSink = reinterpret_cast<SetSinkFn>(GetProcAddress(module, "qsTrayMenuSetSink")); // NOLINT
+	auto setTrace = reinterpret_cast<SetTraceFn>(GetProcAddress(module, "qsTrayMenuSetTrace")); // NOLINT
 	auto want = reinterpret_cast<WantFn>(GetProcAddress(module, "qsTrayMenuWant"));          // NOLINT
 	auto active = reinterpret_cast<ActiveFn>(GetProcAddress(module, "qsTrayMenuActive"));    // NOLINT
 	auto answer = reinterpret_cast<AnswerFn>(GetProcAddress(module, "qsTrayMenuAnswer"));    // NOLINT
@@ -59,6 +62,7 @@ bool load() {
 	    .module = module,
 	    .path = path,
 	    .setSink = setSink,
+	    .setTrace = setTrace,
 	    .want = want,
 	    .active = active,
 	    .answer = answer,
@@ -100,6 +104,10 @@ UINT reportMessage() {
 void setSink(HWND sink) {
 	link().sink = sink;
 	if (load()) link().setSink(sink);
+}
+
+void setTrace(bool enabled) {
+	if (load() && link().setTrace != nullptr) link().setTrace(enabled ? TRUE : FALSE);
 }
 
 void want(DWORD pid) {

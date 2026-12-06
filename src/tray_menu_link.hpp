@@ -19,6 +19,7 @@ struct Report {
 [[nodiscard]] bool available();
 [[nodiscard]] UINT reportMessage();
 void setSink(HWND sink);
+void setTrace(bool enabled);
 void want(DWORD pid);
 [[nodiscard]] bool active(LONG seq, Report* report);
 void answer(LONG seq, HMENU menu, int pos, UINT id);

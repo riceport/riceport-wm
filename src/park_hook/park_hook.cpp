@@ -1,5 +1,8 @@
 #include <windows.h>
 
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #include <cwchar>
 
 #ifdef QS_PARK_HAS_MINHOOK
@@ -20,6 +23,8 @@ __declspec(allocate(".qsshared")) volatile LONG gShutdownEpoch = 0;             
 __declspec(allocate(".qsshared")) volatile LONG gExcludedCount = 0;                // NOLINT
 __declspec(allocate(".qsshared")) wchar_t gExcluded[MAX_EXCLUDED][MAX_NAME] = {}; // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG64 gMenuSink = 0;                   // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuSinkPid = 0;                  // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuTrace = 0;                    // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuWantPid = 0;                  // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuWantTick = 0;                 // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuSeq = 0;                      // NOLINT
@@ -189,8 +194,33 @@ struct MenuAnswer {
 	UINT id = 0;
 };
 
+void trace(const char* format, ...) {
+	if (InterlockedCompareExchange(&gMenuTrace, 0, 0) == 0) return;
+	char line[512] {};
+	SYSTEMTIME now {};
+	GetLocalTime(&now);
+	auto used = std::snprintf(line, sizeof(line), "%02d:%02d:%02d.%03d pid %lu tid %lu ", now.wHour, now.wMinute,
+	                          now.wSecond, now.wMilliseconds, GetCurrentProcessId(), GetCurrentThreadId());
+	if (used < 0) return;
+	va_list args;
+	va_start(args, format);
+	auto more = std::vsnprintf(line + used, sizeof(line) - static_cast<size_t>(used) - 2, format, args);
+	va_end(args);
+	if (more < 0) return;
+	auto length = std::strlen(line);
+	line[length++] = '\n';
+	wchar_t path[MAX_PATH] {};
+	if (ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Riceport\\logs\\traymenu-dll.log", path, MAX_PATH) == 0) return;
+	auto* file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+	                         FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return;
+	DWORD written = 0;
+	WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
+	CloseHandle(file);
+}
+
 MenuAnswer waitForAnswer(LONG seq, UINT doneMessage) {
-	auto* shell = OpenProcess(SYNCHRONIZE, FALSE, gShellPid);
+	auto* shell = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(InterlockedCompareExchange(&gMenuSinkPid, 0, 0)));
 	MenuAnswer answer;
 	for (;;) {
 		if (InterlockedCompareExchange(&gMenuAnswerSeq, 0, 0) == seq) {
@@ -236,7 +266,9 @@ BOOL handOverMenu(HMENU menu, UINT flags, HWND owner) {
 	InterlockedExchange(&gMenuThread, static_cast<LONG>(GetCurrentThreadId()));
 	PostMessageW(sink, reportMessage, static_cast<WPARAM>(seq), reinterpret_cast<LPARAM>(menu)); // NOLINT
 
+	trace("handed over menu %p of %p flags %#x as seq %ld", static_cast<void*>(menu), static_cast<void*>(owner), flags, seq);
 	const auto answer = waitForAnswer(seq, doneMessage);
+	trace("seq %ld answered id %u pos %d", seq, answer.id, answer.pos);
 
 	SendMessageW(owner, WM_MENUSELECT, MAKEWPARAM(0, 0xFFFF), 0);
 	SendMessageW(owner, WM_EXITMENULOOP, TRUE, 0);
@@ -255,6 +287,9 @@ BOOL handOverMenu(HMENU menu, UINT flags, HWND owner) {
 }
 
 BOOL WINAPI hookTrackPopupMenu(HMENU menu, UINT flags, int x, int y, int reserved, HWND owner, const RECT* rect) {
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantPid, 0, 0)) == GetCurrentProcessId()) {
+		trace("TrackPopupMenu menu %p owner %p flags %#x", static_cast<void*>(menu), static_cast<void*>(owner), flags);
+	}
 	if (owner == nullptr || IsMenu(menu) == FALSE || !menuWantedHere()) {
 		return gTrackPopupMenu(menu, flags, x, y, reserved, owner, rect);
 	}
@@ -262,6 +297,9 @@ BOOL WINAPI hookTrackPopupMenu(HMENU menu, UINT flags, int x, int y, int reserve
 }
 
 BOOL WINAPI hookTrackPopupMenuEx(HMENU menu, UINT flags, int x, int y, HWND owner, LPTPMPARAMS params) {
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantPid, 0, 0)) == GetCurrentProcessId()) {
+		trace("TrackPopupMenuEx menu %p owner %p flags %#x", static_cast<void*>(menu), static_cast<void*>(owner), flags);
+	}
 	if (owner == nullptr || IsMenu(menu) == FALSE || !menuWantedHere()) {
 		return gTrackPopupMenuEx(menu, flags, x, y, owner, params);
 	}
@@ -314,6 +352,8 @@ void hookHere() {
 	hookApi("DeferWindowPos", &hookDeferWindowPos, &gDeferWindowPos);
 	hookApi("TrackPopupMenu", &hookTrackPopupMenu, &gTrackPopupMenu);
 	hookApi("TrackPopupMenuEx", &hookTrackPopupMenuEx, &gTrackPopupMenuEx);
+	trace("hooks in place, TrackPopupMenu %s, TrackPopupMenuEx %s", gTrackPopupMenu != nullptr ? "taken" : "missed",
+	      gTrackPopupMenuEx != nullptr ? "taken" : "missed");
 	auto* worker = CreateThread(nullptr, 0, &superviseHooks, self, 0, nullptr);
 	if (worker == nullptr) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); FreeLibrary(self); return; }
 	CloseHandle(worker);
@@ -403,7 +443,10 @@ __declspec(dllexport) void qsParkShutdown() {
 	InterlockedIncrement(&gShutdownEpoch);
 }
 
+__declspec(dllexport) void qsTrayMenuSetTrace(BOOL enabled) { InterlockedExchange(&gMenuTrace, enabled != FALSE ? 1 : 0); }
+
 __declspec(dllexport) void qsTrayMenuSetSink(HWND sink) {
+	InterlockedExchange(&gMenuSinkPid, sink != nullptr ? static_cast<LONG>(GetCurrentProcessId()) : 0);
 	InterlockedExchange64(&gMenuSink, reinterpret_cast<LONG64>(sink)); // NOLINT
 }
 
