@@ -34,6 +34,7 @@
 #include "shell_bridge.hpp"
 #include "startup.hpp"
 #include "tiling.hpp"
+#include "key_input.hpp"
 #include "util.hpp"
 #include "virtual_desktops.hpp"
 
@@ -889,6 +890,45 @@ void WindowTracker::drainEvents() {
 	this->spareEvents = std::move(events);
 }
 
+bool WindowTracker::refuseStolenForeground(HWND hwnd) {
+	constexpr ULONGLONG REQUEST_MS = 1000;
+	constexpr DWORD CLICK_MS = 500;
+	auto* top = hwnd == nullptr ? nullptr : GetAncestor(hwnd, GA_ROOT);
+	if (top == nullptr) return false;
+	auto* layer = this->mLastForeground;
+	DWORD layerPid = 0;
+	if (layer != nullptr) GetWindowThreadProcessId(layer, &layerPid);
+	// As in Hyprland, while a shell layer holds the keyboard no app takes it on its own: only the user
+	// (a click, Alt+Tab) or the manager moves it. Windows Terminal, for one, activates its windows while closing one.
+	const auto layerHoldsKeyboard = layer != nullptr && layer != top && layerPid != GetCurrentProcessId()
+	                             && isOwnProcessWindow(layer) && !this->byHwnd.contains(layer) && IsWindowVisible(layer) != FALSE
+	                             && (GetWindowLongPtrW(layer, GWL_EXSTYLE) & WS_EX_NOACTIVATE) == 0;
+	const auto request = lastForegroundRequest();
+	const auto requested = request.hwnd == top && GetTickCount64() - request.at < REQUEST_MS;
+	const auto click = keys::lastClickTime();
+	// A click gives the keyboard only to the window it landed on.
+	const auto clicked = click != 0 && GetTickCount() - click < CLICK_MS
+	                  && GetAncestor(WindowFromPoint(keys::lastClickPoint()), GA_ROOT) == top;
+	const auto altTab = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+	if (!layerHoldsKeyboard || isOwnProcessWindow(top) || requested || clicked || altTab) {
+		this->mLastForeground = top;
+		return false;
+	}
+	const auto restored = forceForegroundWindow(layer);
+	qCInfo(logTracker) << "Refused the foreground to" << top << "while" << layer << "holds the keyboard; gave it back:" << restored;
+	if (!restored) {
+		// Windows can refuse the handback right as an app shows itself; retry while the refused window stays in front.
+		for (const auto delay: {30, 80, 150, 300, 500}) {
+			QTimer::singleShot(delay, this, [layer, top]() {
+				if (GetAncestor(GetForegroundWindow(), GA_ROOT) == top && IsWindow(layer) != FALSE && IsWindowVisible(layer) != FALSE) {
+					forceForegroundWindow(layer);
+				}
+			});
+		}
+	}
+	return true;
+}
+
 void WindowTracker::onEvent(DWORD event, HWND hwnd, DWORD time) {
 	auto tracked = this->byHwnd.contains(hwnd);
 
@@ -897,6 +937,7 @@ void WindowTracker::onEvent(DWORD event, HWND hwnd, DWORD time) {
 		if (!tracked) emit this->windowCreated(hwnd);
 		return;
 	case EVENT_SYSTEM_FOREGROUND:
+		if (this->refuseStolenForeground(hwnd)) return;
 		this->foregroundDirty = true;
 		if (!tracked) this->candidates.insert(hwnd);
 		emit this->foregroundChanged(hwnd, time);
@@ -1171,6 +1212,12 @@ void WindowTracker::updateActive() {
 void WindowTracker::refreshForeground() {
 	this->foregroundDirty = true;
 	this->schedule();
+}
+
+void WindowTracker::setActiveBehindLayer(TrackedWindow* window) {
+	auto* foreground = GetForegroundWindow();
+	if (foreground == nullptr || this->byHwnd.contains(foreground) || !isOwnProcessWindow(foreground)) return;
+	this->setActive(window);
 }
 
 void WindowTracker::setActive(TrackedWindow* window) {

@@ -56,6 +56,7 @@ private:
 	void waitForWorkspace();
 	void applyWorkspaceFocus(bool retry);
 	void applyFocus(const QString& tag, bool retry);
+	bool keyboardHeldByLayer(const QString& tag, HWND foreground, HWND target, bool quiet);
 	void onPointer();
 	void focusWithoutRaise(HWND target);
 	[[nodiscard]] FocusId hovered(POINT point) const;

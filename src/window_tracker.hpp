@@ -149,6 +149,8 @@ public:
 	[[nodiscard]] const QList<TrackedWindow*>& windows() const { return this->mWindows; }
 	[[nodiscard]] TrackedWindow* activeWindow() const { return this->mActive; }
 	void syncActive() { this->updateActive(); }
+	// The focused window while a shell layer keeps the keyboard, like Hyprland's focus with a focus grab.
+	void setActiveBehindLayer(TrackedWindow* window);
 	[[nodiscard]] TrackedWindow* windowFor(HWND hwnd) const { return this->byHwnd.value(hwnd); }
 	[[nodiscard]] VirtualDesktops* desktops() const { return this->mDesktops; }
 
@@ -187,6 +189,9 @@ private:
 
 	void startEventThread();
 	void onEvent(DWORD event, HWND hwnd, DWORD time);
+	bool refuseStolenForeground(HWND hwnd);
+
+	HWND mLastForeground = nullptr;
 	void schedule();
 	void flush();
 	void settleCloakChanges();

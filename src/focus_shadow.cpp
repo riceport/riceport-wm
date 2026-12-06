@@ -398,6 +398,7 @@ void FocusShadow::applyFocus(const QString& tag, bool retry) {
 	}
 	auto* foreground = root(GetForegroundWindow());
 	const auto target = toHwnd(this->model.focused());
+	if (this->keyboardHeldByLayer(tag, foreground, target, retry)) return;
 	if (target != nullptr) {
 		if (foreground == target || (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == target)) {
 			if (!retry) this->write(tag + QStringLiteral("el teclado ya está en ") + this->label(target));
@@ -480,6 +481,20 @@ void FocusShadow::createPlaceholder() {
 	VirtualDesktops::instance()->pinWindow(this->mPlaceholder, true);
 }
 
+// Like a Hyprland focus grab: the focused window changes, but a shell layer holding the keyboard keeps it.
+bool FocusShadow::keyboardHeldByLayer(const QString& tag, HWND foreground, HWND target, bool quiet) {
+	if (foreground == nullptr || foreground == this->mPlaceholder || !isOwnProcessWindow(foreground)) return false;
+	auto* tracker = WindowTracker::instance();
+	if (tracker->windowFor(foreground) != nullptr || IsWindowVisible(foreground) == FALSE) return false;
+	if ((GetWindowLongPtrW(foreground, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0) return false;
+	tracker->setActiveBehindLayer(target == nullptr ? nullptr : tracker->windowFor(target));
+	if (!quiet) {
+		this->write(tag + QStringLiteral("el teclado se queda en la capa ") + this->label(foreground)
+		            + QStringLiteral("; enfocada para los dots: ") + this->label(target));
+	}
+	return true;
+}
+
 void FocusShadow::applyWorkspaceFocus(bool retry) {
 	if (!DesktopSlide::instance()->busy()) this->slideHover = nullptr;
 	const auto tag = retry ? QStringLiteral("Paso 1 (reintento): ") : QStringLiteral("Paso 1: ");
@@ -503,6 +518,7 @@ void FocusShadow::applyWorkspaceFocus(bool retry) {
 	const auto targetFacts = this->facts(this->model.focused());
 	const auto onActive = targetFacts.exists && targetFacts.mapped
 	                   && (targetFacts.pinned || targetFacts.workspace == this->activeWorkspace());
+	if (this->keyboardHeldByLayer(tag, foreground, onActive ? target : nullptr, false)) return;
 
 	if (target != nullptr && onActive) {
 		if (foreground == target || (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == target)) {
@@ -689,6 +705,12 @@ FocusId FocusShadow::hovered(POINT point) const {
 	auto* tracker = WindowTracker::instance();
 	auto* top = root(WindowFromPoint(point));
 	if (top == nullptr) return 0;
+	// Windows lets the pointer through a window's transparent pixels; Hyprland hit-tests the whole window box.
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && hwnd != top; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		auto* window = tracker->windowFor(hwnd);
+		if (window == nullptr || IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE || cloaked(hwnd)) continue;
+		if (window->rect().contains(QPoint(point.x, point.y))) return toId(hwnd);
+	}
 	if (auto* window = tracker->windowFor(top)) return toId(window->hwnd());
 	if (!ownWindow(top)) return 0;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
