@@ -84,6 +84,11 @@ private:
 	bool mDriveWorkspace = true;
 	HWND mPlaceholder = nullptr;
 	QTimer workspaceTimer;
+	// Windows hides pointer input from our mouse hook while a more elevated window is in front, so poll it then.
+	QTimer elevatedPointerTimer;
+	POINT elevatedPointer {};
+	HWND elevatedForeground = nullptr;
+	void watchElevatedPointer(HWND foreground);
 	int workspaceWaits = 0;
 	ULONGLONG workspaceAppliedAt = 0;
 	ULONGLONG closedAt = 0;

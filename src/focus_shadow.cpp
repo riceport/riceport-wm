@@ -112,6 +112,31 @@ FocusShadow::FocusShadow() {
 	this->workspaceTimer.setSingleShot(true);
 	this->workspaceTimer.setInterval(WORKSPACE_POLL_MS);
 	QObject::connect(&this->workspaceTimer, &QTimer::timeout, this, &FocusShadow::waitForWorkspace);
+	this->elevatedPointerTimer.setInterval(16);
+	QObject::connect(&this->elevatedPointerTimer, &QTimer::timeout, this, [this] {
+		POINT point {};
+		auto* foreground = root(GetForegroundWindow());
+		if (foreground != this->elevatedForeground && (foreground == nullptr || !isMoreElevated(foreground))) {
+			this->elevatedForeground = nullptr;
+			this->elevatedPointerTimer.stop();
+			return;
+		}
+		this->elevatedForeground = foreground;
+		if (!GetCursorPos(&point) || (point.x == this->elevatedPointer.x && point.y == this->elevatedPointer.y)) return;
+		this->elevatedPointer = point;
+		FocusShadow::notePointer(point);
+	});
+}
+
+void FocusShadow::watchElevatedPointer(HWND foreground) {
+	if (foreground == nullptr || !isMoreElevated(foreground)) {
+		this->elevatedForeground = nullptr;
+		this->elevatedPointerTimer.stop();
+		return;
+	}
+	this->elevatedForeground = foreground;
+	GetCursorPos(&this->elevatedPointer);
+	if (!this->elevatedPointerTimer.isActive()) this->elevatedPointerTimer.start();
 }
 
 void FocusShadow::start() {
@@ -141,6 +166,7 @@ void FocusShadow::start() {
 	QObject::connect(tracker, &WindowTracker::windowAdded, this, &FocusShadow::onAdded);
 	QObject::connect(tracker, &WindowTracker::windowRemoved, this, &FocusShadow::onRemoved);
 	QObject::connect(tracker, &WindowTracker::foregroundChanged, this, [this](HWND hwnd, quint32) {
+		this->watchElevatedPointer(root(hwnd));
 		this->onForeground(hwnd);
 	});
 	QObject::connect(VirtualDesktops::instance(), &VirtualDesktops::currentChanged, this, &FocusShadow::onWorkspaceShown);
