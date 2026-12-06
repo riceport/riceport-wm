@@ -78,7 +78,10 @@ bool threadAlive(DWORD thread) {
 	return alive;
 }
 
+DWORD gHookError = 0; // NOLINT
+
 bool hookThread(DWORD thread) {
+	gHookError = 0;
 	if (thread == 0) return false;
 	std::erase_if(gHooks, [](const std::pair<DWORD, HHOOK>& entry) {
 		if (threadAlive(entry.first)) return false;
@@ -89,7 +92,10 @@ bool hookThread(DWORD thread) {
 		if (entry.first == thread) return true;
 	}
 	auto* hook = SetWindowsHookExW(WH_CALLWNDPROC, gPark.proc, gPark.module, thread);
-	if (hook == nullptr) return false;
+	if (hook == nullptr) {
+		gHookError = GetLastError();
+		return false;
+	}
 	gHooks.emplace_back(thread, hook);
 	return true;
 }
@@ -97,7 +103,7 @@ bool hookThread(DWORD thread) {
 LRESULT onRequest(const qs::windows::park32::Request& request) {
 	using qs::windows::park32::Op;
 	switch (request.op) {
-	case Op::Hook: return hookThread(static_cast<DWORD>(request.a)) ? 1 : 0;
+	case Op::Hook: return hookThread(static_cast<DWORD>(request.a)) ? 1 : -static_cast<LRESULT>(gHookError != 0 ? gHookError : 1);
 	case Op::SetSink: gPark.setSink(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.a))); return 1; // NOLINT
 	case Op::SetTrace: gPark.setTrace(request.a != 0 ? TRUE : FALSE); return 1;
 	case Op::WantFamily: {

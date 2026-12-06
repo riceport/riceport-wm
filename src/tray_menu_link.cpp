@@ -404,8 +404,10 @@ void prepareFor(HWND owner) {
 		park32::Request request;
 		request.op = park32::Op::Hook;
 		request.a = GetWindowThreadProcessId(owner, nullptr);
-		if (!startBridge() || bridgeCall(request) == 0) {
-			qCInfo(logTrayMenuLink) << "The 32-bit bridge could not load the park DLL for tray window" << owner;
+		const auto result = startBridge() ? bridgeCall(request) : 0;
+		if (result <= 0) {
+			qCInfo(logTrayMenuLink) << "The 32-bit bridge could not load the park DLL for tray window" << owner
+			                        << "thread" << request.a << "error" << -result;
 		}
 		return;
 	}
