@@ -53,6 +53,32 @@ void applyTag(QSet<QString>& tags, const QString& effect) {
 
 }
 
+std::optional<HyprOpacityRule> parseOpacityRule(const QString& raw) {
+	HyprOpacityRule result;
+	int index = 0;
+	for (const auto& word: raw.split(' ')) {
+		if (word == QStringLiteral("opacity")) continue;
+		if (word == QStringLiteral("override")) {
+			if (index == 1) result.active.overridden = true;
+			else if (index == 2) result.inactive.overridden = true;
+			else if (index == 3) result.fullscreen.overridden = true;
+			continue;
+		}
+		bool ok = false;
+		const auto alpha = word.toFloat(&ok);
+		if (!ok || index > 2) return std::nullopt;
+		if (index == 0) result.active.alpha = alpha;
+		else if (index == 1) result.inactive.alpha = alpha;
+		else result.fullscreen.alpha = alpha;
+		++index;
+	}
+	if (index == 1) {
+		result.inactive = result.active;
+		result.fullscreen = result.active;
+	}
+	return result;
+}
+
 HyprRuleResult evaluateWindowRules(const QList<HyprWindowRule>& rules, const HyprWindowFacts& facts) {
 	HyprRuleResult result;
 	for (const auto& rule: rules) {

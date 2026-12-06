@@ -50,10 +50,12 @@ public:
 	void setTitleBars(bool shown);
 	[[nodiscard]] BYTE windowAlpha(HWND hwnd) const;
 	[[nodiscard]] BYTE alphaFor(bool active) const;
+	[[nodiscard]] BYTE alphaFor(TrackedWindow* window, bool active) const;
 	[[nodiscard]] bool opacityOverriding() const;
 	[[nodiscard]] bool fadesOpacity(HWND hwnd) const;
 	void fadeTo(HWND hwnd, const DimLevel& level);
 	[[nodiscard]] static DimLevel opacityOf(HWND hwnd);
+	void rulesChanged() { this->update(); }
 
 signals:
 	void bordersChanged();

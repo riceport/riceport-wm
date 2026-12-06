@@ -9,6 +9,7 @@
 #include <qjsonobject.h>
 #include <qloggingcategory.h>
 #include <qregularexpression.h>
+#include <qtimer.h>
 
 #include "dispatcher.hpp"
 #include "hypr_model.hpp"
@@ -18,6 +19,7 @@
 #include "super_drag.hpp"
 #include "tiling.hpp"
 #include "virtual_desktops.hpp"
+#include "window_decorations.hpp"
 #include "window_tracker.hpp"
 
 extern "C" {
@@ -263,6 +265,7 @@ bool LuaConfig::load() {
 	qCInfo(logLua).nospace() << "Loaded " << path << ": " << this->mBinds.size() << " binds, "
 	                         << this->mEnvironment.size() << " env, " << this->mErrors.size() << " errors";
 	if (this->bindsChanged) this->bindsChanged();
+	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
 	return true;
 }
 
@@ -689,6 +692,19 @@ int LuaConfig::workspaceRule(lua_State* L) {
 }
 
 QString LuaConfig::workspaceRuleFor(TrackedWindow* window) const {
+	return this->ruleEffectFor(window, QStringLiteral("workspace"));
+}
+
+bool LuaConfig::hasRuleEffect(const QString& key) const {
+	for (const auto& rule: this->mWindowRules) {
+		for (const auto& effect: rule.effects) {
+			if (effect.first == key) return true;
+		}
+	}
+	return false;
+}
+
+QString LuaConfig::ruleEffectFor(TrackedWindow* window, const QString& key) const {
 	if (window == nullptr || this->mWindowRules.isEmpty()) return {};
 	auto* tiling = TilingManager::active();
 	const HyprWindowFacts facts {
@@ -699,7 +715,7 @@ QString LuaConfig::workspaceRuleFor(TrackedWindow* window) const {
 	    .floating = tiling != nullptr && !tiling->isTiled(window),
 	    .fullscreen = window->fullscreen(),
 	};
-	return evaluateWindowRules(this->mWindowRules, facts).effects.value(QStringLiteral("workspace"));
+	return evaluateWindowRules(this->mWindowRules, facts).effects.value(key);
 }
 
 int LuaConfig::curve(lua_State* L) {

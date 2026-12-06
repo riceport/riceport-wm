@@ -1086,6 +1086,7 @@ void DesktopSlide::previewFocus(qsizetype to) {
 	auto* focused = FocusShadow::instance()->focusAfterSwitch(to);
 	auto* dim = InactiveDim::instance();
 	auto* decorations = DecorationManager::instance();
+	auto* tracker = WindowTracker::instance();
 	const auto strength = dim->strength();
 	const auto dimming = dim->enabled();
 	QHash<HWND, DimLevel> shades;
@@ -1100,7 +1101,7 @@ void DesktopSlide::previewFocus(qsizetype to) {
 				shades.insert(thumb.shaded, level);
 			}
 			if (thumb.fadesAlpha && thumb.window != nullptr && !alphas.contains(thumb.window)) {
-				const auto goal = static_cast<float>(decorations->alphaFor(thumb.window == focused)) / 255;
+				const auto goal = static_cast<float>(decorations->alphaFor(tracker != nullptr ? tracker->windowFor(thumb.window) : nullptr, thumb.window == focused)) / 255;
 				auto level = thumb.alpha.toward(goal);
 				if (level.start == 0) level.start = dimNowMs();
 				alphas.insert(thumb.window, level);

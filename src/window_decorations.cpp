@@ -15,6 +15,8 @@
 #include <qstring.h>
 
 #include "elevated_helper/client.hpp"
+#include "hypr_window_rules.hpp"
+#include "lua_config.hpp"
 #include "title_style.hpp"
 #include "util.hpp"
 #include "window_tracker.hpp"
@@ -267,7 +269,8 @@ bool DecorationManager::overriding() const {
 }
 
 bool DecorationManager::opacityOverriding() const {
-	return this->alphaFor(true) != 255 || this->alphaFor(false) != 255;
+	return this->alphaFor(true) != 255 || this->alphaFor(false) != 255
+	    || LuaConfig::instance()->hasRuleEffect(QStringLiteral("opacity"));
 }
 
 BYTE DecorationManager::windowAlpha(HWND hwnd) const {
@@ -354,6 +357,13 @@ void DecorationManager::stepFades() {
 BYTE DecorationManager::alphaFor(bool active) const {
 	auto opacity = active ? this->mActiveOpacity : this->mInactiveOpacity;
 	return static_cast<BYTE>(qRound(qBound(0.1, opacity, 1.0) * 255));
+}
+
+BYTE DecorationManager::alphaFor(TrackedWindow* window, bool active) const {
+	const auto global = static_cast<float>(active ? this->mActiveOpacity : this->mInactiveOpacity);
+	const auto rule = parseOpacityRule(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("opacity")));
+	const auto opacity = rule.has_value() ? (active ? rule->active : rule->inactive).applied(global) : global;
+	return static_cast<BYTE>(qRound(qBound(0.1, static_cast<double>(opacity), 1.0) * 255));
 }
 
 void DecorationManager::update() {
@@ -495,7 +505,7 @@ void DecorationManager::apply(TrackedWindow* window) {
 		state.foreign = true;
 	}
 
-	auto alpha = this->alphaFor(active);
+	auto alpha = this->alphaFor(window, active);
 	auto fullscreen = window->fullscreen() || (coversMonitor(hwnd) && !IsZoomed(hwnd));
 	auto eligible = !state.foreign && !state.denied && !window->isUwpFrame() && !fullscreen;
 	if (alpha != 255 && eligible) {

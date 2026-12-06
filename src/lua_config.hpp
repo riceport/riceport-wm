@@ -54,6 +54,8 @@ public:
 	[[nodiscard]] bool loaded() const { return this->state != nullptr; }
 	[[nodiscard]] const QList<LuaBind>& binds() const { return this->mBinds; }
 	[[nodiscard]] QString workspaceRuleFor(TrackedWindow* window) const;
+	[[nodiscard]] QString ruleEffectFor(TrackedWindow* window, const QString& key) const;
+	[[nodiscard]] bool hasRuleEffect(const QString& key) const;
 	[[nodiscard]] const QList<HyprWorkspaceRule>& workspaceRules() const { return this->mWorkspaceRules; }
 	[[nodiscard]] const QHash<QString, QString>& environment() const { return this->mEnvironment; }
 	[[nodiscard]] const HyprAnimationTree& animations() const { return this->mAnimations; }

@@ -14,6 +14,7 @@ using qs::windows::firstGap;
 using qs::windows::HyprWorkspaceFacts;
 using qs::windows::HyprWorkspaceRule;
 using qs::windows::linuxClassFor;
+using qs::windows::parseOpacityRule;
 using qs::windows::workspaceSelectorMatches;
 
 namespace {
@@ -42,6 +43,22 @@ class HyprWindowRulesTest: public QObject {
 	Q_OBJECT;
 
 private slots:
+	static void opacityRuleLikeHyprland() {
+		const auto caelestia = parseOpacityRule(QStringLiteral("0.95 override"));
+		QVERIFY(caelestia.has_value());
+		QCOMPARE(caelestia->inactive.applied(0.9F), 0.95F);
+		QVERIFY(caelestia->fullscreen.overridden);
+		const auto plain = parseOpacityRule(QStringLiteral("0.8 0.5"));
+		QVERIFY(plain.has_value());
+		QCOMPARE(plain->active.applied(0.5F), 0.4F);
+		QCOMPARE(plain->inactive.applied(1.F), 0.5F);
+		QCOMPARE(plain->fullscreen.alpha, 1.F);
+		const auto second = parseOpacityRule(QStringLiteral("1.0 override 0.7 override"));
+		QVERIFY(second->active.overridden && second->inactive.overridden);
+		QVERIFY(!parseOpacityRule(QString()).has_value());
+		QVERIFY(!parseOpacityRule(QStringLiteral("0.1 0.2 0.3 0.4")).has_value());
+	}
+
 	static void tagsCarryEffects() {
 		const auto result = evaluateWindowRules(specialRules(), {.className = QStringLiteral("discord")});
 		QVERIFY(result.tags.contains(QStringLiteral("communication_app")));
