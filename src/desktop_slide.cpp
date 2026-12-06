@@ -27,6 +27,7 @@
 #include "focus_shadow.hpp"
 #include "window_decorations.hpp"
 #include "inactive_dim.hpp"
+#include "lua_config.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "tiling.hpp"
@@ -43,18 +44,13 @@ namespace {
 Q_LOGGING_CATEGORY(logSlide, "quickshell.windows.slide", QtWarningMsg);
 
 constexpr auto* OVERLAY_CLASS = L"QuickshellDesktopSlide";
-constexpr double SLIDE_MS = 700;
 constexpr double SWIPE_CANCEL_RATIO = 0.2;
 constexpr int WORKSPACE_GAP = 50;
 constexpr int SETTLE_RETRY_MS = 30;
 constexpr int SETTLE_RETRIES = 30;
 constexpr int HOLD_MS = 150;
-constexpr int COMMIT_MS = 400;
+constexpr double COMMIT_SHARE = 400.0 / 700.0;
 
-constexpr double CURVE_X1 = 0.1;
-constexpr double CURVE_Y1 = 1.0;
-constexpr double CURVE_X2 = 0.0;
-constexpr double CURVE_Y2 = 1.0;
 constexpr double SPECIAL_OUT_MS = 120;
 
 double bezier(double a, double b, double t) {
@@ -71,17 +67,6 @@ double curveAt(double x1, double y1, double x2, double y2, double x) {
 		else hi = mid;
 	}
 	return bezier(y1, y2, (lo + hi) / 2);
-}
-
-double ease(double x) {
-	auto lo = 0.0;
-	auto hi = 1.0;
-	for (auto i = 0; i < 40; i++) {
-		auto mid = (lo + hi) / 2;
-		if (bezier(CURVE_X1, CURVE_X2, mid) < x) lo = mid;
-		else hi = mid;
-	}
-	return bezier(CURVE_Y1, CURVE_Y2, (lo + hi) / 2);
 }
 
 LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -417,6 +402,7 @@ void DesktopSlide::swipeEnd(SwipeRelease release) {
 		auto lock = std::lock_guard(this->mutex);
 		this->cameraFrom = this->manualCamera;
 		this->cameraTo = this->bases.value(to);
+		this->loadAnimation();
 		this->startedAt = std::chrono::steady_clock::now();
 		this->settledSent = false;
 		this->commitSent = false;
@@ -474,6 +460,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	}
 	{
 		auto lock = std::lock_guard(this->mutex);
+		this->loadAnimation();
 		this->startedAt = std::chrono::steady_clock::now();
 	}
 
@@ -501,10 +488,10 @@ void DesktopSlide::retarget(qsizetype to) {
 
 		auto now = std::chrono::steady_clock::now();
 		auto elapsed = std::chrono::duration<double, std::milli>(now - this->startedAt).count();
-		auto progress = std::clamp(elapsed / SLIDE_MS, 0.0, 1.0);
+		auto progress = this->slideSpent(elapsed);
 		auto camera = this->manual
 		                ? this->manualCamera
-		                : this->cameraFrom + (this->cameraTo - this->cameraFrom) * ease(progress);
+		                : this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
 
 		auto here = this->target;
 		auto nearest = std::numeric_limits<double>::max();
@@ -541,6 +528,7 @@ void DesktopSlide::retarget(qsizetype to) {
 
 		this->cameraFrom = camera;
 		this->cameraTo = this->bases.value(to);
+		this->loadAnimation();
 		this->startedAt = now;
 		this->target = to;
 		this->settledSent = false;
@@ -952,8 +940,8 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		auto elapsed = std::chrono::duration<double, std::milli>(
 		    std::chrono::steady_clock::now() - this->startedAt
 		).count();
-		auto progress = std::clamp(elapsed / SLIDE_MS, 0.0, 1.0);
-		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * ease(progress);
+		auto progress = this->slideSpent(elapsed);
+		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
 		this->layoutThumbs(this->manual ? this->manualCamera : camera);
 	}
 	for (const auto& thumb: std::as_const(previousThumbs)) this->releaseThumb(thumb);
@@ -1128,6 +1116,18 @@ void DesktopSlide::previewFocus(qsizetype to) {
 	qCDebug(logSlide) << "Focus preview toward desktop" << to << "focuses" << focused;
 }
 
+void DesktopSlide::loadAnimation() {
+	const auto& tree = LuaConfig::instance()->animations();
+	const auto animation = tree.animation(QStringLiteral("workspacesIn"));
+	this->slideMs = animation.enabled ? animation.durationMs() : 0.0;
+	this->slideCurve = tree.bezier(animation.curve);
+	qCDebug(logSlide) << "Desktop slide follows" << animation.source << this->slideMs << "ms" << animation.curve;
+}
+
+double DesktopSlide::slideSpent(double elapsed) const {
+	return this->slideMs <= 0.0 ? 1.0 : std::clamp(elapsed / this->slideMs, 0.0, 1.0);
+}
+
 void DesktopSlide::run() {
 	auto last = std::chrono::steady_clock::now();
 	auto period = refreshPeriodMs();
@@ -1141,13 +1141,13 @@ void DesktopSlide::run() {
 		last = std::chrono::steady_clock::now();
 		auto lock = std::lock_guard(this->mutex);
 		auto elapsed = std::chrono::duration<double, std::milli>(last - this->startedAt).count();
-		auto progress = std::clamp(elapsed / SLIDE_MS, 0.0, 1.0);
-		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * ease(progress);
+		auto progress = this->slideSpent(elapsed);
+		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
 		this->layoutThumbs(this->manual ? this->manualCamera : camera);
 		this->layoutSpecial();
 		if (this->manual) continue;
 
-		if (elapsed >= COMMIT_MS && !this->commitSent) {
+		if (elapsed >= this->slideMs * COMMIT_SHARE && !this->commitSent) {
 			this->commitSent = true;
 			QMetaObject::invokeMethod(this, &DesktopSlide::onCommit, Qt::QueuedConnection);
 		}

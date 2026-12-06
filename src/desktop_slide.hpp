@@ -16,6 +16,7 @@
 #include <qtimer.h>
 #include <qtypes.h>
 
+#include "hypr_animations.hpp"
 #include "inactive_dim.hpp"
 
 namespace qs::windows {
@@ -96,6 +97,8 @@ private:
 	void prepareBackdrop();
 	void releaseBackdrop();
 	void run();
+	void loadAnimation();
+	[[nodiscard]] double slideSpent(double elapsed) const;
 	void layoutThumbs(double camera);
 	void previewFocus(qsizetype to);
 	void onSettled();
@@ -127,6 +130,8 @@ private:
 	double cameraFrom = 0;
 	double cameraTo = 0;
 	std::chrono::steady_clock::time_point startedAt;
+	double slideMs = 700;
+	HyprBezier slideCurve {{0.1, 1.0}, {0.0, 1.0}};
 	bool settledSent = false;
 	bool commitSent = false;
 	bool manual = false;
