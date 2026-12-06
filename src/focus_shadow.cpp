@@ -38,6 +38,8 @@ constexpr qsizetype TITLE_CHARS = 40;
 constexpr int WORKSPACE_POLL_MS = 30;
 constexpr int WORKSPACE_MAX_WAITS = 60;
 constexpr int WORKSPACE_VERIFY_MS = 150;
+constexpr ULONGLONG SELF_MINIMIZE_MS = 2000;
+constexpr UINT SELF_RESTORE_TIMEOUT_MS = 300;
 constexpr auto PLACEHOLDER_CLASS = L"RiceportFocusPlaceholder";
 
 std::atomic<FocusShadow*> gPointerTarget = nullptr; // NOLINT
@@ -160,7 +162,10 @@ void FocusShadow::start() {
 	}
 
 	auto* tracker = WindowTracker::instance();
-	for (auto* window: tracker->windows()) this->model.mapped(toId(window->hwnd()), true);
+	for (auto* window: tracker->windows()) {
+		this->model.mapped(toId(window->hwnd()), true);
+		this->watchMinimize(window);
+	}
 	this->model.takeEffects();
 	if (auto* window = tracker->windowFor(root(GetForegroundWindow()))) {
 		this->model.foregroundTaken(toId(window->hwnd()));
@@ -221,7 +226,7 @@ FocusFacts FocusShadow::liveFacts(const TrackedWindow* window) const {
 	auto* tiling = TilingManager::active();
 	return {
 	    .exists = true,
-	    .mapped = !window->minimized() && IsWindowVisible(window->hwnd()) != FALSE,
+	    .mapped = IsIconic(window->hwnd()) == FALSE && IsWindowVisible(window->hwnd()) != FALSE,
 	    .floating = tiling == nullptr || !tiling->isTiled(const_cast<TrackedWindow*>(window)), // NOLINT
 	    .pinned = window->desktop() < 0 && !Scratchpad::holds(window),
 	    .workspace = this->workspaceOf(window),
@@ -347,6 +352,7 @@ void FocusShadow::focusUrgentOrLast() {
 
 void FocusShadow::onAdded(TrackedWindow* window) {
 	const auto hwnd = window->hwnd();
+	this->watchMinimize(window);
 	if (window->preexisting()) {
 		this->model.mapped(toId(hwnd), true);
 		this->model.takeEffects();
@@ -396,6 +402,9 @@ FocusId FocusShadow::closeCandidate(HWND closing, const QRect& rect) const {
 
 void FocusShadow::onRemoved(TrackedWindow* window) {
 	const auto hwnd = window->hwnd();
+	this->selfMinimized.remove(hwnd);
+	this->lostWhileFullscreen.remove(hwnd);
+	if (this->lastForegroundTop == hwnd) this->lastForegroundTop = nullptr;
 	this->dyingFacts = this->liveFacts(window);
 	this->dyingFacts.mapped = false;
 	this->dyingFacts.floating = !this->tiled.value(hwnd, false);
@@ -448,7 +457,38 @@ void FocusShadow::applyFocus(const QString& tag, bool retry) {
 	            + (ok ? QString() : QStringLiteral(" — Windows lo rechazó")));
 }
 
+void FocusShadow::watchMinimize(TrackedWindow* window) {
+	const auto hwnd = window->hwnd();
+	QObject::connect(window, &TrackedWindow::minimizedChanged, this, [this, hwnd] {
+		if (IsIconic(hwnd) == FALSE) {
+			this->selfMinimized.remove(hwnd);
+			return;
+		}
+		const auto lost = this->lostWhileFullscreen.take(hwnd);
+		if (lost == 0 || GetTickCount64() - lost > SELF_MINIMIZE_MS) return;
+		this->selfMinimized.insert(hwnd);
+		this->write(this->label(hwnd) + QStringLiteral(" se minimizó sola al perder el teclado; vuelve al mostrar su escritorio"));
+	});
+}
+
+HWND FocusShadow::selfMinimizedOn(qsizetype desktop) const {
+	auto* tracker = WindowTracker::instance();
+	for (auto* hwnd: this->selfMinimized) {
+		auto* window = tracker->windowFor(hwnd);
+		if (window != nullptr && window->desktop() == desktop && IsIconic(hwnd) != FALSE) return hwnd;
+	}
+	return nullptr;
+}
+
 void FocusShadow::onWorkspaceShown() {
+	if (this->mDriveWorkspace && !Scratchpad::instance()->shown()) {
+		if (auto* game = this->selfMinimizedOn(VirtualDesktops::instance()->currentIndex())) {
+			DWORD_PTR result = 0;
+			SendMessageTimeoutW(game, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, SELF_RESTORE_TIMEOUT_MS, &result);
+			this->selfMinimized.remove(game);
+			this->write(QStringLiteral("Restaurada ") + this->label(game) + QStringLiteral(" (se había minimizado sola)"));
+		}
+	}
 	this->model.workspaceShown(this->activeWorkspace(), this->underCursor());
 	if (this->movedDuringSlide && this->model.options().followMouse == 1 && this->slideHover != nullptr) {
 		auto* window = WindowTracker::instance()->windowFor(this->slideHover);
@@ -470,6 +510,7 @@ void FocusShadow::onWorkspaceShown() {
 
 HWND FocusShadow::focusAfterSwitch(qsizetype desktop) const {
 	const auto workspace = QString::number(desktop + 1);
+	if (auto* game = this->selfMinimizedOn(desktop)) return game;
 	if (this->slideHover != nullptr && this->model.options().followMouse == 1) {
 		auto* window = WindowTracker::instance()->windowFor(this->slideHover);
 		if (window != nullptr && window->desktop() == desktop) return this->slideHover;
@@ -644,6 +685,13 @@ bool FocusShadow::switchingTo(const TrackedWindow* window) const {
 void FocusShadow::onForeground(HWND hwnd) {
 	this->rememberTiling();
 	auto* top = root(hwnd);
+	if (this->lastForegroundTop != nullptr && this->lastForegroundTop != top) {
+		auto* previous = WindowTracker::instance()->windowFor(this->lastForegroundTop);
+		if (previous != nullptr && previous->fullscreen() && IsIconic(this->lastForegroundTop) == FALSE) {
+			this->lostWhileFullscreen.insert(this->lastForegroundTop, GetTickCount64());
+		}
+	}
+	this->lastForegroundTop = top;
 	auto* window = WindowTracker::instance()->windowFor(top);
 	if (window == nullptr) {
 		this->write(QStringLiteral("Real: primer plano fuera de las ventanas → ") + this->label(top));

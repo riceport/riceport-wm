@@ -507,7 +507,9 @@ void DecorationManager::apply(TrackedWindow* window) {
 
 	auto alpha = this->alphaFor(window, active);
 	auto fullscreen = window->fullscreen() || (coversMonitor(hwnd) && !IsZoomed(hwnd));
-	auto eligible = !state.foreign && !state.denied && !window->isUwpFrame() && !fullscreen;
+	// A minimized window may come back fullscreen (games minimize on focus loss): never leave it layered,
+	// or Windows composes it instead of letting it flip, and every animation stutters while it runs.
+	auto eligible = !state.foreign && !state.denied && !window->isUwpFrame() && !fullscreen && !window->minimized();
 	if (alpha != 255 && eligible) {
 		if (!state.addedLayered) {
 			if (layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {

@@ -2,6 +2,7 @@
 
 #include <qfile.h>
 #include <qhash.h>
+#include <qset.h>
 #include <qobject.h>
 #include <qstring.h>
 #include <qt_windows.h>
@@ -78,6 +79,13 @@ private:
 	FocusModel model {*this};
 	bool mRunning = false;
 	HWND dying = nullptr;
+	// Fullscreen windows that minimized themselves right after losing the keyboard (games do), restored
+	// when their desktop is shown again, as Hyprland has no minimizing and the game would look gone.
+	void watchMinimize(TrackedWindow* window);
+	[[nodiscard]] HWND selfMinimizedOn(qsizetype desktop) const;
+	QHash<HWND, ULONGLONG> lostWhileFullscreen;
+	QSet<HWND> selfMinimized;
+	HWND lastForegroundTop = nullptr;
 	FocusFacts dyingFacts;
 	mutable QHash<HWND, QString> labels;
 	QHash<HWND, ULONGLONG> activatedAt;
