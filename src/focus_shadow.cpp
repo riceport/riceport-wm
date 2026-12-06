@@ -7,6 +7,7 @@
 #include <limits>
 
 #include <dwmapi.h>
+#include <qcursor.h>
 #include <qdatetime.h>
 #include <qdir.h>
 #include <qlogging.h>
@@ -414,7 +415,10 @@ void FocusShadow::onRemoved(TrackedWindow* window) {
 	const auto id = toId(hwnd);
 	const auto wasFocused = this->model.focused() == id;
 	const auto candidate = this->closeCandidate(hwnd, rect);
-	const auto under = this->underCursor();
+	auto under = this->underCursor();
+	// Hyprland recalculates the layout before it looks under the cursor, so a pointer over a closing tile
+	// lands on the tile that takes its place; here the other tiles have not moved yet.
+	if ((under == 0 || under == id) && this->tiled.value(hwnd, false) && rect.contains(QCursor::pos())) under = candidate;
 	this->model.unmapped(id, under, candidate);
 	this->dying = nullptr;
 	this->dyingFacts = {};
