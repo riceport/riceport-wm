@@ -19,6 +19,16 @@ __declspec(allocate(".qsshared")) volatile LONG gShutdown = 0;                  
 __declspec(allocate(".qsshared")) volatile LONG gShutdownEpoch = 0;              // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gExcludedCount = 0;                // NOLINT
 __declspec(allocate(".qsshared")) wchar_t gExcluded[MAX_EXCLUDED][MAX_NAME] = {}; // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG64 gMenuSink = 0;                   // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuWantPid = 0;                  // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuWantTick = 0;                 // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuSeq = 0;                      // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG64 gMenuOwner = 0;                  // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuThread = 0;                   // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuAnswerSeq = 0;                // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG64 gMenuAnswerMenu = 0;             // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuAnswerPos = 0;                // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuAnswerId = 0;                 // NOLINT
 
 namespace {
 
@@ -144,6 +154,120 @@ HDWP WINAPI hookDeferWindowPos(HDWP batch, HWND hwnd, HWND after, int x, int y, 
 	return gDeferWindowPos(batch, hwnd, after, x, y, cx, cy, flags);
 }
 
+using TrackPopupMenuFn = BOOL(WINAPI*)(HMENU, UINT, int, int, int, HWND, const RECT*);
+using TrackPopupMenuExFn = BOOL(WINAPI*)(HMENU, UINT, int, int, HWND, LPTPMPARAMS);
+
+TrackPopupMenuFn gTrackPopupMenu = nullptr;     // NOLINT
+TrackPopupMenuExFn gTrackPopupMenuEx = nullptr; // NOLINT
+constexpr DWORD MENU_WANT_MS = 2000;
+constexpr DWORD MENU_POLL_MS = 250;
+constexpr int MENU_INIT_DEPTH = 8;
+
+bool menuWantedHere() {
+	const auto pid = static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantPid, 0, 0));
+	if (pid == 0 || pid != GetCurrentProcessId()) return false;
+	const auto at = static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantTick, 0, 0));
+	if (GetTickCount() - at > MENU_WANT_MS) return false;
+	auto* sink = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gMenuSink, 0, 0)); // NOLINT
+	if (sink == nullptr || IsWindow(sink) == FALSE) return false;
+	return static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantPid, 0, static_cast<LONG>(pid))) == pid;
+}
+
+void initPopups(HWND owner, HMENU menu, UINT index, int depth) {
+	if (depth > MENU_INIT_DEPTH || IsMenu(menu) == FALSE) return;
+	SendMessageW(owner, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(menu), MAKELPARAM(index, FALSE)); // NOLINT
+	const auto count = GetMenuItemCount(menu);
+	for (int i = 0; i < count; i++) {
+		auto* sub = GetSubMenu(menu, i);
+		if (sub != nullptr) initPopups(owner, sub, static_cast<UINT>(i), depth + 1);
+	}
+}
+
+struct MenuAnswer {
+	HMENU menu = nullptr;
+	int pos = -1;
+	UINT id = 0;
+};
+
+MenuAnswer waitForAnswer(LONG seq, UINT doneMessage) {
+	auto* shell = OpenProcess(SYNCHRONIZE, FALSE, gShellPid);
+	MenuAnswer answer;
+	for (;;) {
+		if (InterlockedCompareExchange(&gMenuAnswerSeq, 0, 0) == seq) {
+			answer.menu = reinterpret_cast<HMENU>(InterlockedCompareExchange64(&gMenuAnswerMenu, 0, 0)); // NOLINT
+			answer.pos = static_cast<int>(InterlockedCompareExchange(&gMenuAnswerPos, 0, 0));
+			answer.id = static_cast<UINT>(InterlockedCompareExchange(&gMenuAnswerId, 0, 0));
+			break;
+		}
+		if (InterlockedCompareExchange(&gMenuSeq, 0, 0) != seq) break;
+		if (InterlockedCompareExchange(&gShutdown, 0, 0) != 0) break;
+		const DWORD handles = shell != nullptr ? 1 : 0;
+		const auto woke = MsgWaitForMultipleObjectsEx(handles, &shell, MENU_POLL_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		if (shell != nullptr && woke == WAIT_OBJECT_0) break;
+		MSG msg {};
+		auto quit = false;
+		while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+			if (msg.message == doneMessage && msg.hwnd == nullptr) continue;
+			if (msg.message == WM_QUIT) {
+				PostQuitMessage(static_cast<int>(msg.wParam));
+				quit = true;
+				break;
+			}
+			TranslateMessage(&msg);
+			DispatchMessageW(&msg);
+		}
+		if (quit) break;
+	}
+	if (shell != nullptr) CloseHandle(shell);
+	return answer;
+}
+
+BOOL handOverMenu(HMENU menu, UINT flags, HWND owner) {
+	static const UINT reportMessage = RegisterWindowMessageW(L"RiceportTrayMenuReport");
+	static const UINT doneMessage = RegisterWindowMessageW(L"RiceportTrayMenuDone");
+	auto* sink = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gMenuSink, 0, 0)); // NOLINT
+
+	SendMessageW(owner, WM_ENTERMENULOOP, TRUE, 0);
+	SendMessageW(owner, WM_INITMENU, reinterpret_cast<WPARAM>(menu), 0); // NOLINT
+	initPopups(owner, menu, 0, 0);
+
+	const auto seq = InterlockedIncrement(&gMenuSeq);
+	InterlockedExchange64(&gMenuOwner, reinterpret_cast<LONG64>(owner)); // NOLINT
+	InterlockedExchange(&gMenuThread, static_cast<LONG>(GetCurrentThreadId()));
+	PostMessageW(sink, reportMessage, static_cast<WPARAM>(seq), reinterpret_cast<LPARAM>(menu)); // NOLINT
+
+	const auto answer = waitForAnswer(seq, doneMessage);
+
+	SendMessageW(owner, WM_MENUSELECT, MAKEWPARAM(0, 0xFFFF), 0);
+	SendMessageW(owner, WM_EXITMENULOOP, TRUE, 0);
+
+	if ((flags & TPM_RETURNCMD) != 0) return static_cast<BOOL>(answer.id);
+	if (answer.id != 0 && (flags & TPM_NONOTIFY) == 0) {
+		MENUINFO info {.cbSize = sizeof(MENUINFO), .fMask = MIM_STYLE};
+		auto* chosen = answer.menu != nullptr ? answer.menu : menu;
+		if (GetMenuInfo(chosen, &info) != FALSE && (info.dwStyle & MNS_NOTIFYBYPOS) != 0 && answer.pos >= 0) {
+			PostMessageW(owner, WM_MENUCOMMAND, static_cast<WPARAM>(answer.pos), reinterpret_cast<LPARAM>(chosen)); // NOLINT
+		} else {
+			PostMessageW(owner, WM_COMMAND, MAKEWPARAM(answer.id, 0), 0);
+		}
+	}
+	return TRUE;
+}
+
+BOOL WINAPI hookTrackPopupMenu(HMENU menu, UINT flags, int x, int y, int reserved, HWND owner, const RECT* rect) {
+	if (owner == nullptr || IsMenu(menu) == FALSE || !menuWantedHere()) {
+		return gTrackPopupMenu(menu, flags, x, y, reserved, owner, rect);
+	}
+	return handOverMenu(menu, flags, owner);
+}
+
+BOOL WINAPI hookTrackPopupMenuEx(HMENU menu, UINT flags, int x, int y, HWND owner, LPTPMPARAMS params) {
+	if (owner == nullptr || IsMenu(menu) == FALSE || !menuWantedHere()) {
+		return gTrackPopupMenuEx(menu, flags, x, y, owner, params);
+	}
+	return handOverMenu(menu, flags, owner);
+}
+
 DWORD WINAPI superviseHooks(void* parameter) {
 	auto* self = static_cast<HMODULE>(parameter);
 	const DWORD shellPid = gShellPid;
@@ -188,6 +312,8 @@ void hookHere() {
 	hookApi("MoveWindow", &hookMoveWindow, &gMoveWindow);
 	hookApi("SetWindowPlacement", &hookSetWindowPlacement, &gSetWindowPlacement);
 	hookApi("DeferWindowPos", &hookDeferWindowPos, &gDeferWindowPos);
+	hookApi("TrackPopupMenu", &hookTrackPopupMenu, &gTrackPopupMenu);
+	hookApi("TrackPopupMenuEx", &hookTrackPopupMenuEx, &gTrackPopupMenuEx);
 	auto* worker = CreateThread(nullptr, 0, &superviseHooks, self, 0, nullptr);
 	if (worker == nullptr) { MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize(); FreeLibrary(self); return; }
 	CloseHandle(worker);
@@ -275,6 +401,34 @@ __declspec(dllexport) void qsParkShutdown() {
 	InterlockedExchange(&gEnabled, 0);
 	InterlockedExchange(&gShutdown, 1);
 	InterlockedIncrement(&gShutdownEpoch);
+}
+
+__declspec(dllexport) void qsTrayMenuSetSink(HWND sink) {
+	InterlockedExchange64(&gMenuSink, reinterpret_cast<LONG64>(sink)); // NOLINT
+}
+
+__declspec(dllexport) void qsTrayMenuWant(DWORD pid) {
+	InterlockedExchange(&gMenuWantTick, static_cast<LONG>(GetTickCount()));
+	InterlockedExchange(&gMenuWantPid, static_cast<LONG>(pid));
+}
+
+__declspec(dllexport) BOOL qsTrayMenuActive(LONG seq, HWND* owner, DWORD* thread) {
+	if (InterlockedCompareExchange(&gMenuSeq, 0, 0) != seq) return FALSE;
+	if (owner != nullptr) *owner = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gMenuOwner, 0, 0)); // NOLINT
+	if (thread != nullptr) *thread = static_cast<DWORD>(InterlockedCompareExchange(&gMenuThread, 0, 0));
+	return TRUE;
+}
+
+__declspec(dllexport) void qsTrayMenuAnswer(LONG seq, HMENU menu, int pos, UINT id) {
+	InterlockedExchange64(&gMenuAnswerMenu, reinterpret_cast<LONG64>(menu)); // NOLINT
+	InterlockedExchange(&gMenuAnswerPos, pos);
+	InterlockedExchange(&gMenuAnswerId, static_cast<LONG>(id));
+	InterlockedExchange(&gMenuAnswerSeq, seq);
+	const auto thread = static_cast<DWORD>(InterlockedCompareExchange(&gMenuThread, 0, 0));
+	if (thread != 0 && InterlockedCompareExchange(&gMenuSeq, 0, 0) == seq) {
+		static const UINT doneMessage = RegisterWindowMessageW(L"RiceportTrayMenuDone");
+		PostThreadMessageW(thread, doneMessage, static_cast<WPARAM>(seq), 0);
+	}
 }
 
 __declspec(dllexport) void qsParkSetExcluded(const wchar_t* const* names, int count) {

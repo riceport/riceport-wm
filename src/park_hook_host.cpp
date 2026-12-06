@@ -19,6 +19,7 @@
 #include <qloggingcategory.h>
 
 #include "park_hook/game_rules.hpp"
+#include "tray_menu_link.hpp"
 
 namespace qs::windows {
 
@@ -45,24 +46,17 @@ std::once_flag gThreadOnce;                      // NOLINT
 std::thread gHookThread;                          // NOLINT
 
 QString dllCopy() {
-	wchar_t exe[MAX_PATH] {};
-	GetModuleFileNameW(nullptr, exe, MAX_PATH);
-	const auto dir = QFileInfo(QString::fromWCharArray(exe)).absolutePath();
-	const auto source = dir + QStringLiteral("/qs-window-park.dll");
-	const QFileInfo info(source);
-	if (!info.exists()) return {};
-	QFile image(source);
-	if (!image.open(QIODevice::ReadOnly)) return {};
-	const auto stamp = QString::fromLatin1(QCryptographicHash::hash(image.readAll(), QCryptographicHash::Sha256).toHex().left(16));
-	QDir folder(dir + QStringLiteral("/park"));
+	const auto source = parkHookSourcePath();
+	const auto copy = parkHookCopyPath();
+	if (copy.isEmpty() || !QFileInfo::exists(source)) return {};
+	const QFileInfo target(copy);
+	QDir folder(target.absolutePath());
 	if (!folder.exists() && !folder.mkpath(QStringLiteral("."))) return {};
-	const auto name = QStringLiteral("qs-window-park-%1.dll").arg(stamp);
 	for (const auto& old: folder.entryList({QStringLiteral("qs-window-park-*.dll")}, QDir::Files)) {
-		if (old != name) folder.remove(old);
+		if (old != target.fileName()) folder.remove(old);
 	}
-	const auto copy = folder.filePath(name);
-	if (!QFileInfo::exists(copy) && !QFile::copy(source, copy)) return {};
-	return QDir::toNativeSeparators(copy);
+	if (!target.exists() && !QFile::copy(source, copy)) return {};
+	return copy;
 }
 
 void hookThread() {

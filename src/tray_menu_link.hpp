@@ -1,0 +1,28 @@
+#pragma once
+
+#include <windows.h>
+
+#include <qstring.h>
+
+namespace qs::windows {
+
+[[nodiscard]] QString parkHookSourcePath();
+[[nodiscard]] QString parkHookCopyPath();
+
+namespace traymenu {
+
+struct Report {
+	HWND owner = nullptr;
+	DWORD thread = 0;
+};
+
+[[nodiscard]] bool available();
+[[nodiscard]] UINT reportMessage();
+void setSink(HWND sink);
+void want(DWORD pid);
+[[nodiscard]] bool active(LONG seq, Report* report);
+void answer(LONG seq, HMENU menu, int pos, UINT id);
+
+} // namespace traymenu
+
+} // namespace qs::windows

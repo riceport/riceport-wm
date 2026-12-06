@@ -21,7 +21,7 @@ target_link_libraries(riceport-window-layout PUBLIC Qt6::Core)
 if (WIN32)
     set(RICEPORT_HELPER_TASK_PREFIX "Riceport" CACHE STRING "Prefix of the scheduled task that starts the elevated window helper")
 
-    add_library(riceport-window-platform STATIC src/util.cpp src/key_input.cpp src/keyboard_hook.cpp src/key_names.cpp src/startup.cpp src/shell_bridge.cpp src/elevated_helper/client.cpp)
+    add_library(riceport-window-platform STATIC src/util.cpp src/key_input.cpp src/keyboard_hook.cpp src/key_names.cpp src/startup.cpp src/shell_bridge.cpp src/tray_menu_link.cpp src/elevated_helper/client.cpp)
     add_library(Riceport::WindowPlatform ALIAS riceport-window-platform)
     target_compile_features(riceport-window-platform PUBLIC cxx_std_20)
     target_include_directories(riceport-window-platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
