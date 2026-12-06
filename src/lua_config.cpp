@@ -196,6 +196,7 @@ void LuaConfig::close() {
 	this->recorded.clear();
 	this->mWindowRules.clear();
 	this->mWorkspaceRules.clear();
+	this->mAnimations.reset();
 	this->mErrors.clear();
 	this->currentSubmap.clear();
 }
@@ -345,9 +346,10 @@ void LuaConfig::registerApi() {
 
 	setFn("window_rule", LuaConfig::windowRule);
 	setFn("workspace_rule", LuaConfig::workspaceRule);
+	setFn("curve", LuaConfig::curve);
+	setFn("animation", LuaConfig::animation);
 
-	for (const auto* name: {"layer_rule", "monitor", "gesture", "animation", "curve",
-	                        "device", "permission", "plugin", "timer"})
+	for (const auto* name: {"layer_rule", "monitor", "gesture", "device", "permission", "plugin", "timer"})
 	{
 		lua_pushstring(L, name);
 		lua_pushcclosure(L, LuaConfig::record, 1);
@@ -698,6 +700,20 @@ QString LuaConfig::workspaceRuleFor(TrackedWindow* window) const {
 	    .fullscreen = window->fullscreen(),
 	};
 	return evaluateWindowRules(this->mWindowRules, facts).effects.value(QStringLiteral("workspace"));
+}
+
+int LuaConfig::curve(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	const auto error = parseHyprCurve(L, self->mAnimations);
+	if (!error.isEmpty()) self->addError(sourceInfo(L) + QStringLiteral(": ") + error);
+	return 0;
+}
+
+int LuaConfig::animation(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	const auto error = parseHyprAnimation(L, self->mAnimations);
+	if (!error.isEmpty()) self->addError(sourceInfo(L) + QStringLiteral(": ") + error);
+	return 0;
 }
 
 int LuaConfig::record(lua_State* L) {

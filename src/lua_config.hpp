@@ -8,6 +8,7 @@
 #include <qstringlist.h>
 #include <qtclasshelpermacros.h>
 
+#include "hypr_animations.hpp"
 #include "hypr_window_rules.hpp"
 #include "hypr_workspace_rules.hpp"
 
@@ -55,6 +56,7 @@ public:
 	[[nodiscard]] QString workspaceRuleFor(TrackedWindow* window) const;
 	[[nodiscard]] const QList<HyprWorkspaceRule>& workspaceRules() const { return this->mWorkspaceRules; }
 	[[nodiscard]] const QHash<QString, QString>& environment() const { return this->mEnvironment; }
+	[[nodiscard]] const HyprAnimationTree& animations() const { return this->mAnimations; }
 	[[nodiscard]] const QStringList& errors() const { return this->mErrors; }
 	[[nodiscard]] QString environmentValue(const QString& name) const;
 
@@ -101,6 +103,8 @@ private:
 	static int dispatcherCallable(lua_State* L);
 	static int dispatcherToString(lua_State* L);
 	static int record(lua_State* L);
+	static int curve(lua_State* L);
+	static int animation(lua_State* L);
 	static int windowRule(lua_State* L);
 	static int workspaceRule(lua_State* L);
 	static bool pushDispatcherFunction(lua_State* L, int index);
@@ -117,6 +121,7 @@ private:
 	QHash<QString, int> recorded;
 	QList<HyprWindowRule> mWindowRules;
 	QList<HyprWorkspaceRule> mWorkspaceRules;
+	HyprAnimationTree mAnimations;
 	QStringList mErrors;
 	std::function<void()> bindsChanged;
 	std::function<bool(const QString&)> submapHandler;

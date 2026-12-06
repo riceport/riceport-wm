@@ -126,6 +126,8 @@ if (WIN32)
         src/touchpad_reader.cpp
         src/state_link.cpp
         src/hypr_model.cpp
+        src/hypr_animations.cpp
+        src/hypr_animations_lua.cpp
         src/hypr_options.cpp
         src/hypr_binds.cpp
         src/lua_config.cpp
@@ -182,6 +184,12 @@ if (RICEPORT_WINDOW_MANAGER_TESTS)
         set_target_properties(hypr_binds_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         target_link_libraries(hypr_binds_test PRIVATE Riceport::WindowManager Qt6::Test)
         add_test(NAME hypr_binds_test COMMAND hypr_binds_test)
+
+        add_executable(hypr_animations_test test/hypr_animations_test.cpp)
+        set_target_properties(hypr_animations_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        target_compile_definitions(hypr_animations_test PRIVATE RICEPORT_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
+        target_link_libraries(hypr_animations_test PRIVATE Riceport::WindowManager riceport-lua Qt6::Test)
+        add_test(NAME hypr_animations_test COMMAND hypr_animations_test)
 
         add_executable(bind_table_test test/bind_table_test.cpp)
         set_target_properties(bind_table_test PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
