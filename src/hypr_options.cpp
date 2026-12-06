@@ -36,6 +36,11 @@ int& workspaceGap() {
 	return gap;
 }
 
+double& specialDim() {
+	static double dim = 0.2;
+	return dim;
+}
+
 QHash<QString, Option>& options() {
 	static QHash<QString, Option> table = [] {
 		auto* t = TilingManager::instance();
@@ -59,6 +64,7 @@ QHash<QString, Option>& options() {
 		add("decoration:active_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setActiveOpacity(v.toDouble()); }, [d] { return QVariant(d->activeOpacity()); });
 		add("decoration:inactive_opacity", Kind::Float, 1.0, [d](const QVariant& v) { d->setInactiveOpacity(v.toDouble()); }, [d] { return QVariant(d->inactiveOpacity()); });
 		add("decoration:dim_inactive", Kind::Bool, false, [](const QVariant& v) { InactiveDim::instance()->setEnabled(v.toBool()); }, [] { return QVariant(InactiveDim::instance()->enabled()); });
+		add("decoration:dim_special", Kind::Float, 0.2, [](const QVariant& v) { specialDim() = v.toDouble(); }, [] { return QVariant(specialDim()); });
 		add("decoration:dim_strength", Kind::Float, 0.5, [](const QVariant& v) { InactiveDim::instance()->setStrength(static_cast<float>(v.toDouble())); }, [] { return QVariant(InactiveDim::instance()->strength()); });
 		add("decoration:blur:enabled", Kind::Bool, true);
 		add("decoration:blur:size", Kind::Int, 8);

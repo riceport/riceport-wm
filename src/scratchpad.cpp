@@ -18,6 +18,7 @@
 #include "desktop_slide.hpp"
 #include "dispatcher.hpp"
 #include "dwindle_scene.hpp"
+#include "hypr_options.hpp"
 #include "lua_config.hpp"
 #include "panel_stack.hpp"
 #include "tiling.hpp"
@@ -34,12 +35,9 @@ Q_LOGGING_CATEGORY(logScratchpad, "quickshell.windows.scratchpad", QtWarningMsg)
 constexpr auto* SCRATCHPAD_PROP = L"QuickshellScratchpadRect";
 constexpr std::size_t CRASH_SLOTS = 32;
 constexpr qint32 SPECIAL_BASE_ID = -98;
-constexpr int DIM_ALPHA = 51;
 constexpr int DIM_STEP = 18;
 constexpr int DIM_FRAME_MS = 16;
 constexpr ULONGLONG FOCUS_GRACE_MS = 400;
-constexpr double SLIDE_IN_MS = 280;
-constexpr double SLIDE_OUT_MS = 120;
 constexpr int LANDING_TRIES = 20;
 constexpr int ORPHAN_RETRY_MS = 250;
 constexpr int ORPHAN_RETRIES = 40;
@@ -47,20 +45,8 @@ constexpr int LANDING_STEP_MS = 8;
 constexpr auto* COVER_CLASS = L"QuickshellScratchpadCover";
 constexpr COLORREF COVER_KEY = RGB(255, 0, 255);
 
-double bezierAt(double a, double b, double t) {
-	auto u = 1.0 - t;
-	return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
-}
-
-double curve(double x1, double y1, double x2, double y2, double x) {
-	auto lo = 0.0;
-	auto hi = 1.0;
-	for (auto i = 0; i < 40; i++) {
-		auto mid = (lo + hi) / 2;
-		if (bezierAt(x1, x2, mid) < x) lo = mid;
-		else hi = mid;
-	}
-	return bezierAt(y1, y2, (lo + hi) / 2);
+int specialDimAlpha() {
+	return static_cast<int>(std::lround(std::clamp(hypr::optionValue(QStringLiteral("decoration:dim_special")).toDouble(), 0.0, 1.0) * 255));
 }
 constexpr auto* DIM_CLASS = L"QuickshellScratchpadDim";
 constexpr int ORDER_VERIFY_MS = 60;
@@ -492,6 +478,8 @@ void Scratchpad::prepare() {
 			desktops->pinWindow(entry.hwnd, true);
 	}
 	this->slideOffset = this->slideDistance();
+	this->slideOffsetX = 0;
+	this->slideAlpha = 0.F;
 	this->moveReal(this->slideOffset);
 	this->relayout();
 	this->waitForTakeoff(++this->slideGeneration, 0);
@@ -739,9 +727,12 @@ void Scratchpad::slide(bool in) {
 
 	{
 		auto lock = std::lock_guard(this->slideMutex);
+		const auto motion = this->specialMotion(in, this->slideMs, this->slideCurve);
 		this->slideIn = in;
-		this->slideFrom = this->slideOffset;
-		this->slideTo = in ? 0 : this->slideDistance();
+		this->slideFrom = in ? motion.offsetFrom : QPointF(this->slideOffsetX, this->slideOffset);
+		this->slideTo = motion.offsetTo;
+		this->slideAlphaFrom = in ? motion.alphaFrom : this->slideAlpha;
+		this->slideAlphaTo = motion.alphaTo;
 		this->slideSpan = this->slideDistance();
 		this->slideStart = std::chrono::steady_clock::now();
 		this->slideDoneSent = false;
@@ -827,7 +818,7 @@ void Scratchpad::openCover(bool show) {
 	{
 		auto lock = std::lock_guard(this->slideMutex);
 		this->coverThumbs = thumbs;
-		this->layoutCover(this->slideOffset);
+		this->layoutCover(QPointF(this->slideOffsetX, this->slideOffset), this->slideAlpha);
 	}
 	this->placeCover();
 	if (!show) return;
@@ -839,10 +830,21 @@ void Scratchpad::placeCover() {
 	if (this->cover != nullptr) PanelStack::instance()->applyLayers(this->layerChain());
 }
 
-void Scratchpad::layoutCover(double offset) { layoutThumbs(this->coverThumbs, this->coverOrigin, offset); }
+void Scratchpad::layoutCover(QPointF offset, float alpha) { layoutThumbs(this->coverThumbs, this->coverOrigin, offset, alpha); }
 
-void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, double offset) {
-	auto shift = static_cast<int>(std::lround(offset));
+HyprWorkspaceMotion Scratchpad::specialMotion(bool in, double& ms, HyprBezier& curve) const {
+	const auto& tree = LuaConfig::instance()->animations();
+	const auto animation = tree.animation(in ? QStringLiteral("specialWorkspaceIn") : QStringLiteral("specialWorkspaceOut"));
+	ms = animation.enabled ? animation.durationMs() : 0.0;
+	curve = tree.bezier(animation.curve);
+	const auto size = monitorRects(this->mMonitor).monitor.size();
+	const auto gap = hypr::optionValue(QStringLiteral("general:gaps_workspaces")).toDouble();
+	return hyprWorkspaceMotion(animation.style, QSizeF(size), gap, in, in, true);
+}
+
+void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, QPointF offset, float alpha) {
+	const auto shiftX = static_cast<int>(std::lround(offset.x()));
+	const auto shift = static_cast<int>(std::lround(offset.y()));
 	for (const auto& thumb: thumbs) {
 		RECT window {};
 		RECT bounds {};
@@ -862,17 +864,17 @@ void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, do
 		    bounds.right - window.left,
 		    bounds.bottom - window.top
 		};
-		auto dest = thumb.frame.translated(-origin).translated(0, shift);
+		auto dest = thumb.frame.translated(-origin).translated(shiftX, shift);
 		props.rcDestination =
 		    {dest.left(), dest.top(), dest.left() + dest.width(), dest.top() + dest.height()};
-		props.opacity = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(thumb.hwnd).now() * 255), 26L, 255L));
+		props.opacity = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(thumb.hwnd).now() * alpha * 255), 0L, 255L));
 		props.fVisible = TRUE;
 		props.fSourceClientAreaOnly = FALSE;
 		DwmUpdateThumbnailProperties(thumb.thumbnail, &props);
 		if (thumb.shade == nullptr) continue;
 		DWM_THUMBNAIL_PROPERTIES shade {};
 		shade.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
-		shade.opacity = static_cast<BYTE>(std::clamp(std::lround(thumb.level.now() * 255), 0L, 255L));
+		shade.opacity = static_cast<BYTE>(std::clamp(std::lround(thumb.level.now() * alpha * 255), 0L, 255L));
 		shade.rcDestination = props.rcDestination;
 		shade.fVisible = TRUE;
 		DwmUpdateThumbnailProperties(thumb.shade, &shade);
@@ -893,16 +895,15 @@ void Scratchpad::runSlide() {
 
 		auto lock = std::lock_guard(this->slideMutex);
 		auto elapsed = std::chrono::duration<double, std::milli>(last - this->slideStart).count();
-		auto progress = std::clamp(elapsed / (this->slideIn ? SLIDE_IN_MS : SLIDE_OUT_MS), 0.0, 1.0);
-		auto eased =
-		    this->slideIn ? curve(0.05, 0.7, 0.1, 1.0, progress) : curve(0.3, 0.0, 0.8, 0.15, progress);
-		this->slideOffset =
-		    static_cast<int>(std::lround(this->slideFrom + (this->slideTo - this->slideFrom) * eased));
-		this->layoutCover(this->slideOffset);
+		auto progress = this->slideMs <= 0.0 ? 1.0 : std::clamp(elapsed / this->slideMs, 0.0, 1.0);
+		auto eased = static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
+		const auto offset = this->slideFrom + (this->slideTo - this->slideFrom) * eased;
+		this->slideOffset = static_cast<int>(std::lround(offset.y()));
+		this->slideOffsetX = static_cast<int>(std::lround(offset.x()));
+		this->slideAlpha = static_cast<float>(this->slideAlphaFrom + (this->slideAlphaTo - this->slideAlphaFrom) * eased);
+		this->layoutCover(offset, this->slideAlpha);
 		if (this->dim != nullptr && this->slideSpan > 0) {
-			auto shown =
-			    std::clamp(1.0 - static_cast<double>(this->slideOffset) / this->slideSpan, 0.0, 1.0);
-			this->dimAlpha = static_cast<int>(std::lround(DIM_ALPHA * shown));
+			this->dimAlpha = static_cast<int>(std::lround(specialDimAlpha() * std::clamp(this->slideAlpha, 0.F, 1.F)));
 			SetLayeredWindowAttributes(this->dim, 0, static_cast<BYTE>(this->dimAlpha), LWA_ALPHA);
 		}
 
@@ -942,6 +943,12 @@ void Scratchpad::onSlideDone() {
 		}
 	}
 	this->jumpReal(0);
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		this->slideOffset = 0;
+		this->slideOffsetX = 0;
+		this->slideAlpha = 1.F;
+	}
 	this->closeCover();
 	this->handle(ScratchpadEvent::Settled);
 	InactiveDim::instance()->comeBack();
@@ -959,7 +966,7 @@ void Scratchpad::startOutgoing() {
 		this->outThumbs = std::exchange(this->coverThumbs, {});
 		this->outOrigin = this->coverOrigin;
 	}
-	this->outDistance = this->slideDistance();
+	this->outMotion = this->specialMotion(false, this->outMs, this->outCurve);
 	elevated::showWindow(this->outCover, SW_SHOWNOACTIVATE);
 	DwmFlush();
 	this->outStop.store(false);
@@ -978,8 +985,15 @@ void Scratchpad::runOutgoing() {
 		                < period * 0.75);
 		last = std::chrono::steady_clock::now();
 		const auto elapsed = std::chrono::duration<double, std::milli>(last - start).count();
-		const auto progress = std::clamp(elapsed / SLIDE_OUT_MS, 0.0, 1.0);
-		layoutThumbs(this->outThumbs, this->outOrigin, this->outDistance * curve(0.3, 0.0, 0.8, 0.15, progress));
+		const auto progress = this->outMs <= 0.0 ? 1.0 : std::clamp(elapsed / this->outMs, 0.0, 1.0);
+		const auto eased = static_cast<double>(this->outCurve.at(static_cast<float>(progress)));
+		const auto& motion = this->outMotion;
+		layoutThumbs(
+		    this->outThumbs,
+		    this->outOrigin,
+		    motion.offsetFrom + (motion.offsetTo - motion.offsetFrom) * eased,
+		    static_cast<float>(motion.alphaFrom + (motion.alphaTo - motion.alphaFrom) * eased)
+		);
 		if (progress >= 1.0) {
 			QMetaObject::invokeMethod(this, &Scratchpad::finishOutgoing, Qt::QueuedConnection);
 			return;
@@ -1035,6 +1049,8 @@ void Scratchpad::finishHide() {
 	for (auto& entry: this->entries) this->park(entry);
 	this->relayout();
 	this->slideOffset = 0;
+	this->slideOffsetX = 0;
+	this->slideAlpha = 0.F;
 	this->moveReal(0);
 	emit this->shownChanged();
 }
@@ -1126,7 +1142,7 @@ void Scratchpad::showDim() {
 	auto* desktops = VirtualDesktops::instance();
 	desktops->moveWindow(this->dim, desktops->currentIndex());
 	this->placeDim();
-	this->dimTarget = DIM_ALPHA;
+	this->dimTarget = specialDimAlpha();
 	if (this->slideDrivesDim()) this->dimTimer.stop();
 	else this->dimTimer.start();
 }

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "hypr_animation_styles.hpp"
+#include "hypr_animations.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -89,7 +92,8 @@ private:
 	void slide(bool in);
 	void closeCover();
 	void placeCover();
-	void layoutCover(double offset);
+	void layoutCover(QPointF offset, float alpha);
+	[[nodiscard]] HyprWorkspaceMotion specialMotion(bool in, double& ms, HyprBezier& curve) const;
 	void startOutgoing();
 	void runOutgoing();
 	void finishOutgoing();
@@ -146,7 +150,7 @@ private:
 		HTHUMBNAIL shade = nullptr;
 		DimLevel level;
 	};
-	static void layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, double offset);
+	static void layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, QPointF offset, float alpha);
 	HWND cover = nullptr;
 	QPoint coverOrigin;
 	QList<CoverThumb> coverThumbs;
@@ -156,18 +160,26 @@ private:
 	HWND outCover = nullptr;
 	QPoint outOrigin;
 	QList<CoverThumb> outThumbs;
-	int outDistance = 0;
 	std::thread outWorker;
 	std::atomic<bool> outStop = false;
 	bool slideDoneSent = false;
 	int slideGeneration = 0;
 	int realOffset = 0;
 	std::chrono::steady_clock::time_point slideStart;
-	double slideFrom = 0;
-	double slideTo = 0;
+	QPointF slideFrom;
+	QPointF slideTo;
+	float slideAlphaFrom = 0.F;
+	float slideAlphaTo = 1.F;
+	float slideAlpha = 0.F;
+	double slideMs = 0;
+	HyprBezier slideCurve;
 	bool slideIn = true;
 	int slideOffset = 0;
+	int slideOffsetX = 0;
 	int slideSpan = 0;
+	HyprWorkspaceMotion outMotion;
+	double outMs = 0;
+	HyprBezier outCurve;
 	[[nodiscard]] bool slideDrivesDim() const;
 };
 
