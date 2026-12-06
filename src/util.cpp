@@ -389,6 +389,13 @@ bool isOwnProcessWindow(HWND hwnd) {
 	return isRiceportProcess(pid);
 }
 
+bool isShellAppWindow(HWND hwnd) {
+	if (!isOwnProcessWindow(hwnd)) return false;
+	const auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+	return (appStyle(hwnd) & WS_THICKFRAME) != 0 && captioned(hwnd)
+	    && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) == 0;
+}
+
 namespace {
 
 DWORD tokenIntegrity(HANDLE token) {

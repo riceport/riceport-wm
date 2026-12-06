@@ -74,6 +74,7 @@ void setShellProcess(DWORD pid);
 inline constexpr auto NO_TITLE_PROP = L"qs.notitle";
 [[nodiscard]] LONG_PTR appStyle(HWND hwnd);
 [[nodiscard]] bool captioned(HWND hwnd);
+[[nodiscard]] bool isShellAppWindow(HWND hwnd);
 [[nodiscard]] bool isMoreElevated(HWND hwnd);
 [[nodiscard]] bool isProcessElevated(DWORD pid);
 

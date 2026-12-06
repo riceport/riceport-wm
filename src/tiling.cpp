@@ -3213,9 +3213,8 @@ namespace {
 enum class Layer : quint8 { Ignored, Floating, Blocking };
 
 bool ownAppWindow(HWND hwnd) {
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 	const auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-	return (style & WS_THICKFRAME) != 0 && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)) == 0;
+	return (appStyle(hwnd) & WS_THICKFRAME) != 0 && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)) == 0;
 }
 
 Layer untiledLayer(HWND hwnd, bool tracked) {

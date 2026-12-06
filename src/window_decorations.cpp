@@ -495,7 +495,7 @@ void DecorationManager::apply(TrackedWindow* window) {
 	if (window == nullptr || this->tracker == nullptr) return;
 
 	auto* hwnd = window->hwnd();
-	if (isOwnProcessWindow(hwnd) || !reachable(hwnd)) return;
+	if ((isOwnProcessWindow(hwnd) && !isShellAppWindow(hwnd)) || !reachable(hwnd)) return;
 
 	auto state = this->applied.value(hwnd);
 	auto tinyRoundedTile = GetPropW(hwnd, L"QuickshellTilingTinyRounded") != nullptr;
