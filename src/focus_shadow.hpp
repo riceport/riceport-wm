@@ -88,6 +88,7 @@ private:
 	QTimer elevatedPointerTimer;
 	POINT elevatedPointer {};
 	HWND elevatedForeground = nullptr;
+	int elevatedMisses = 0;
 	void watchElevatedPointer(HWND foreground);
 	int workspaceWaits = 0;
 	ULONGLONG workspaceAppliedAt = 0;

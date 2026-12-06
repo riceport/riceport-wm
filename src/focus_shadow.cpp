@@ -32,6 +32,7 @@ constexpr int SETTLE_MS = 600;
 constexpr DWORD CLICK_MS = 1500;
 constexpr DWORD KEY_MS = 1000;
 constexpr ULONGLONG REQUEST_MS = 2000;
+constexpr int ELEVATED_MISS_TICKS = 60;
 constexpr ULONGLONG ACTIVATION_REPEAT_MS = 1500;
 constexpr qsizetype TITLE_CHARS = 40;
 constexpr int WORKSPACE_POLL_MS = 30;
@@ -117,10 +118,12 @@ FocusShadow::FocusShadow() {
 		POINT point {};
 		auto* foreground = root(GetForegroundWindow());
 		if (foreground != this->elevatedForeground && (foreground == nullptr || !isMoreElevated(foreground))) {
+			if (++this->elevatedMisses < ELEVATED_MISS_TICKS) return;
 			this->elevatedForeground = nullptr;
 			this->elevatedPointerTimer.stop();
 			return;
 		}
+		this->elevatedMisses = 0;
 		this->elevatedForeground = foreground;
 		if (!GetCursorPos(&point) || (point.x == this->elevatedPointer.x && point.y == this->elevatedPointer.y)) return;
 		this->elevatedPointer = point;
@@ -135,6 +138,7 @@ void FocusShadow::watchElevatedPointer(HWND foreground) {
 		return;
 	}
 	this->elevatedForeground = foreground;
+	this->elevatedMisses = 0;
 	GetCursorPos(&this->elevatedPointer);
 	if (!this->elevatedPointerTimer.isActive()) this->elevatedPointerTimer.start();
 }
