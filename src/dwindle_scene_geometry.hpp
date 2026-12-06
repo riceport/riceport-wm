@@ -11,11 +11,40 @@
 
 namespace qs::windows::dwindle {
 
-constexpr double CurveX1 = 0.05;
-constexpr double CurveY1 = 0.7;
-constexpr double CurveX2 = 0.1;
-constexpr double CurveY2 = 1.0;
 constexpr int CurveSegments = 16;
+
+struct Curve {
+	double x1 = 0.05;
+	double y1 = 0.7;
+	double x2 = 0.1;
+	double y2 = 1.0;
+
+	bool operator==(const Curve&) const = default;
+};
+
+struct Timing {
+	Curve curve;
+	double seconds = 0.3;
+};
+
+struct Animations {
+	Timing move;
+	Timing popIn;
+	Timing popOut {.seconds = 0.2};
+	Timing fadeIn;
+	Timing fadeOut {.seconds = 0.2};
+	double popInScaleX = 0.8;
+	double popInScaleY = 0.8;
+	double popOutScaleX = 0.9;
+	double popOutScaleY = 0.9;
+	bool popInByPercent = true;
+	bool popOutByPercent = true;
+};
+
+inline Animations& animations() {
+	static Animations current;
+	return current;
+}
 
 inline double bezierAt(double a, double b, double u) {
 	const auto v = 1.0 - u;
@@ -27,28 +56,30 @@ inline double bezierSlopeAt(double a, double b, double u) {
 	return 3 * v * v * a + 6 * v * u * (b - a) + 3 * u * u * (1 - b);
 }
 
-inline double curveParameter(double t) {
+inline double curveParameter(double t, const Curve& curve) {
 	auto low = 0.0;
 	auto high = 1.0;
 	for (auto step = 0; step < 48; ++step) {
 		const auto middle = (low + high) / 2;
-		if (bezierAt(CurveX1, CurveX2, middle) < t) low = middle;
+		if (bezierAt(curve.x1, curve.x2, middle) < t) low = middle;
 		else high = middle;
 	}
 	return (low + high) / 2;
 }
 
-inline double ease(double t) {
+inline double ease(double t, const Curve& curve) {
 	if (t <= 0) return 0;
 	if (t >= 1) return 1;
-	return bezierAt(CurveY1, CurveY2, curveParameter(t));
+	return bezierAt(curve.y1, curve.y2, curveParameter(t, curve));
 }
 
-inline double easeSlope(double t) {
-	const auto u = curveParameter(std::clamp(t, 0.0, 1.0));
-	const auto dx = bezierSlopeAt(CurveX1, CurveX2, u);
+inline double ease(double t) { return ease(t, animations().move.curve); }
+
+inline double easeSlope(double t, const Curve& curve) {
+	const auto u = curveParameter(std::clamp(t, 0.0, 1.0), curve);
+	const auto dx = bezierSlopeAt(curve.x1, curve.x2, u);
 	if (dx <= 1e-9) return 0;
-	return bezierSlopeAt(CurveY1, CurveY2, u) / dx;
+	return bezierSlopeAt(curve.y1, curve.y2, u) / dx;
 }
 
 struct CurveSegment {
@@ -59,21 +90,22 @@ struct CurveSegment {
 	double cubic;
 };
 
-inline QList<CurveSegment> curveSegments(double from, double to, double duration) {
+inline QList<CurveSegment> curveSegments(double from, double to, double duration, const Curve& curve) {
 	struct Sample {
 		double time;
 		double value;
 		double slope;
 	};
-	static const auto samples = [] {
-		std::array<Sample, CurveSegments + 1> result {};
+	thread_local std::optional<Curve> cached;
+	thread_local std::array<Sample, CurveSegments + 1> samples {};
+	if (cached != curve) {
 		for (auto i = 0; i <= CurveSegments; ++i) {
 			const auto position = static_cast<double>(i) / CurveSegments;
 			const auto time = position * position;
-			result[i] = {time, ease(time), easeSlope(time)};
+			samples[i] = {time, ease(time, curve), easeSlope(time, curve)};
 		}
-		return result;
-	}();
+		cached = curve;
+	}
 
 	QList<CurveSegment> segments;
 	segments.reserve(CurveSegments);
@@ -97,6 +129,10 @@ inline QList<CurveSegment> curveSegments(double from, double to, double duration
 		});
 	}
 	return segments;
+}
+
+inline QList<CurveSegment> curveSegments(double from, double to, double duration) {
+	return curveSegments(from, to, duration, animations().move.curve);
 }
 
 inline double curveValue(const QList<CurveSegment>& segments, double time) {

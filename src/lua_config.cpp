@@ -12,6 +12,7 @@
 #include <qtimer.h>
 
 #include "dispatcher.hpp"
+#include "dwindle_scene.hpp"
 #include "hypr_model.hpp"
 #include "hypr_options.hpp"
 #include "scratchpad.hpp"
@@ -265,6 +266,7 @@ bool LuaConfig::load() {
 	qCInfo(logLua).nospace() << "Loaded " << path << ": " << this->mBinds.size() << " binds, "
 	                         << this->mEnvironment.size() << " env, " << this->mErrors.size() << " errors";
 	if (this->bindsChanged) this->bindsChanged();
+	DwindleScene::followAnimations(this->mAnimations);
 	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
 	return true;
 }

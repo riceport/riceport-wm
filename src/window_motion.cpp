@@ -1,4 +1,5 @@
 #include "window_motion.hpp"
+#include "lua_config.hpp"
 #include "window_decorations.hpp"
 #include "elevated_helper/client.hpp"
 #include <algorithm>
@@ -18,7 +19,6 @@ namespace {
 
 Q_LOGGING_CATEGORY(logMotion, "quickshell.windows.motion", QtWarningMsg);
 
-constexpr double MOVE_MS = 300;
 constexpr double CURVE_X1 = 0.05;
 constexpr double CURVE_Y1 = 0.7;
 constexpr double CURVE_X2 = 0.1;
@@ -270,6 +270,12 @@ bool WindowMotion::travelsAsStill(HWND hwnd) { return paintsOnlyOnScreen(hwnd); 
 
 namespace {
 
+HyprAnimation moveAnimation() {
+	auto animation = LuaConfig::instance()->animations().animation(QStringLiteral("windowsMove"));
+	if (!animation.enabled) animation.speed = 0.F;
+	return animation;
+}
+
 double ease(double x) {
 	auto lo = 0.0;
 	auto hi = 1.0;
@@ -470,7 +476,7 @@ QSize coveringPart(const QSize& source, const QSize& frame) {
 
 void WindowMotion::layout(Entry& entry, double progress) {
 	entry.progress = progress;
-	auto eased = ease(progress);
+	auto eased = static_cast<double>(entry.curve.at(static_cast<float>(progress)));
 	entry.current = lerp(entry.from, entry.to, eased);
 	auto opacity = std::clamp(DecorationManager::opacityOf(entry.hwnd).now() * 255.0, 26.0, 255.0);
 	auto shown = entry.current;
@@ -626,6 +632,8 @@ bool WindowMotion::begin(
 		    .parked = parked,
 		    .pop = pop,
 		    .start = std::chrono::steady_clock::now(),
+		    .ms = moveAnimation().durationMs(),
+		    .curve = LuaConfig::instance()->animations().bezier(moveAnimation().curve),
 		    .waiting = snapshot == nullptr && pop,
 		    .depth = depthOf(hwnd),
 		    .hold = hold,
@@ -809,7 +817,7 @@ void WindowMotion::run() {
 					entry.start = last + std::chrono::milliseconds(REPAINT_SETTLE_MS);
 				}
 				auto elapsed = std::chrono::duration<double, std::milli>(last - entry.start).count();
-				auto progress = std::clamp(elapsed / MOVE_MS, 0.0, 1.0);
+				auto progress = entry.ms <= 0.0 ? 1.0 : std::clamp(elapsed / entry.ms, 0.0, 1.0);
 				this->layout(entry, progress);
 				if (entry.live) {
 					moveTo(entry.hwnd, entry.current, false);

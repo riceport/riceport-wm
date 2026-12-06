@@ -23,11 +23,14 @@ struct DwindleTile {
 	bool floating = false;
 };
 
+class HyprAnimationTree;
+
 class DwindleScene {
 public:
 	static bool enabled();
 	static float cornerRadius(HWND window);
 	static void warmUp();
+	static void followAnimations(const HyprAnimationTree& tree);
 	static void snapshotClose(HMONITOR monitor, const QRect& work, HWND window);
 	static bool cacheCloseFrame(HWND window, const QRect& bounds);
 	static void prepareClose(HMONITOR monitor, const QRect& work, HWND window, quint32 pid,

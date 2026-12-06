@@ -1,4 +1,6 @@
 #pragma once
+
+#include "hypr_animations.hpp"
 #include <functional>
 
 #include <atomic>
@@ -57,6 +59,8 @@ private:
 		QRect parked;
 		bool pop = false;
 		std::chrono::steady_clock::time_point start;
+		double ms = 300;
+		HyprBezier curve {{0.05, 0.7}, {0.1, 1.0}};
 		bool waiting = true;
 		int frames = 0;
 		int lateFrames = 0;

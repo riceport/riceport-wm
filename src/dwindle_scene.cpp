@@ -1,4 +1,5 @@
 #include "dwindle_scene.hpp"
+#include "hypr_animation_styles.hpp"
 #include "elevated_helper/client.hpp"
 
 #include <algorithm>
@@ -42,10 +43,7 @@ using Microsoft::WRL::ComPtr;
 
 Q_LOGGING_CATEGORY(logDwindleScene, "quickshell.windows.dwindle.scene", QtWarningMsg);
 
-constexpr double Duration = 0.3;
-constexpr float PopInScale = 0.8f;
-constexpr float PopOutScale = 0.9f;
-constexpr double PopOutDuration = 0.2;
+constexpr double SwitchFadeSeconds = 0.3;
 constexpr double CloseFrameLifetime = 1.0;
 constexpr double CloseSourceHold = 0.16;
 constexpr double CachedCloseLifetime = 4.0;
@@ -343,16 +341,19 @@ struct AnimatedFrame {
 
 	[[nodiscard]] QRectF at(qint64 now) const {
 		auto elapsed = static_cast<double>(now - this->start) / frequency();
-		return dwindle::interpolate(this->from, this->target, std::clamp(elapsed / Duration, 0.0, 1.0));
+		return dwindle::interpolate(this->from, this->target, std::clamp(elapsed / dwindle::animations().move.seconds, 0.0, 1.0));
 	}
 
 	[[nodiscard]] QRectF shownAt(qint64 now) const {
 		auto bounds = this->at(now);
 		if (this->popStart == 0) return bounds;
 		const auto elapsed = static_cast<double>(now - this->popStart) / frequency();
-		const auto scale = PopInScale + (1.0 - PopInScale) * dwindle::ease(elapsed / Duration);
+		const auto& pop = dwindle::animations();
+		const auto eased = dwindle::ease(elapsed / pop.popIn.seconds, pop.popIn.curve);
+		const auto scaleX = pop.popInScaleX + (1.0 - pop.popInScaleX) * eased;
+		const auto scaleY = pop.popInScaleY + (1.0 - pop.popInScaleY) * eased;
 		const auto center = bounds.center();
-		bounds.setSize(bounds.size() * scale);
+		bounds.setSize(QSizeF(bounds.width() * scaleX, bounds.height() * scaleY));
 		bounds.moveCenter(center);
 		return bounds;
 	}
@@ -399,7 +400,7 @@ struct Tile: AnimatedFrame {
 	float radius = 0;
 	float radiusFrom = 0;
 	[[nodiscard]] float radiusAt(qint64 now) const {
-		const auto progress = static_cast<double>(now - this->start) / (Duration * frequency());
+		const auto progress = static_cast<double>(now - this->start) / (dwindle::animations().move.seconds * frequency());
 		return std::lerp(this->radiusFrom, this->radius, static_cast<float>(dwindle::ease(progress)));
 	}
 	IDCompositionVisual* visibleContent = nullptr;
@@ -417,9 +418,9 @@ struct Tile: AnimatedFrame {
 
 	[[nodiscard]] float opacityAt(qint64 now) const {
 		if (this->opacityStart == 0) return this->opacityTarget;
-		const auto elapsed = static_cast<double>(now - this->opacityStart) / (Duration * frequency());
+		const auto elapsed = static_cast<double>(now - this->opacityStart) / (SwitchFadeSeconds * frequency());
 		return std::lerp(this->opacityFrom, this->opacityTarget,
-		                 static_cast<float>(dwindle::ease(elapsed)));
+		                 static_cast<float>(dwindle::ease(elapsed, dwindle::Curve {})));
 	}
 
 	ComPtr<IDCompositionVisual> diagnosticMarker;
@@ -442,9 +443,9 @@ struct FloatingCopy {
 
 	[[nodiscard]] float opacityAt(qint64 now) const {
 		if (this->opacityStart == 0) return this->opacityTarget;
-		const auto elapsed = static_cast<double>(now - this->opacityStart) / (Duration * frequency());
+		const auto elapsed = static_cast<double>(now - this->opacityStart) / (SwitchFadeSeconds * frequency());
 		return std::lerp(this->opacityFrom, this->opacityTarget,
-		                 static_cast<float>(dwindle::ease(elapsed)));
+		                 static_cast<float>(dwindle::ease(elapsed, dwindle::Curve {})));
 	}
 };
 
@@ -622,7 +623,8 @@ private:
 	[[nodiscard]] HWND coveringHost() const;
 	[[nodiscard]] QList<HWND> occludingTiles() const;
 	bool parkOccluders(qint64 now);
-	bool animate(float from, float to, qint64 time, auto setter, double duration = Duration);
+	bool animate(float from, float to, qint64 time, auto setter, double duration = dwindle::animations().move.seconds,
+	             const dwindle::Curve& curve = dwindle::animations().move.curve);
 
 	HWND host = nullptr;
 	HWND focused = nullptr;
@@ -938,7 +940,7 @@ bool Scene::setNativeSize(Thumbnail& thumb, HWND window) {
 	return true;
 }
 
-bool Scene::animate(float from, float to, qint64 time, auto setter, double duration) {
+bool Scene::animate(float from, float to, qint64 time, auto setter, double duration, const dwindle::Curve& curve) {
 	if (from == to) return SUCCEEDED(setter(to));
 	ComPtr<IDCompositionAnimation> animation;
 	LARGE_INTEGER begin {};
@@ -946,7 +948,7 @@ bool Scene::animate(float from, float to, qint64 time, auto setter, double durat
 	if (FAILED(this->device->CreateAnimation(animation.GetAddressOf()))
 	    || FAILED(animation->SetAbsoluteBeginTime(begin)))
 		return false;
-	for (const auto& segment: dwindle::curveSegments(from, to, duration)) {
+	for (const auto& segment: dwindle::curveSegments(from, to, duration, curve)) {
 		if (FAILED(animation->AddCubic(
 		        segment.begin, static_cast<float>(segment.value), static_cast<float>(segment.linear),
 		        static_cast<float>(segment.quadratic), static_cast<float>(segment.cubic)
@@ -1137,15 +1139,21 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	    || FAILED(tile.pop->SetCenterY(target.height() / 2.0f))
 	    || FAILED(this->device->CreateEffectGroup(tile.fade.ReleaseAndGetAddressOf())))
 		return false;
-	const auto duration = closing ? PopOutDuration : Duration;
-	const auto fromScale = closing ? 1.0f : PopInScale;
-	const auto toScale = closing ? PopOutScale : 1.0f;
-	return this->animate(fromScale, toScale, now,
-	                     [&tile](auto value) { return tile.pop->SetScaleX(value); }, duration)
-	    && this->animate(fromScale, toScale, now,
-	                     [&tile](auto value) { return tile.pop->SetScaleY(value); }, duration)
+	const auto& pop = dwindle::animations();
+	const auto& motion = closing ? pop.popOut : pop.popIn;
+	const auto& fading = closing ? pop.fadeOut : pop.fadeIn;
+	const auto edgeX = target.width() > 0 ? 5.0 / target.width() : 1.0;
+	const auto edgeY = target.height() > 0 ? 5.0 / target.height() : 1.0;
+	const auto smallX = static_cast<float>(closing ? (pop.popOutByPercent ? std::max(pop.popOutScaleX, edgeX) : pop.popOutScaleX)
+	                                               : (pop.popInByPercent ? std::max(pop.popInScaleX, edgeX) : pop.popInScaleX));
+	const auto smallY = static_cast<float>(closing ? (pop.popOutByPercent ? std::max(pop.popOutScaleY, edgeY) : pop.popOutScaleY)
+	                                               : (pop.popInByPercent ? std::max(pop.popInScaleY, edgeY) : pop.popInScaleY));
+	return this->animate(closing ? 1.0f : smallX, closing ? smallX : 1.0f, now,
+	                     [&tile](auto value) { return tile.pop->SetScaleX(value); }, motion.seconds, motion.curve)
+	    && this->animate(closing ? 1.0f : smallY, closing ? smallY : 1.0f, now,
+	                     [&tile](auto value) { return tile.pop->SetScaleY(value); }, motion.seconds, motion.curve)
 	    && this->animate(initialOpacity, closing ? 0.0f : 1.0f, now,
-	                     [&tile](auto value) { return tile.fade->SetOpacity(value); }, duration)
+	                     [&tile](auto value) { return tile.fade->SetOpacity(value); }, fading.seconds, fading.curve)
 	    && SUCCEEDED(tile.container->SetTransform(tile.pop.Get()))
 	    && SUCCEEDED(tile.container->SetEffect(tile.fade.Get()));
 }
@@ -1216,7 +1224,7 @@ void Scene::snapshotClose(HWND window) {
 		const auto box = tile.at(now);
 		const auto retained = tile.retained != nullptr && tile.visibleContent == tile.retained.Get();
 		const auto size = retained ? tile.retainedSize : tile.liveSize;
-		if (tile.waitingForSize || (tile.popStart != 0 && now - tile.popStart < Duration * frequency())
+		if (tile.waitingForSize || (tile.popStart != 0 && now - tile.popStart < dwindle::animations().popIn.seconds * frequency())
 		    || size.width() < box.width() - 1 || size.height() < box.height() - 1
 		    || std::ranges::any_of(this->tiles, [window, box, now](const auto& other) {
 			    return other.first != window && other.second->at(now).intersects(box);
@@ -1293,7 +1301,7 @@ bool Scene::startCloseVisual(HWND window, std::unique_ptr<Tile> tile, const QRec
 	    || FAILED(this->root->AddVisual(tile->container.Get(), FALSE, nullptr)))
 		return false;
 
-	const auto end = now + static_cast<qint64>(PopOutDuration * frequency());
+	const auto end = now + static_cast<qint64>(std::max(dwindle::animations().popOut.seconds, dwindle::animations().fadeOut.seconds) * frequency());
 	this->closingTiles.push_back({std::move(tile), bounds, end});
 	qCDebug(logDwindleScene) << "Animating Dwindle close" << window << bounds;
 	return true;
@@ -1307,8 +1315,9 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 
 	auto opacity = tile.opacityAt(now);
 	if (tile.fadingIn && tile.opacityStart == 0) {
-		const auto progress = static_cast<double>(now - tile.popStart) / (Duration * frequency());
-		opacity = static_cast<float>(dwindle::ease(progress));
+		const auto& fading = dwindle::animations().fadeIn;
+		const auto progress = static_cast<double>(now - tile.popStart) / (fading.seconds * frequency());
+		opacity = static_cast<float>(dwindle::ease(progress, fading.curve));
 	}
 	if (opacity <= 0.0f) {
 		this->closeFrames.erase(window);
@@ -1619,7 +1628,10 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	this->released = false;
 	this->finishing = false;
 	this->hurrying = false;
-	this->idle.start(static_cast<int>((plan.isEmpty() ? PopOutDuration : Duration) * 1000) + SettleMs);
+	this->idle.start(static_cast<int>((plan.isEmpty() ? std::max(dwindle::animations().popOut.seconds, dwindle::animations().fadeOut.seconds)
+	                                                   : std::max({dwindle::animations().move.seconds, dwindle::animations().popIn.seconds, dwindle::animations().fadeIn.seconds}))
+	                                  * 1000)
+	                 + SettleMs);
 	this->sample.start();
 	qCDebug(logDwindleScene) << "Animating" << plan.size() << "tiles in" << this->work;
 	return true;
@@ -1998,7 +2010,7 @@ void Scene::refresh() {
 		if (tile->waitingForSize) {
 			if (tile->hiddenSource != nullptr) continue;
 			const auto animationStart = std::max(tile->popStart, tile->start);
-			if (tile->fadingIn && now - animationStart < Duration * frequency()) continue;
+			if (tile->fadingIn && now - animationStart < std::max(dwindle::animations().popIn.seconds, dwindle::animations().fadeIn.seconds) * frequency()) continue;
 			const auto size = tile->liveSize;
 			if (!fills(size) || std::abs(size.width() - tile->target.width()) > 4
 			    || std::abs(size.height() - tile->target.height()) > 4)
@@ -2195,6 +2207,43 @@ bool DwindleScene::enabled() {
 }
 
 void DwindleScene::warmUp() { (void)graphics(); }
+
+void DwindleScene::followAnimations(const HyprAnimationTree& tree) {
+	const auto timing = [&tree](const QString& leaf) {
+		const auto animation = tree.animation(leaf);
+		const auto& bezier = tree.bezier(animation.curve);
+		return dwindle::Timing {
+		    .curve = {.x1 = bezier.p1().x(), .y1 = bezier.p1().y(), .x2 = bezier.p2().x(), .y2 = bezier.p2().y()},
+		    .seconds = animation.enabled ? animation.durationMs() / 1000.0 : 0.0,
+		};
+	};
+	auto& current = dwindle::animations();
+	current.move = timing(QStringLiteral("windowsMove"));
+	current.popIn = timing(QStringLiteral("windowsIn"));
+	current.popOut = timing(QStringLiteral("windowsOut"));
+	current.fadeIn = timing(QStringLiteral("fadeIn"));
+	current.fadeOut = timing(QStringLiteral("fadeOut"));
+	const QRectF unit(0, 0, 1000, 1000);
+	const auto shape = [&tree, &unit](const QString& leaf, bool close, double& x, double& y, bool& byPercent) {
+		const auto style = tree.animation(leaf).style;
+		const auto motion = hyprWindowMotion(style, {}, unit, unit, close);
+		const auto& edge = close ? motion.to : motion.from;
+		x = edge.width() / unit.width();
+		y = edge.height() / unit.height();
+		const auto lower = style.toLower();
+		byPercent = !lower.startsWith(QStringLiteral("gnome")) && !lower.startsWith(QStringLiteral("slide"));
+		if (byPercent) {
+			x = std::max(x, 0.0);
+			y = std::max(y, 0.0);
+			if (edge.width() <= 5.0) x = 0.0;
+			if (edge.height() <= 5.0) y = 0.0;
+		}
+	};
+	shape(QStringLiteral("windowsIn"), false, current.popInScaleX, current.popInScaleY, current.popInByPercent);
+	shape(QStringLiteral("windowsOut"), true, current.popOutScaleX, current.popOutScaleY, current.popOutByPercent);
+	qCInfo(logDwindleScene) << "Scene follows windowsMove" << current.move.seconds << "s, windowsIn" << current.popIn.seconds
+	                        << "s scale" << current.popInScaleX << current.popInScaleY << ", windowsOut" << current.popOut.seconds << "s";
+}
 
 void DwindleScene::snapshotClose(HMONITOR monitor, const QRect& work, HWND window) {
 	if (work.isEmpty()) return;
