@@ -25,6 +25,9 @@ HANDLE removeProp(HWND hwnd, const wchar_t* name);
 bool addLayered(HWND hwnd);
 BOOL setLayeredAlpha(HWND hwnd, BYTE alpha);
 bool restoreLayered(HWND hwnd);
+// Take the Windows title bar off, or give it back, also for windows we can't restyle ourselves.
+void stripTitle(HWND hwnd);
+void giveTitleBack(HWND hwnd);
 // Give the foreground to hwnd from the elevated helper, when an elevated window holds it.
 bool setForeground(HWND hwnd, std::uint8_t maskKey, ULONG_PTR marker);
 

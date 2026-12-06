@@ -10,7 +10,7 @@
 namespace qs::windows::elevated {
 
 constexpr std::uint32_t MAGIC = 0x52505748;
-constexpr std::uint32_t VERSION = 5;
+constexpr std::uint32_t VERSION = 6;
 
 enum class Op : std::uint32_t {
 	Hello = 0,
@@ -24,6 +24,7 @@ enum class Op : std::uint32_t {
 	DwmClip = 8,
 	Layered = 9,
 	Foreground = 10,
+	Title = 11,
 };
 
 // Op::Layered flags: change only the alpha, add the layered style we own, or give the window back as it was.
@@ -31,6 +32,12 @@ enum LayeredAction : std::uint32_t {
 	LayeredAlpha = 0,
 	LayeredAdd = 1,
 	LayeredRestore = 2,
+};
+
+// Op::Title flags: take the Windows title bar off, or give back what we took.
+enum TitleAction : std::uint32_t {
+	TitleStrip = 0,
+	TitleRestore = 1,
 };
 
 inline constexpr auto LAYERED_MARK = L"RiceportAddedLayered";

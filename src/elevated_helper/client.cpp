@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <sddl.h>
 
+#include "../title_style.hpp"
 #include "../util.hpp"
 #include "protocol.hpp"
 
@@ -339,6 +340,28 @@ bool restoreLayered(HWND hwnd) {
 	request.flags = LayeredRestore;
 	request.command = 255;
 	return send(hwnd, request) != FALSE;
+}
+
+void stripTitle(HWND hwnd) {
+	if (!needsHelper(hwnd)) {
+		titles::stripTitle(hwnd);
+		return;
+	}
+	Request request;
+	request.op = Op::Title;
+	request.flags = TitleStrip;
+	send(hwnd, request);
+}
+
+void giveTitleBack(HWND hwnd) {
+	if (!needsHelper(hwnd)) {
+		titles::giveTitleBack(hwnd);
+		return;
+	}
+	Request request;
+	request.op = Op::Title;
+	request.flags = TitleRestore;
+	send(hwnd, request);
 }
 
 HANDLE removeProp(HWND hwnd, const wchar_t* name) {

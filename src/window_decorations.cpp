@@ -15,6 +15,7 @@
 #include <qstring.h>
 
 #include "elevated_helper/client.hpp"
+#include "title_style.hpp"
 #include "util.hpp"
 #include "window_tracker.hpp"
 
@@ -93,60 +94,8 @@ bool coversMonitor(HWND hwnd) {
 
 bool layered(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
 
-void refreshFrame(HWND hwnd) {
-	SetWindowPos(
-	    hwnd, nullptr, 0, 0, 0, 0,
-	    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
-	        | SWP_ASYNCWINDOWPOS
-	);
-}
-
-bool floating(HWND hwnd) {
-	return GetPropW(hwnd, L"qs.nomin") == nullptr && IsZoomed(hwnd) == FALSE && IsIconic(hwnd) == FALSE;
-}
-
-void fitFrame(HWND hwnd, LONG_PTR style) {
-	RECT client {};
-	POINT origin {};
-	if (!floating(hwnd) || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin)) {
-		refreshFrame(hwnd);
-		return;
-	}
-	OffsetRect(&client, origin.x, origin.y);
-	const auto exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-	if (!AdjustWindowRectExForDpi(&client, static_cast<DWORD>(style), GetMenu(hwnd) != nullptr, exStyle, GetDpiForWindow(hwnd))) {
-		refreshFrame(hwnd);
-		return;
-	}
-	SetWindowPos(
-	    hwnd, nullptr, client.left, client.top, client.right - client.left, client.bottom - client.top,
-	    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
-	);
-}
-
-bool drawsOwnTitle(HWND hwnd) {
-	RECT window {};
-	POINT client {};
-	if (!GetWindowRect(hwnd, &window) || !ClientToScreen(hwnd, &client)) return false;
-	return client.y - window.top < GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(hwnd)) / 2;
-}
-
-void stripTitle(HWND hwnd) {
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-	if ((style & WS_CAPTION) != WS_CAPTION || drawsOwnTitle(hwnd)) return;
-	const auto removed = style & (WS_CAPTION | WS_THICKFRAME);
-	SetPropW(hwnd, NO_TITLE_PROP, reinterpret_cast<HANDLE>(removed)); // NOLINT
-	SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~removed);
-	fitFrame(hwnd, style & ~removed);
-}
-
-void giveTitleBack(HWND hwnd) {
-	const auto removed = reinterpret_cast<LONG_PTR>(RemovePropW(hwnd, NO_TITLE_PROP)) & (WS_CAPTION | WS_THICKFRAME); // NOLINT
-	if (removed == 0) return;
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE) | removed;
-	SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-	fitFrame(hwnd, style);
-}
+void stripTitle(HWND hwnd) { elevated::stripTitle(hwnd); }
+void giveTitleBack(HWND hwnd) { elevated::giveTitleBack(hwnd); }
 
 } // namespace
 
@@ -190,7 +139,8 @@ void DecorationManager::restoreForCrash() {
 		if (hwnd == nullptr || !reachable(hwnd)) continue;
 		if (borders) setBorder(hwnd, DWMWA_COLOR_DEFAULT);
 		if (corners) setCorner(hwnd, DWMWCP_DEFAULT);
-		if (titles) giveTitleBack(hwnd);
+		// No helper round trip while crashing: its pipe lock may be held. Elevated windows keep their style here.
+		if (titles) qs::windows::titles::giveTitleBack(hwnd);
 	}
 
 	if (!opacity) return;
@@ -574,7 +524,7 @@ void DecorationManager::apply(TrackedWindow* window) {
 
 	auto untitled = !this->mTitleBars && !window->isUwpFrame();
 	if (untitled && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
-		if (state.title) RemovePropW(hwnd, NO_TITLE_PROP);
+		// The app put its title bar back: whatever we had saved is stale.
 		stripTitle(hwnd);
 		state.title = GetPropW(hwnd, NO_TITLE_PROP) != nullptr;
 	} else if (untitled && !state.title && GetPropW(hwnd, NO_TITLE_PROP) != nullptr) {

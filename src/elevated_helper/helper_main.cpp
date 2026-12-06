@@ -8,6 +8,7 @@
 #include <sddl.h>
 
 #include "protocol.hpp"
+#include "../title_style.hpp"
 
 namespace {
 
@@ -297,6 +298,16 @@ Reply handle(const Request& request) {
 		}
 		reply.ok = ok ? 1 : 0;
 		if (!ok) reply.error = ERROR_ACCESS_DENIED;
+		return reply;
+	}
+	case Op::Title: {
+		if (!validTarget(hwnd) || request.flags > qs::windows::elevated::TitleRestore) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		if (request.flags == qs::windows::elevated::TitleRestore) qs::windows::titles::giveTitleBack(hwnd);
+		else qs::windows::titles::stripTitle(hwnd);
+		reply.ok = 1;
 		return reply;
 	}
 	default: reply.error = ERROR_NOT_SUPPORTED; return reply;
