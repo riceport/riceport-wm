@@ -18,6 +18,7 @@ struct Report {
 
 [[nodiscard]] bool available();
 [[nodiscard]] UINT reportMessage();
+[[nodiscard]] UINT ownMenuMessage();
 void setSink(HWND sink);
 void setTrace(bool enabled);
 void want(DWORD pid);

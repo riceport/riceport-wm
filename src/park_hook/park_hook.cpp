@@ -25,6 +25,8 @@ __declspec(allocate(".qsshared")) wchar_t gExcluded[MAX_EXCLUDED][MAX_NAME] = {}
 __declspec(allocate(".qsshared")) volatile LONG64 gMenuSink = 0;                   // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuSinkPid = 0;                  // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuTrace = 0;                    // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuTracePid = 0;                 // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuTraceTick = 0;                // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuWantPid = 0;                  // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuWantTick = 0;                 // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuSeq = 0;                      // NOLINT
@@ -188,6 +190,36 @@ void initPopups(HWND owner, HMENU menu, UINT index, int depth) {
 	}
 }
 
+void uninitPopups(HWND owner, HMENU menu, int depth) {
+	if (depth > MENU_INIT_DEPTH || IsMenu(menu) == FALSE) return;
+	const auto count = GetMenuItemCount(menu);
+	for (int i = 0; i < count; i++) {
+		auto* sub = GetSubMenu(menu, i);
+		if (sub != nullptr) uninitPopups(owner, sub, depth + 1);
+	}
+	SendMessageW(owner, WM_UNINITMENUPOPUP, reinterpret_cast<WPARAM>(menu), 0); // NOLINT
+}
+
+void trace(const char* format, ...);
+
+void noticeOwnMenu(HWND hwnd, const WINDOWPOS* pos) {
+	if ((pos->flags & SWP_SHOWWINDOW) == 0 || IsWindowVisible(hwnd) != FALSE) return;
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuTracePid, 0, 0)) != GetCurrentProcessId()) return;
+	if (GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gMenuTraceTick, 0, 0)) > MENU_WANT_MS) return;
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	if ((style & WS_CHILD) != 0 || (style & WS_POPUP) == 0 || (style & WS_CAPTION) == WS_CAPTION) return;
+	auto* sink = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gMenuSink, 0, 0)); // NOLINT
+	if (sink == nullptr) return;
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuTracePid, 0, static_cast<LONG>(GetCurrentProcessId())))
+	    != GetCurrentProcessId())
+	{
+		return;
+	}
+	static const UINT ownMenuMessage = RegisterWindowMessageW(L"RiceportTrayMenuOwnWindow");
+	trace("shows its own menu window %p", static_cast<void*>(hwnd));
+	PostMessageW(sink, ownMenuMessage, static_cast<WPARAM>(GetCurrentProcessId()), 0);
+}
+
 struct MenuAnswer {
 	HMENU menu = nullptr;
 	int pos = -1;
@@ -270,6 +302,7 @@ BOOL handOverMenu(HMENU menu, UINT flags, HWND owner) {
 	const auto answer = waitForAnswer(seq, doneMessage);
 	trace("seq %ld answered id %u pos %d", seq, answer.id, answer.pos);
 
+	uninitPopups(owner, menu, 0);
 	SendMessageW(owner, WM_MENUSELECT, MAKEWPARAM(0, 0xFFFF), 0);
 	SendMessageW(owner, WM_EXITMENULOOP, TRUE, 0);
 
@@ -422,6 +455,18 @@ __declspec(dllexport) LRESULT CALLBACK qsParkCallWndProc(int code, WPARAM wParam
 		hookHere();
 #endif
 		const auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam); // NOLINT
+#ifdef QS_PARK_HAS_MINHOOK
+		if (InterlockedCompareExchange(&gMenuTrace, 0, 0) != 0
+		    && static_cast<DWORD>(InterlockedCompareExchange(&gMenuTracePid, 0, 0)) == GetCurrentProcessId()
+		    && GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gMenuTraceTick, 0, 0)) < 2000)
+		{
+			trace("message %#x to %p wParam %#llx lParam %#llx", cwp->message, static_cast<void*>(cwp->hwnd),
+			      static_cast<unsigned long long>(cwp->wParam), static_cast<unsigned long long>(cwp->lParam));
+		}
+#endif
+#ifdef QS_PARK_HAS_MINHOOK
+		if (cwp->message == WM_WINDOWPOSCHANGING && cwp->lParam != 0) noticeOwnMenu(cwp->hwnd, reinterpret_cast<const WINDOWPOS*>(cwp->lParam)); // NOLINT
+#endif
 		if (gEnabled != 0 && cwp->lParam != 0) {
 			const auto* pos = reinterpret_cast<const WINDOWPOS*>(cwp->lParam); // NOLINT
 			if (cwp->message == WM_WINDOWPOSCHANGING) onPosChanging(cwp->hwnd, pos);
@@ -451,6 +496,8 @@ __declspec(dllexport) void qsTrayMenuSetSink(HWND sink) {
 }
 
 __declspec(dllexport) void qsTrayMenuWant(DWORD pid) {
+	InterlockedExchange(&gMenuTraceTick, static_cast<LONG>(GetTickCount()));
+	InterlockedExchange(&gMenuTracePid, static_cast<LONG>(pid));
 	InterlockedExchange(&gMenuWantTick, static_cast<LONG>(GetTickCount()));
 	InterlockedExchange(&gMenuWantPid, static_cast<LONG>(pid));
 }

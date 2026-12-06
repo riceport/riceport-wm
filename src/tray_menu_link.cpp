@@ -101,6 +101,11 @@ UINT reportMessage() {
 	return message;
 }
 
+UINT ownMenuMessage() {
+	static const UINT message = RegisterWindowMessageW(L"RiceportTrayMenuOwnWindow");
+	return message;
+}
+
 void setSink(HWND sink) {
 	link().sink = sink;
 	if (load()) link().setSink(sink);
