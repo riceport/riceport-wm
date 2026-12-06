@@ -21,6 +21,8 @@
 #include <qset.h>
 #include <qstringlist.h>
 #include <qtimer.h>
+#include <qdatetime.h>
+#include <qfile.h>
 
 #include "dim_plan.hpp"
 #include "dwindle_scene.hpp"
@@ -1039,6 +1041,27 @@ void DesktopSlide::releaseSpecial() {
 	this->specialThumbs.clear();
 }
 
+namespace {
+
+// Slowest thumbnail update of the running slide; written and read by the slide worker only.
+struct SlowCall {
+	HWND window = nullptr;
+	double ms = 0;
+	bool appearing = false;
+	int frame = 0;
+};
+SlowCall gSlowestCall; // NOLINT
+int gSlideFrame = 0;   // NOLINT
+
+QString slowWindowTitle(HWND hwnd) {
+	if (hwnd == nullptr) return QStringLiteral("(capa)");
+	wchar_t text[96] {};
+	GetWindowTextW(hwnd, text, 96);
+	return QString::fromWCharArray(text);
+}
+
+} // namespace
+
 void DesktopSlide::layoutThumbs(double camera) {
 	const auto viewport = QRect(QPoint(), this->monitor.size());
 	auto panelsLeft = 0;
@@ -1096,7 +1119,13 @@ void DesktopSlide::layoutThumbs(double camera) {
 				props.rcSource = toRect(cropThumbSource(thumb.source, rect, visible));
 			}
 		}
-		if (SUCCEEDED(DwmUpdateThumbnailProperties(thumb.thumbnail, &props))) {
+		const auto callStart = std::chrono::steady_clock::now();
+		const auto updated = SUCCEEDED(DwmUpdateThumbnailProperties(thumb.thumbnail, &props));
+		const auto callMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - callStart).count();
+		if (callMs > gSlowestCall.ms) {
+			gSlowestCall = {.window = thumb.window, .ms = callMs, .appearing = thumb.visible.isEmpty(), .frame = gSlideFrame};
+		}
+		if (updated) {
 			thumb.visible = visible;
 			thumb.offset = offset;
 			if (opacity >= 0) thumb.opacity = opacity;
@@ -1190,20 +1219,43 @@ bool DesktopSlide::motionsDone(std::chrono::steady_clock::time_point now) const 
 void DesktopSlide::run() {
 	auto last = std::chrono::steady_clock::now();
 	auto period = refreshPeriodMs();
+	// Frame pacing of this slide, written to logs/slide-frames.log when RICEPORT_SLIDE_FRAMES=1.
+	static const auto measure = qEnvironmentVariableIntValue("RICEPORT_SLIDE_FRAMES") == 1;
+	int frames = 0;
+	int late = 0;
+	double worstGap = 0;
+	double worstLayout = 0;
+	double layoutTotal = 0;
+	const auto began = last;
+	gSlowestCall = {};
+	gSlideFrame = 0;
 	while (!this->stop.load()) {
+		++gSlideFrame;
 		do {
 			waitForFrame();
 		} while (!this->stop.load()
 		         && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last)
 		                    .count()
 		                < period * 0.75);
-		last = std::chrono::steady_clock::now();
+		const auto now = std::chrono::steady_clock::now();
+		if (measure && frames > 0) {
+			const auto gapMs = std::chrono::duration<double, std::milli>(now - last).count();
+			worstGap = std::max(worstGap, gapMs);
+			if (gapMs > period * 1.5) ++late;
+		}
+		last = now;
 		auto lock = std::lock_guard(this->mutex);
 		auto elapsed = std::chrono::duration<double, std::milli>(last - this->startedAt).count();
 		auto progress = this->slideSpent(elapsed);
 		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
 		this->layoutThumbs(this->manual ? this->manualCamera : camera);
 		this->layoutSpecial();
+		if (measure) {
+			const auto layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count();
+			worstLayout = std::max(worstLayout, layoutMs);
+			layoutTotal += layoutMs;
+			++frames;
+		}
 		if (this->manual) continue;
 
 		if (elapsed >= this->slideMs * COMMIT_SHARE && !this->commitSent) {
@@ -1214,6 +1266,27 @@ void DesktopSlide::run() {
 		if (done && !this->settledSent) {
 			this->settledSent = true;
 			QMetaObject::invokeMethod(this, &DesktopSlide::onSettled, Qt::QueuedConnection);
+		}
+	}
+	if (measure && frames > 0) {
+		QFile file(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs/slide-frames.log"));
+		if (file.open(QIODevice::Append | QIODevice::Text)) {
+			const auto total = std::chrono::duration<double, std::milli>(last - began).count();
+			file.write(QStringLiteral("%1 a %2: %3 frames en %4 ms (periodo %5), tarde %6, hueco mayor %7 ms, colocar: media %8 ms, peor %9 ms; llamada más lenta %10 ms en la imagen %11 (%12) %13\n")
+			               .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz")))
+			               .arg(this->target)
+			               .arg(frames)
+			               .arg(total, 0, 'f', 0)
+			               .arg(period, 0, 'f', 2)
+			               .arg(late)
+			               .arg(worstGap, 0, 'f', 1)
+			               .arg(layoutTotal / frames, 0, 'f', 2)
+			               .arg(worstLayout, 0, 'f', 2)
+			               .arg(gSlowestCall.ms, 0, 'f', 2)
+			               .arg(gSlowestCall.frame)
+			               .arg(gSlowestCall.appearing ? QStringLiteral("al aparecer") : QStringLiteral("moviéndose"))
+			               .arg(slowWindowTitle(gSlowestCall.window))
+			               .toUtf8());
 		}
 	}
 }
