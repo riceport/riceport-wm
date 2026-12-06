@@ -620,6 +620,7 @@ private:
 	void hideFront();
 	bool showFront();
 	bool holdNow();
+	[[nodiscard]] HWND activeTile() const;
 	[[nodiscard]] HWND coveringHost() const;
 	[[nodiscard]] QList<HWND> occludingTiles() const;
 	bool parkOccluders(qint64 now);
@@ -1582,6 +1583,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	if (!this->updateFullscreenBar(bar, start, instant && !continuing)) return false;
 	auto* front = fullscreen != nullptr ? fullscreen
 	              : this->focused != nullptr ? this->focused : leavingFullscreen;
+	if (front == nullptr) front = this->activeTile();
 	if (front != nullptr) {
 		auto found = this->tiles.find(front);
 		if (found == this->tiles.end()) return false;
@@ -1635,6 +1637,11 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	this->sample.start();
 	qCDebug(logDwindleScene) << "Animating" << plan.size() << "tiles in" << this->work;
 	return true;
+}
+
+HWND Scene::activeTile() const {
+	auto* foreground = GetForegroundWindow();
+	return this->tiles.contains(foreground) ? foreground : nullptr;
 }
 
 bool Scene::holdNow() {
@@ -1734,11 +1741,23 @@ void Scene::copyFloating(qint64 now, HWND cover, bool uncovering) {
 	}
 	const auto coverAt = windows.indexOf(cover);
 	const auto covered = QSet<HWND>(windows.begin(), windows.begin() + qMax(qsizetype(0), coverAt));
-	for (auto* hwnd: windows) {
+	qsizetype topTile = -1;
+	for (qsizetype i = 0; i < windows.size(); ++i) {
+		if (this->tiles.contains(windows[i])) topTile = i;
+	}
+	auto* activeWindow = this->focused != nullptr ? this->focused : this->activeTile();
+	const auto focusedTile = activeWindow != nullptr ? this->tiles.find(activeWindow) : this->tiles.end();
+	const auto raiseTile = [this](Tile& tile) {
+		this->root->RemoveVisual(tile.container.Get());
+		this->root->AddVisual(tile.container.Get(), FALSE, nullptr);
+		tile.order = ++this->lastTileOrder;
+	};
+	for (qsizetype index = 0; index < windows.size(); ++index) {
+		auto* hwnd = windows[index];
 		if (auto tile = this->tiles.find(hwnd); tile != this->tiles.end()) {
-			this->root->RemoveVisual(tile->second->container.Get());
-			this->root->AddVisual(tile->second->container.Get(), FALSE, nullptr);
-			tile->second->order = ++this->lastTileOrder;
+			if (tile == focusedTile && index != topTile) continue;
+			raiseTile(*tile->second);
+			if (index == topTile && focusedTile != this->tiles.end() && tile != focusedTile) raiseTile(*focusedTile->second);
 			continue;
 		}
 		auto found = this->floats.find(hwnd);
