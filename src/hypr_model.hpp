@@ -60,6 +60,7 @@ private:
 	void onWindowRemoved(TrackedWindow* window);
 	void onActiveWindowChanged();
 	void onCurrentDesktopChanged();
+	void promiseFocus(qint32 id);
 	void syncWorkspaces();
 	void syncVisibleWorkspaces(bool announce);
 	void syncMonitors(bool announce);

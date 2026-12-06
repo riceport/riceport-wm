@@ -98,6 +98,8 @@ public:
 	[[nodiscard]] const QList<FocusId>& history() const { return this->mHistory; }
 	[[nodiscard]] int historyIndex(FocusId id) const;
 	[[nodiscard]] FocusId lastFocusedOn(const QString& workspace) const;
+	// What workspaceShown would focus on that workspace.
+	[[nodiscard]] FocusId candidateFor(const QString& workspace, FocusId underCursor) const;
 
 	void mapped(FocusId id, bool silent = false);
 	void unmapped(FocusId id, FocusId underCursor, FocusId layoutCandidate);
@@ -120,7 +122,6 @@ private:
 	void clear();
 	void track(FocusId id);
 	void forget(FocusId id);
-	[[nodiscard]] FocusId candidateFor(const QString& workspace, FocusId underCursor) const;
 	void push(FocusEffect::Kind kind, FocusId window = 0, const QString& workspace = {}, FocusId other = 0);
 
 	const FocusWorld& world;

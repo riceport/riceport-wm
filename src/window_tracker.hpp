@@ -163,6 +163,11 @@ public:
 	void activateAfterSwitch(TrackedWindow* window, qsizetype desktop, bool commitImmediately = false);
 	[[nodiscard]] TrackedWindow* workspaceMoveTarget();
 	[[nodiscard]] bool activationPending() const { return this->activationDesktop >= 0; }
+	[[nodiscard]] TrackedWindow* pendingActivation() const { return this->activation.data(); }
+	// Like Hyprland on a workspace change: the dots see the destination's window at once, and what
+	// Windows activates on the way (nothing, the old window) is not reported until the keyboard gets there.
+	void promiseActive(TrackedWindow* window);
+	[[nodiscard]] bool promising() const { return this->mPromising; }
 
 signals:
 	void windowAdded(TrackedWindow* window);
@@ -224,6 +229,12 @@ private:
 	bool foregroundDirty = false;
 	QTimer foregroundRetryTimer;
 	int foregroundRetries = 0;
+	bool holdPromise(HWND foreground);
+	bool mPromising = false;
+	HWND mPromised = nullptr;
+	ULONGLONG mPromisedAt = 0;
+	DWORD mPromiseClick = 0;
+	QTimer promiseTimer;
 	QTimer flushTimer;
 	QTimer sweepTimer;
 

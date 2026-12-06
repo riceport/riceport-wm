@@ -46,6 +46,8 @@ private:
 
 	void onAdded(TrackedWindow* window);
 	void onRemoved(TrackedWindow* window);
+	[[nodiscard]] bool switchUnderway() const;
+	[[nodiscard]] bool switchingTo(const TrackedWindow* window) const;
 	void onForeground(HWND hwnd);
 	void onWorkspaceShown();
 	void onSpecialChanged();

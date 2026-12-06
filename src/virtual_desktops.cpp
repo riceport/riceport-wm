@@ -661,7 +661,10 @@ void VirtualDesktops::switchToAsync(qsizetype index, bool commitImmediately) {
 		this->pendingTarget = index;
 		this->pendingCommitted = false;
 		if (shown != index) emit this->shownChanged();
-		if (commitImmediately) this->commitSwitch();
+		// Hyprland gives the keyboard to the destination at once, so Windows switches now and the slide
+		// keeps playing over it. RICEPORT_SLIDE_LATE_SWITCH=1 restores the old switch partway through the slide.
+		static const auto late = qEnvironmentVariable("RICEPORT_SLIDE_LATE_SWITCH") == QStringLiteral("1");
+		if (commitImmediately || !late) this->commitSwitch();
 		return;
 	}
 

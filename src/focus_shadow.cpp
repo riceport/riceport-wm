@@ -465,7 +465,7 @@ void FocusShadow::onWorkspaceShown() {
 		return;
 	}
 	this->workspaceWaits = 0;
-	this->workspaceTimer.start();
+	this->workspaceTimer.start(0);
 }
 
 HWND FocusShadow::focusAfterSwitch(qsizetype desktop) const {
@@ -479,7 +479,9 @@ HWND FocusShadow::focusAfterSwitch(qsizetype desktop) const {
 		const auto facts = this->facts(focused);
 		if (facts.exists && facts.mapped && !facts.pinned && facts.workspace == workspace) return toHwnd(focused);
 	}
-	return toHwnd(this->model.lastFocusedOn(workspace));
+	POINT cursor {};
+	auto* hovered = GetCursorPos(&cursor) ? this->hoveredOn(cursor, desktop) : nullptr;
+	return toHwnd(this->model.candidateFor(workspace, hovered == nullptr ? 0 : toId(hovered)));
 }
 
 void FocusShadow::waitForWorkspace() {
@@ -487,7 +489,7 @@ void FocusShadow::waitForWorkspace() {
 	const auto current = desktops->currentIndex();
 	const auto settled = desktops->nativeCurrentIndex() == current;
 	if (!settled && ++this->workspaceWaits < WORKSPACE_MAX_WAITS) {
-		this->workspaceTimer.start();
+		this->workspaceTimer.start(WORKSPACE_POLL_MS);
 		return;
 	}
 	this->applyWorkspaceFocus(false);
@@ -596,6 +598,11 @@ void FocusShadow::activationRequested(HWND hwnd) {
 	auto* window = tracker->windowFor(root(hwnd));
 	if (window == nullptr) window = tracker->windowFor(GetAncestor(hwnd, GA_ROOTOWNER));
 	if (window == nullptr) return;
+	if (this->switchingTo(window)) {
+		this->write(QStringLiteral("Pide foco ") + this->label(window->hwnd())
+		            + QStringLiteral(" durante el cambio de escritorio: es Windows activando el destino (se ignora)"));
+		return;
+	}
 	const auto now = GetTickCount64();
 	if (now - this->activatedAt.value(window->hwnd(), 0) < ACTIVATION_REPEAT_MS) return;
 	this->activatedAt.insert(window->hwnd(), now);
@@ -608,6 +615,20 @@ void FocusShadow::activationRequested(HWND hwnd) {
 			hypr->publishEvent("urgent", QByteArray::number(static_cast<qulonglong>(reinterpret_cast<quintptr>(window->hwnd())), 16));
 		}
 	}
+}
+
+// A desktop switch is under way (from the moment it is shown, before Windows switches) or just ended,
+// and the window is on the destination: Windows activating it is part of the switch.
+bool FocusShadow::switchUnderway() const {
+	auto* desktops = VirtualDesktops::instance();
+	const auto now = GetTickCount64();
+	return desktops->shownIndex() != desktops->currentIndex() || this->workspaceTimer.isActive()
+	    || (this->workspaceAppliedAt != 0 && now - this->workspaceAppliedAt < WORKSPACE_VERIFY_MS * 2);
+}
+
+bool FocusShadow::switchingTo(const TrackedWindow* window) const {
+	if (!this->switchUnderway()) return false;
+	return window->desktop() < 0 || window->desktop() == VirtualDesktops::instance()->shownIndex();
 }
 
 void FocusShadow::onForeground(HWND hwnd) {
@@ -630,9 +651,7 @@ void FocusShadow::onForeground(HWND hwnd) {
 
 	const auto now = GetTickCount64();
 	const auto request = lastForegroundRequest();
-	const auto switching = this->workspaceTimer.isActive()
-	                    || (this->workspaceAppliedAt != 0 && now - this->workspaceAppliedAt < WORKSPACE_VERIFY_MS * 2);
-	if (switching && !this->clickedOn(top)) {
+	if (this->switchUnderway() && !this->clickedOn(top)) {
 		this->write(QStringLiteral("Real: durante el cambio de escritorio Windows activó ") + text + QStringLiteral(" (se ignora)"));
 		this->settleTimer.start();
 		return;

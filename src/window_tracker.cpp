@@ -63,6 +63,7 @@ constexpr int SWEEP_INTERVAL_MS = 10000;
 constexpr int CLOAK_SETTLE_MS = 250;
 constexpr int FOREGROUND_RETRY_MS = 100;
 constexpr int ACTIVATION_LIMIT_MS = 2000;
+constexpr ULONGLONG PROMISE_LIMIT_MS = 1500;
 constexpr int FOREGROUND_RETRIES = 20;
 
 std::mutex gEventMutex;                       // NOLINT
@@ -714,6 +715,15 @@ WindowTracker::WindowTracker() {
 	    &WindowTracker::onDesktopsChanged
 	);
 
+	this->promiseTimer.setSingleShot(true);
+	this->promiseTimer.setInterval(static_cast<int>(PROMISE_LIMIT_MS));
+	QObject::connect(&this->promiseTimer, &QTimer::timeout, this, [this]() {
+		if (!this->mPromising) return;
+		this->mPromising = false;
+		qCDebug(logTracker) << "Promised focus" << this->mPromised << "not reached in time; following Windows again";
+		this->updateActive();
+	});
+
 	this->activationTimer.setSingleShot(true);
 	this->activationTimer.setInterval(ACTIVATION_LIMIT_MS);
 	QObject::connect(&this->activationTimer, &QTimer::timeout, this, &WindowTracker::finishActivation);
@@ -1181,6 +1191,7 @@ void WindowTracker::removeWindow(TrackedWindow* window) {
 
 void WindowTracker::updateActive() {
 	auto* foreground = GetForegroundWindow();
+	if (this->holdPromise(foreground)) return;
 
 	if (foreground == nullptr) {
 		this->setActive(nullptr);
@@ -1212,6 +1223,36 @@ void WindowTracker::updateActive() {
 void WindowTracker::refreshForeground() {
 	this->foregroundDirty = true;
 	this->schedule();
+}
+
+void WindowTracker::promiseActive(TrackedWindow* window) {
+	this->mPromising = true;
+	this->mPromised = window == nullptr ? nullptr : window->hwnd();
+	this->mPromisedAt = GetTickCount64();
+	this->mPromiseClick = keys::lastClickTime();
+	this->promiseTimer.start();
+	this->setActive(window);
+}
+
+// True while the promise holds: the foreground Windows reports is skipped.
+bool WindowTracker::holdPromise(HWND foreground) {
+	if (!this->mPromising) return false;
+	auto reached = false;
+	if (this->mPromised != nullptr) {
+		reached = foreground != nullptr
+		       && (foreground == this->mPromised || GetAncestor(foreground, GA_ROOTOWNER) == this->mPromised
+		           || GetAncestor(foreground, GA_ROOT) == this->mPromised);
+		if (this->byHwnd.value(this->mPromised) == nullptr) reached = true;
+	} else {
+		reached = foreground == nullptr || this->byHwnd.value(foreground) == nullptr;
+	}
+	const auto clicked = keys::lastClickTime() != this->mPromiseClick;
+	if (reached || clicked || GetTickCount64() - this->mPromisedAt > PROMISE_LIMIT_MS) {
+		this->mPromising = false;
+		this->promiseTimer.stop();
+		return false;
+	}
+	return true;
 }
 
 void WindowTracker::setActiveBehindLayer(TrackedWindow* window) {

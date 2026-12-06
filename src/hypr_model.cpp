@@ -11,6 +11,7 @@
 #include <qt_windows.h>
 
 #include "dispatcher.hpp"
+#include "focus_shadow.hpp"
 #include "hypr_binds.hpp"
 #include "lua_config.hpp"
 #include "hypr_options.hpp"
@@ -456,10 +457,26 @@ void HyprModel::onCurrentDesktopChanged() {
 	this->syncVisibleWorkspaces(true);
 	if (id < 1 || id == this->lastFocusedWorkspace) return;
 	this->lastFocusedWorkspace = id;
+	this->promiseFocus(id);
 	const auto name = this->workspaceName(id).toUtf8();
 	this->publishEvent("workspacev2", QByteArray::number(id) + "," + name);
 	this->publishEvent("workspace", name);
 	if (this->mFocusedMonitor != nullptr) this->publishEvent("focusedmon", this->monitorName(this->mFocusedMonitor) + "," + name);
+}
+
+// Hyprland's changeWorkspace focuses the destination's window before it posts "workspace", in the same call.
+void HyprModel::promiseFocus(qint32 id) {
+	auto* shadow = FocusShadow::instance();
+	if (!shadow->ownsWorkspaceFocus() || Scratchpad::instance()->shown()) return;
+	auto* tracker = WindowTracker::instance();
+	TrackedWindow* window = nullptr;
+	if (tracker->activationPending()) {
+		window = tracker->pendingActivation();
+	} else {
+		window = tracker->windowFor(shadow->focusAfterSwitch(id - 1));
+	}
+	if (window != nullptr && this->workspaceOf(window) != id) window = nullptr;
+	tracker->promiseActive(window);
 }
 
 void HyprModel::syncWorkspaces() {
