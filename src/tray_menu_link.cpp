@@ -16,6 +16,9 @@ Q_LOGGING_CATEGORY(logTrayMenuLink, "quickshell.windows.traymenu", QtWarningMsg)
 using SetSinkFn = void (*)(HWND);
 using SetTraceFn = void (*)(BOOL);
 using WantFn = void (*)(DWORD);
+using WantFamilyFn = void (*)(DWORD, const DWORD*, int);
+using ReleaseFn = void (*)();
+using ForgetFn = void (*)(DWORD);
 using ActiveFn = BOOL (*)(LONG, HWND*, DWORD*);
 using AnswerFn = void (*)(LONG, HMENU, int, UINT);
 
@@ -25,6 +28,9 @@ struct Link {
 	SetSinkFn setSink = nullptr;
 	SetTraceFn setTrace = nullptr;
 	WantFn want = nullptr;
+	WantFamilyFn wantFamily = nullptr;
+	ReleaseFn release = nullptr;
+	ForgetFn forget = nullptr;
 	ActiveFn active = nullptr;
 	AnswerFn answer = nullptr;
 	HWND sink = nullptr;
@@ -64,6 +70,9 @@ bool load() {
 	    .setSink = setSink,
 	    .setTrace = setTrace,
 	    .want = want,
+	    .wantFamily = reinterpret_cast<WantFamilyFn>(GetProcAddress(module, "qsTrayMenuWantFamily")), // NOLINT
+	    .release = reinterpret_cast<ReleaseFn>(GetProcAddress(module, "qsTrayMenuOwnRelease")),       // NOLINT
+	    .forget = reinterpret_cast<ForgetFn>(GetProcAddress(module, "qsTrayMenuForget")),             // NOLINT
 	    .active = active,
 	    .answer = answer,
 	    .sink = state.sink,
@@ -117,6 +126,25 @@ void setTrace(bool enabled) {
 
 void want(DWORD pid) {
 	if (load()) link().want(pid);
+}
+
+void wantFamily(DWORD pid, const DWORD* family, int count) {
+	if (!load()) return;
+	if (link().wantFamily != nullptr) link().wantFamily(pid, family, count);
+	else link().want(pid);
+}
+
+void forget(DWORD pid) {
+	if (load() && link().forget != nullptr) link().forget(pid);
+}
+
+void releaseOwnMenu() {
+	if (load() && link().release != nullptr) link().release();
+}
+
+UINT ownCloseMessage() {
+	static const UINT message = RegisterWindowMessageW(L"RiceportTrayMenuOwnClose");
+	return message;
 }
 
 bool active(LONG seq, Report* report) {

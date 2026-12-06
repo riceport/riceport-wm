@@ -37,6 +37,19 @@ __declspec(allocate(".qsshared")) volatile LONG64 gMenuAnswerMenu = 0;          
 __declspec(allocate(".qsshared")) volatile LONG gMenuAnswerPos = 0;                // NOLINT
 __declspec(allocate(".qsshared")) volatile LONG gMenuAnswerId = 0;                 // NOLINT
 
+constexpr int MAX_FAMILY = 16;
+__declspec(allocate(".qsshared")) volatile LONG gMenuFamily[MAX_FAMILY] = {}; // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gMenuFamilyCount = 0;        // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gOwnMenuPid = 0;             // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG64 gOwnMenuWindow = 0;        // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gOwnMenuState = 0;           // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gOwnMenuTick = 0;            // NOLINT
+constexpr int MAX_PENDING = 4;
+__declspec(allocate(".qsshared")) volatile LONG gPendingPids[MAX_PENDING][MAX_FAMILY] = {}; // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gPendingCount[MAX_PENDING] = {};           // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gPendingTick[MAX_PENDING] = {};            // NOLINT
+__declspec(allocate(".qsshared")) volatile LONG gPendingNext = 0;                         // NOLINT
+
 namespace {
 
 constexpr const wchar_t* PROP_PARKED = L"qs.parked";
@@ -132,8 +145,11 @@ bool locked(HWND hwnd, int x, int y, int cx, int cy, UINT flags) {
 	return !coversMonitor(hwnd, wanted);
 }
 
+bool touched(HWND hwnd);
+
 BOOL WINAPI hookSetWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags) {
 	if (locked(hwnd, x, y, cx, cy, flags)) flags |= SWP_NOMOVE | SWP_NOSIZE;
+	if (touched(hwnd)) flags |= SWP_NOACTIVATE;
 	return gSetWindowPos(hwnd, after, x, y, cx, cy, flags);
 }
 
@@ -202,22 +218,310 @@ void uninitPopups(HWND owner, HMENU menu, int depth) {
 
 void trace(const char* format, ...);
 
+constexpr DWORD OWN_MENU_HOLD_MS = 120000;
+constexpr DWORD OWN_MENU_WANT_MS = 5000;
+constexpr UINT OWN_MENU_CLOSE_MS = 400;
+constexpr int MAX_TOUCHED = 8;
+constexpr int MAX_KNOWN_MENUS = 4;
+constexpr DWORD KNOWN_MENU_MS = 60000;
+constexpr LONG_PTR HIDDEN_EX = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+
+enum OwnMenuState : LONG { OwnMenuNone = 0, OwnMenuHeld = 1, OwnMenuReleased = 2 };
+
+struct Touched {
+	HWND hwnd = nullptr;
+	LONG_PTR exStyle = 0;
+	COLORREF key = 0;
+	BYTE alpha = 0;
+	DWORD flags = 0;
+	bool hadAttributes = false;
+};
+
+Touched gTouched[MAX_TOUCHED] {};    // NOLINT
+SRWLOCK gTouchedLock = SRWLOCK_INIT; // NOLINT
+thread_local bool gMenuOwnCall = false; // NOLINT
+
+struct KnownMenu {
+	HWND hwnd = nullptr;
+	DWORD tick = 0;
+};
+
+KnownMenu gKnownMenus[MAX_KNOWN_MENUS] {}; // NOLINT
+
+void rememberMenuWindow(HWND hwnd) {
+	AcquireSRWLockExclusive(&gTouchedLock);
+	auto* slot = &gKnownMenus[0];
+	for (auto& known: gKnownMenus) {
+		if (known.hwnd == hwnd) {
+			slot = &known;
+			break;
+		}
+		if (known.tick < slot->tick) slot = &known;
+	}
+	*slot = KnownMenu {.hwnd = hwnd, .tick = GetTickCount()};
+	ReleaseSRWLockExclusive(&gTouchedLock);
+}
+
+bool recentMenuWindow(HWND hwnd) {
+	AcquireSRWLockShared(&gTouchedLock);
+	auto found = false;
+	for (const auto& known: gKnownMenus) {
+		found = found || (known.hwnd == hwnd && GetTickCount() - known.tick <= KNOWN_MENU_MS);
+	}
+	ReleaseSRWLockShared(&gTouchedLock);
+	return found;
+}
+
+bool keepExStyle(HWND hwnd, LONG_PTR value) {
+	if (gMenuOwnCall || hwnd == nullptr) return false;
+	AcquireSRWLockExclusive(&gTouchedLock);
+	auto found = false;
+	for (auto& entry: gTouched) {
+		if (entry.hwnd != hwnd) continue;
+		entry.exStyle = value;
+		found = true;
+		break;
+	}
+	ReleaseSRWLockExclusive(&gTouchedLock);
+	return found;
+}
+
+bool keepAttributes(HWND hwnd, COLORREF key, BYTE alpha, DWORD flags) {
+	if (gMenuOwnCall || hwnd == nullptr) return false;
+	AcquireSRWLockExclusive(&gTouchedLock);
+	auto found = false;
+	for (auto& entry: gTouched) {
+		if (entry.hwnd != hwnd) continue;
+		entry.key = key;
+		entry.alpha = alpha;
+		entry.flags = flags;
+		entry.hadAttributes = true;
+		found = true;
+		break;
+	}
+	ReleaseSRWLockExclusive(&gTouchedLock);
+	return found;
+}
+
+bool inMenuFamily() {
+	const auto me = static_cast<LONG>(GetCurrentProcessId());
+	const auto count = InterlockedCompareExchange(&gMenuFamilyCount, 0, 0);
+	for (LONG i = 0; i < count && i < MAX_FAMILY; i++) {
+		if (InterlockedCompareExchange(&gMenuFamily[i], 0, 0) == me) return true;
+	}
+	return false;
+}
+
+bool familyWaiting() {
+	if (InterlockedCompareExchange(&gOwnMenuState, 0, 0) == OwnMenuHeld) return false;
+	if (InterlockedCompareExchange(&gMenuWantPid, 0, 0) == 0) return false;
+	if (GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantTick, 0, 0)) > OWN_MENU_WANT_MS) return false;
+	return inMenuFamily();
+}
+
+bool askedRecently() {
+	const auto me = static_cast<LONG>(GetCurrentProcessId());
+	for (int slot = 0; slot < MAX_PENDING; slot++) {
+		if (GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gPendingTick[slot], 0, 0)) > OWN_MENU_WANT_MS) {
+			continue;
+		}
+		const auto count = InterlockedCompareExchange(&gPendingCount[slot], 0, 0);
+		for (LONG i = 0; i < count && i < MAX_FAMILY; i++) {
+			if (InterlockedCompareExchange(&gPendingPids[slot][i], 0, 0) == me) return true;
+		}
+	}
+	return false;
+}
+
+bool holdingOwnMenu() {
+	if (InterlockedCompareExchange(&gOwnMenuState, 0, 0) != OwnMenuHeld) return false;
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gOwnMenuPid, 0, 0)) != GetCurrentProcessId()) return false;
+	return GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gOwnMenuTick, 0, 0)) <= OWN_MENU_HOLD_MS;
+}
+
+bool blockActivation() { return familyWaiting() || holdingOwnMenu(); }
+
+bool touched(HWND hwnd) {
+	if (hwnd == nullptr) return false;
+	AcquireSRWLockShared(&gTouchedLock);
+	auto found = false;
+	for (const auto& entry: gTouched) found = found || entry.hwnd == hwnd;
+	ReleaseSRWLockShared(&gTouchedLock);
+	return found;
+}
+
+bool menuCandidate(HWND hwnd, bool popupOnly) {
+	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+	const auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+	if ((style & WS_CHILD) != 0 || GetAncestor(hwnd, GA_ROOT) != hwnd || (exStyle & WS_EX_APPWINDOW) != 0) return false;
+	const auto bare = (style & WS_POPUP) != 0 && (style & WS_CAPTION) != WS_CAPTION;
+	if (popupOnly ? !bare : (!bare && (exStyle & WS_EX_TOOLWINDOW) == 0)) return false;
+	wchar_t name[64] {};
+	GetClassNameW(hwnd, name, 64);
+	return _wcsicmp(name, L"#32768") != 0 && _wcsicmp(name, L"tooltips_class32") != 0 && _wcsicmp(name, L"IME") != 0
+	    && _wcsicmp(name, L"MSCTFIME UI") != 0 && _wcsicmp(name, L"SysShadow") != 0;
+}
+
+void hideMenuWindow(HWND hwnd) {
+	Touched entry {.hwnd = hwnd, .exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)};
+	if ((entry.exStyle & WS_EX_LAYERED) != 0) {
+		entry.hadAttributes = GetLayeredWindowAttributes(hwnd, &entry.key, &entry.alpha, &entry.flags) != FALSE;
+	}
+	AcquireSRWLockExclusive(&gTouchedLock);
+	auto stored = false;
+	for (auto& slot: gTouched) {
+		if (slot.hwnd == hwnd) {
+			stored = true;
+			break;
+		}
+		if (slot.hwnd == nullptr) {
+			slot = entry;
+			stored = true;
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&gTouchedLock);
+	if (!stored) return;
+	gMenuOwnCall = true;
+	SetWindowLongPtrW(hwnd, GWL_EXSTYLE, entry.exStyle | HIDDEN_EX);
+	SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+	gMenuOwnCall = false;
+}
+
+void putBack(const Touched& entry) {
+	if (IsWindow(entry.hwnd) == FALSE) return;
+	gMenuOwnCall = true;
+	if ((entry.exStyle & WS_EX_LAYERED) != 0) SetWindowLongPtrW(entry.hwnd, GWL_EXSTYLE, entry.exStyle & ~WS_EX_LAYERED);
+	SetWindowLongPtrW(entry.hwnd, GWL_EXSTYLE, entry.exStyle);
+	if ((entry.exStyle & WS_EX_LAYERED) != 0 && entry.hadAttributes) {
+		SetLayeredWindowAttributes(entry.hwnd, entry.key, entry.alpha, entry.flags);
+	}
+	gMenuOwnCall = false;
+}
+
+void releaseOwnMenuIfEmpty() {
+	AcquireSRWLockShared(&gTouchedLock);
+	auto empty = true;
+	for (const auto& entry: gTouched) empty = empty && entry.hwnd == nullptr;
+	ReleaseSRWLockShared(&gTouchedLock);
+	if (!empty) return;
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gOwnMenuPid, 0, 0)) != GetCurrentProcessId()) return;
+	InterlockedExchange64(&gOwnMenuWindow, 0);
+	InterlockedExchange(&gOwnMenuPid, 0);
+	InterlockedExchange(&gOwnMenuState, OwnMenuNone);
+}
+
+void restoreMenuWindow(HWND hwnd, bool gone) {
+	Touched entry;
+	AcquireSRWLockExclusive(&gTouchedLock);
+	for (auto& slot: gTouched) {
+		if (slot.hwnd != hwnd) continue;
+		entry = slot;
+		slot = Touched {};
+		break;
+	}
+	ReleaseSRWLockExclusive(&gTouchedLock);
+	if (entry.hwnd == nullptr) return;
+	if (!gone) {
+		putBack(entry);
+		rememberMenuWindow(hwnd);
+	}
+	trace("gave back menu window %p", static_cast<void*>(hwnd));
+	releaseOwnMenuIfEmpty();
+}
+
+void restoreAllMenuWindows() {
+	Touched copy[MAX_TOUCHED] {};
+	AcquireSRWLockExclusive(&gTouchedLock);
+	for (int i = 0; i < MAX_TOUCHED; i++) {
+		copy[i] = gTouched[i];
+		gTouched[i] = Touched {};
+	}
+	ReleaseSRWLockExclusive(&gTouchedLock);
+	for (const auto& entry: copy) {
+		if (entry.hwnd != nullptr) putBack(entry);
+	}
+	releaseOwnMenuIfEmpty();
+}
+
+void CALLBACK finishClosingOwnMenu(HWND /*hwnd*/, UINT /*msg*/, UINT_PTR timer, DWORD /*time*/) {
+	KillTimer(nullptr, timer);
+	HWND still[MAX_TOUCHED] {};
+	AcquireSRWLockShared(&gTouchedLock);
+	for (int i = 0; i < MAX_TOUCHED; i++) still[i] = gTouched[i].hwnd;
+	ReleaseSRWLockShared(&gTouchedLock);
+	for (auto* hwnd: still) {
+		if (hwnd != nullptr && IsWindowVisible(hwnd) != FALSE) ShowWindow(hwnd, SW_HIDE);
+	}
+	restoreAllMenuWindows();
+}
+
+void closeOwnMenu(HWND hwnd) {
+	trace("closing own menu %p", static_cast<void*>(hwnd));
+	if (InterlockedCompareExchange(&gOwnMenuState, 0, 0) == OwnMenuHeld
+	    && static_cast<DWORD>(InterlockedCompareExchange(&gOwnMenuPid, 0, 0)) == GetCurrentProcessId())
+	{
+		InterlockedExchange(&gOwnMenuState, OwnMenuReleased);
+	}
+	if (touched(hwnd) && IsWindowVisible(hwnd) != FALSE) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+	SetTimer(nullptr, 0, OWN_MENU_CLOSE_MS, &finishClosingOwnMenu);
+}
+
+void closeStrayMenu(HWND hwnd) {
+	hideMenuWindow(hwnd);
+	trace("menu window %p came back with nobody asking, hidden and closed", static_cast<void*>(hwnd));
+	PostMessageW(hwnd, WM_CLOSE, 0, 0);
+	SetTimer(nullptr, 0, OWN_MENU_CLOSE_MS, &finishClosingOwnMenu);
+}
+
 void noticeOwnMenu(HWND hwnd, const WINDOWPOS* pos) {
 	if ((pos->flags & SWP_SHOWWINDOW) == 0 || IsWindowVisible(hwnd) != FALSE) return;
-	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuTracePid, 0, 0)) != GetCurrentProcessId()) return;
-	if (GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gMenuTraceTick, 0, 0)) > MENU_WANT_MS) return;
-	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-	if ((style & WS_CHILD) != 0 || (style & WS_POPUP) == 0 || (style & WS_CAPTION) == WS_CAPTION) return;
+	if (holdingOwnMenu()) {
+		if (!menuCandidate(hwnd, true) || touched(hwnd)) return;
+		hideMenuWindow(hwnd);
+		trace("hid submenu window %p", static_cast<void*>(hwnd));
+		return;
+	}
+	if (!familyWaiting()) {
+		if (!touched(hwnd) && (recentMenuWindow(hwnd) || (askedRecently() && menuCandidate(hwnd, false)))) {
+			closeStrayMenu(hwnd);
+		}
+		return;
+	}
+	if (!menuCandidate(hwnd, false)) return;
 	auto* sink = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gMenuSink, 0, 0)); // NOLINT
 	if (sink == nullptr) return;
-	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuTracePid, 0, static_cast<LONG>(GetCurrentProcessId())))
-	    != GetCurrentProcessId())
+	if (InterlockedCompareExchange(&gOwnMenuState, OwnMenuHeld, OwnMenuNone) != OwnMenuNone
+	    && InterlockedCompareExchange(&gOwnMenuState, OwnMenuHeld, OwnMenuReleased) != OwnMenuReleased)
 	{
 		return;
 	}
+	InterlockedExchange(&gOwnMenuPid, static_cast<LONG>(GetCurrentProcessId()));
+	InterlockedExchange64(&gOwnMenuWindow, reinterpret_cast<LONG64>(hwnd)); // NOLINT
+	InterlockedExchange(&gOwnMenuTick, static_cast<LONG>(GetTickCount()));
+	InterlockedExchange(&gMenuWantPid, 0);
+	hideMenuWindow(hwnd);
 	static const UINT ownMenuMessage = RegisterWindowMessageW(L"RiceportTrayMenuOwnWindow");
-	trace("shows its own menu window %p", static_cast<void*>(hwnd));
-	PostMessageW(sink, ownMenuMessage, static_cast<WPARAM>(GetCurrentProcessId()), 0);
+	trace("shows its own menu window %p, hidden for the shell", static_cast<void*>(hwnd));
+	PostMessageW(sink, ownMenuMessage, static_cast<WPARAM>(GetCurrentProcessId()), reinterpret_cast<LPARAM>(hwnd)); // NOLINT
+}
+
+void noticeOwnMenuMessage(const CWPSTRUCT* cwp) {
+	static const UINT closeMessage = RegisterWindowMessageW(L"RiceportTrayMenuOwnClose");
+	if (cwp->message == closeMessage) {
+		closeOwnMenu(cwp->hwnd);
+		return;
+	}
+	if (cwp->message == WM_WINDOWPOSCHANGING && cwp->lParam != 0) {
+		noticeOwnMenu(cwp->hwnd, reinterpret_cast<const WINDOWPOS*>(cwp->lParam)); // NOLINT
+		return;
+	}
+	if (cwp->message == WM_WINDOWPOSCHANGED && cwp->lParam != 0) {
+		const auto* pos = reinterpret_cast<const WINDOWPOS*>(cwp->lParam); // NOLINT
+		if ((pos->flags & SWP_HIDEWINDOW) != 0 && touched(cwp->hwnd)) restoreMenuWindow(cwp->hwnd, false);
+		return;
+	}
+	if (cwp->message == WM_NCDESTROY && touched(cwp->hwnd)) restoreMenuWindow(cwp->hwnd, true);
 }
 
 struct MenuAnswer {
@@ -339,6 +643,76 @@ BOOL WINAPI hookTrackPopupMenuEx(HMENU menu, UINT flags, int x, int y, HWND owne
 	return handOverMenu(menu, flags, owner);
 }
 
+using SetForegroundWindowFn = BOOL(WINAPI*)(HWND);
+using SetActiveWindowFn = HWND(WINAPI*)(HWND);
+using BringWindowToTopFn = BOOL(WINAPI*)(HWND);
+using SetFocusFn = HWND(WINAPI*)(HWND);
+using SetCaptureFn = HWND(WINAPI*)(HWND);
+using ShowWindowFn = BOOL(WINAPI*)(HWND, int);
+
+SetForegroundWindowFn gSetForegroundWindow = nullptr; // NOLINT
+SetActiveWindowFn gSetActiveWindow = nullptr;         // NOLINT
+BringWindowToTopFn gBringWindowToTop = nullptr;       // NOLINT
+SetFocusFn gSetFocus = nullptr;                       // NOLINT
+SetCaptureFn gSetCapture = nullptr;                   // NOLINT
+ShowWindowFn gShowWindow = nullptr;                   // NOLINT
+
+BOOL WINAPI hookSetForegroundWindow(HWND hwnd) {
+	if (blockActivation() || touched(hwnd)) {
+		trace("kept %p from the foreground while the shell reads the menu", static_cast<void*>(hwnd));
+		return TRUE;
+	}
+	return gSetForegroundWindow(hwnd);
+}
+
+HWND WINAPI hookSetActiveWindow(HWND hwnd) {
+	if (blockActivation() || touched(hwnd)) return GetActiveWindow();
+	return gSetActiveWindow(hwnd);
+}
+
+BOOL WINAPI hookBringWindowToTop(HWND hwnd) {
+	if (blockActivation() || touched(hwnd)) return TRUE;
+	return gBringWindowToTop(hwnd);
+}
+
+HWND WINAPI hookSetFocus(HWND hwnd) {
+	if (touched(hwnd)) return GetFocus();
+	return gSetFocus(hwnd);
+}
+
+HWND WINAPI hookSetCapture(HWND hwnd) {
+	if (touched(hwnd)) return GetCapture();
+	return gSetCapture(hwnd);
+}
+
+using SetWindowLongPtrFn = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
+using SetWindowLongFn = LONG(WINAPI*)(HWND, int, LONG);
+using SetLayeredWindowAttributesFn = BOOL(WINAPI*)(HWND, COLORREF, BYTE, DWORD);
+
+SetWindowLongPtrFn gSetWindowLongPtrW = nullptr;                   // NOLINT
+SetWindowLongFn gSetWindowLongW = nullptr;                         // NOLINT
+SetLayeredWindowAttributesFn gSetLayeredWindowAttributes = nullptr; // NOLINT
+
+LONG_PTR WINAPI hookSetWindowLongPtrW(HWND hwnd, int index, LONG_PTR value) {
+	if (index == GWL_EXSTYLE && keepExStyle(hwnd, value)) value |= HIDDEN_EX;
+	return gSetWindowLongPtrW(hwnd, index, value);
+}
+
+LONG WINAPI hookSetWindowLongW(HWND hwnd, int index, LONG value) {
+	if (index == GWL_EXSTYLE && keepExStyle(hwnd, value)) value |= static_cast<LONG>(HIDDEN_EX);
+	return gSetWindowLongW(hwnd, index, value);
+}
+
+BOOL WINAPI hookSetLayeredWindowAttributes(HWND hwnd, COLORREF key, BYTE alpha, DWORD flags) {
+	if (keepAttributes(hwnd, key, alpha, flags)) return TRUE;
+	return gSetLayeredWindowAttributes(hwnd, key, alpha, flags);
+}
+
+BOOL WINAPI hookShowWindow(HWND hwnd, int command) {
+	if ((command == SW_SHOW || command == SW_SHOWNORMAL) && touched(hwnd)) command = SW_SHOWNA;
+	return gShowWindow(hwnd, command);
+}
+
 DWORD WINAPI superviseHooks(void* parameter) {
 	auto* self = static_cast<HMODULE>(parameter);
 	const DWORD shellPid = gShellPid;
@@ -356,6 +730,7 @@ DWORD WINAPI superviseHooks(void* parameter) {
 		}
 	}
 	if (shell != nullptr) CloseHandle(shell);
+	restoreAllMenuWindows();
 	InterlockedExchange(&gHere, static_cast<LONG>(Here::Inert));
 	MH_DisableHook(MH_ALL_HOOKS);
 	MH_Uninitialize();
@@ -385,6 +760,15 @@ void hookHere() {
 	hookApi("DeferWindowPos", &hookDeferWindowPos, &gDeferWindowPos);
 	hookApi("TrackPopupMenu", &hookTrackPopupMenu, &gTrackPopupMenu);
 	hookApi("TrackPopupMenuEx", &hookTrackPopupMenuEx, &gTrackPopupMenuEx);
+	hookApi("SetForegroundWindow", &hookSetForegroundWindow, &gSetForegroundWindow);
+	hookApi("SetActiveWindow", &hookSetActiveWindow, &gSetActiveWindow);
+	hookApi("BringWindowToTop", &hookBringWindowToTop, &gBringWindowToTop);
+	hookApi("SetFocus", &hookSetFocus, &gSetFocus);
+	hookApi("SetCapture", &hookSetCapture, &gSetCapture);
+	hookApi("ShowWindow", &hookShowWindow, &gShowWindow);
+	hookApi("SetWindowLongPtrW", &hookSetWindowLongPtrW, &gSetWindowLongPtrW);
+	hookApi("SetWindowLongW", &hookSetWindowLongW, &gSetWindowLongW);
+	hookApi("SetLayeredWindowAttributes", &hookSetLayeredWindowAttributes, &gSetLayeredWindowAttributes);
 	trace("hooks in place, TrackPopupMenu %s, TrackPopupMenuEx %s", gTrackPopupMenu != nullptr ? "taken" : "missed",
 	      gTrackPopupMenuEx != nullptr ? "taken" : "missed");
 	auto* worker = CreateThread(nullptr, 0, &superviseHooks, self, 0, nullptr);
@@ -465,7 +849,7 @@ __declspec(dllexport) LRESULT CALLBACK qsParkCallWndProc(int code, WPARAM wParam
 		}
 #endif
 #ifdef QS_PARK_HAS_MINHOOK
-		if (cwp->message == WM_WINDOWPOSCHANGING && cwp->lParam != 0) noticeOwnMenu(cwp->hwnd, reinterpret_cast<const WINDOWPOS*>(cwp->lParam)); // NOLINT
+		noticeOwnMenuMessage(cwp);
 #endif
 		if (gEnabled != 0 && cwp->lParam != 0) {
 			const auto* pos = reinterpret_cast<const WINDOWPOS*>(cwp->lParam); // NOLINT
@@ -500,6 +884,50 @@ __declspec(dllexport) void qsTrayMenuWant(DWORD pid) {
 	InterlockedExchange(&gMenuTracePid, static_cast<LONG>(pid));
 	InterlockedExchange(&gMenuWantTick, static_cast<LONG>(GetTickCount()));
 	InterlockedExchange(&gMenuWantPid, static_cast<LONG>(pid));
+}
+
+__declspec(dllexport) void qsTrayMenuWantFamily(DWORD pid, const DWORD* family, int count) {
+	InterlockedExchange(&gMenuFamilyCount, 0);
+	auto stored = 0;
+	for (auto i = 0; family != nullptr && i < count && stored < MAX_FAMILY; i++) {
+		if (family[i] == 0) continue;
+		InterlockedExchange(&gMenuFamily[stored], static_cast<LONG>(family[i]));
+		stored++;
+	}
+	InterlockedExchange(&gMenuFamilyCount, stored);
+	const auto slot = static_cast<int>(static_cast<ULONG>(InterlockedIncrement(&gPendingNext)) % MAX_PENDING);
+	InterlockedExchange(&gPendingCount[slot], 0);
+	for (auto i = 0; i < stored; i++) {
+		InterlockedExchange(&gPendingPids[slot][i], InterlockedCompareExchange(&gMenuFamily[i], 0, 0));
+	}
+	InterlockedExchange(&gPendingTick[slot], static_cast<LONG>(GetTickCount()));
+	InterlockedExchange(&gPendingCount[slot], stored);
+	auto* held = reinterpret_cast<HWND>(InterlockedCompareExchange64(&gOwnMenuWindow, 0, 0)); // NOLINT
+	if (InterlockedCompareExchange(&gOwnMenuState, 0, 0) != OwnMenuNone
+	    && (held == nullptr || IsWindow(held) == FALSE || IsWindowVisible(held) == FALSE
+	        || GetTickCount() - static_cast<DWORD>(InterlockedCompareExchange(&gOwnMenuTick, 0, 0)) > OWN_MENU_HOLD_MS))
+	{
+		InterlockedExchange(&gOwnMenuState, OwnMenuNone);
+	}
+	qsTrayMenuWant(pid);
+}
+
+__declspec(dllexport) void qsTrayMenuForget(DWORD pid) {
+	for (int slot = 0; slot < MAX_PENDING; slot++) {
+		if (InterlockedCompareExchange(&gPendingCount[slot], 0, 0) > 0
+		    && static_cast<DWORD>(InterlockedCompareExchange(&gPendingPids[slot][0], 0, 0)) == pid)
+		{
+			InterlockedExchange(&gPendingCount[slot], 0);
+		}
+	}
+	if (static_cast<DWORD>(InterlockedCompareExchange(&gMenuWantPid, 0, 0)) == pid) {
+		InterlockedExchange(&gMenuFamilyCount, 0);
+		InterlockedExchange(&gMenuWantPid, 0);
+	}
+}
+
+__declspec(dllexport) void qsTrayMenuOwnRelease() {
+	InterlockedCompareExchange(&gOwnMenuState, OwnMenuReleased, OwnMenuHeld);
 }
 
 __declspec(dllexport) BOOL qsTrayMenuActive(LONG seq, HWND* owner, DWORD* thread) {

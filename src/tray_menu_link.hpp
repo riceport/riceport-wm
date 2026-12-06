@@ -22,6 +22,10 @@ struct Report {
 void setSink(HWND sink);
 void setTrace(bool enabled);
 void want(DWORD pid);
+void wantFamily(DWORD pid, const DWORD* family, int count);
+void releaseOwnMenu();
+void forget(DWORD pid);
+[[nodiscard]] UINT ownCloseMessage();
 [[nodiscard]] bool active(LONG seq, Report* report);
 void answer(LONG seq, HMENU menu, int pos, UINT id);
 
