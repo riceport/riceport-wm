@@ -721,14 +721,21 @@ DWORD WINAPI superviseHooks(void* parameter) {
 	const DWORD shellPid = gShellPid;
 	const LONG generation = InterlockedCompareExchange(&gShutdownEpoch, 0, 0);
 	auto* shell = OpenProcess(SYNCHRONIZE, FALSE, shellPid);
+	auto gone = false;
 	for (;;) {
 		if (InterlockedCompareExchange(&gShutdown, 0, 0) != 0) break;
 		if (InterlockedCompareExchange(&gShutdownEpoch, 0, 0) != generation) break;
 		if (shell != nullptr) {
-			if (WaitForSingleObject(shell, 100) != WAIT_TIMEOUT) break;
+			if (WaitForSingleObject(shell, 100) != WAIT_TIMEOUT) {
+				gone = true;
+				break;
+			}
 		} else {
 			auto* probe = OpenProcess(SYNCHRONIZE, FALSE, shellPid);
-			if (probe == nullptr) break;
+			if (probe == nullptr) {
+				gone = true;
+				break;
+			}
 			shell = probe;
 		}
 	}
@@ -737,10 +744,11 @@ DWORD WINAPI superviseHooks(void* parameter) {
 	restoreAllMenuWindows();
 	MH_DisableHook(MH_ALL_HOOKS);
 	MH_Uninitialize();
-	gDisarmedFor = shellPid;
+	if (gone) gDisarmedFor = shellPid;
 	InterlockedExchange(&gArmed, 0);
 	ReleaseSRWLockExclusive(&gArmLock);
-	trace("hooks taken out, window manager %lu is gone", shellPid);
+	if (gone) trace("hooks taken out, window manager %lu is gone", shellPid);
+	else trace("hooks taken out, window manager %lu asked", shellPid);
 	FreeLibraryAndExitThread(self, 0);
 }
 
