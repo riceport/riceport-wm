@@ -60,6 +60,9 @@ constexpr DWORD GIVE_UP_MS = 5000;
 
 enum class Here : LONG { Unknown, Active, Inert };
 volatile LONG gHere = static_cast<LONG>(Here::Unknown); // NOLINT
+volatile LONG gArmed = 0;                               // NOLINT
+DWORD gDisarmedFor = 0;                                 // NOLINT
+SRWLOCK gArmLock = SRWLOCK_INIT;                        // NOLINT
 
 #ifdef QS_PARK_HAS_MINHOOK
 constexpr const wchar_t* PROP_TILED = L"qs.nomin";
@@ -730,10 +733,14 @@ DWORD WINAPI superviseHooks(void* parameter) {
 		}
 	}
 	if (shell != nullptr) CloseHandle(shell);
+	AcquireSRWLockExclusive(&gArmLock);
 	restoreAllMenuWindows();
-	InterlockedExchange(&gHere, static_cast<LONG>(Here::Inert));
 	MH_DisableHook(MH_ALL_HOOKS);
 	MH_Uninitialize();
+	gDisarmedFor = shellPid;
+	InterlockedExchange(&gArmed, 0);
+	ReleaseSRWLockExclusive(&gArmLock);
+	trace("hooks taken out, window manager %lu is gone", shellPid);
 	FreeLibraryAndExitThread(self, 0);
 }
 
@@ -746,10 +753,19 @@ void hookApi(const char* name, Fn detour, Fn* original) {
 	}
 }
 
+void armHooks();
+
 void hookHere() {
-	static volatile LONG started = 0;
-	if (InterlockedExchange(&started, 1) != 0) return;
+	if (InterlockedCompareExchange(&gArmed, 0, 0) != 0) return;
 	if (InterlockedCompareExchange(&gShutdown, 0, 0) != 0) return;
+	const DWORD shellPid = gShellPid;
+	if (shellPid == 0 || shellPid == gDisarmedFor) return;
+	AcquireSRWLockExclusive(&gArmLock);
+	if (InterlockedExchange(&gArmed, 1) == 0) armHooks();
+	ReleaseSRWLockExclusive(&gArmLock);
+}
+
+void armHooks() {
 	HMODULE self = nullptr;
 	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
 	                        reinterpret_cast<LPCWSTR>(&hookSetWindowPos), &self)) return; // NOLINT
