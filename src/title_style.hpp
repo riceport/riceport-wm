@@ -1,8 +1,5 @@
 #pragma once
 
-// Taking the Windows title bar off a window and giving it back. Shared by the manager and the elevated helper, which
-// does the same for windows the manager can't restyle.
-
 #include <windows.h>
 
 namespace qs::windows::titles {
@@ -21,7 +18,6 @@ inline bool floating(HWND hwnd) {
 	return GetPropW(hwnd, L"qs.nomin") == nullptr && IsZoomed(hwnd) == FALSE && IsIconic(hwnd) == FALSE;
 }
 
-// Keep the client area where it was: grow or shrink the frame around it.
 inline void fitFrame(HWND hwnd, LONG_PTR style) {
 	RECT client {};
 	POINT origin {};
@@ -51,7 +47,6 @@ inline bool drawsOwnTitle(HWND hwnd) {
 inline void stripTitle(HWND hwnd) {
 	const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
 	if ((style & WS_CAPTION) != WS_CAPTION) return;
-	// A title bar is there again: anything saved from an earlier strip is stale.
 	RemovePropW(hwnd, NO_TITLE_PROP);
 	if (drawsOwnTitle(hwnd)) return;
 	const auto removed = style & (WS_CAPTION | WS_THICKFRAME);

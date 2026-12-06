@@ -18,6 +18,7 @@
 #include <qstring.h>
 #include <qtimer.h>
 
+#include "elevated_helper/client.hpp"
 #include "scratchpad.hpp"
 #include "startup.hpp"
 #include "util.hpp"
@@ -90,7 +91,7 @@ const QRegularExpression& sharingTitle() {
 }
 
 void setCorner(HWND hwnd, DWM_WINDOW_CORNER_PREFERENCE corner) {
-	DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+	elevated::setDwmAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corner);
 }
 
 bool squareByDefault(HWND hwnd) {

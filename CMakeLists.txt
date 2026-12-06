@@ -35,7 +35,7 @@ if (WIN32)
     set_target_properties(riceport-window-helper PROPERTIES OUTPUT_NAME qs-window-helper)
     target_compile_features(riceport-window-helper PRIVATE cxx_std_20)
     target_compile_definitions(riceport-window-helper PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(riceport-window-helper PRIVATE advapi32 user32 ole32)
+    target_link_libraries(riceport-window-helper PRIVATE advapi32 user32 ole32 dwmapi)
 
     add_library(riceport-window-park SHARED src/park_hook/park_hook.cpp)
     set_target_properties(riceport-window-park PROPERTIES OUTPUT_NAME qs-window-park)

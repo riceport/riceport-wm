@@ -9,6 +9,7 @@
 #include <qlogging.h>
 #include <qloggingcategory.h>
 #include <windows.h>
+#include <dwmapi.h>
 #include <sddl.h>
 
 #include "../title_style.hpp"
@@ -362,6 +363,15 @@ void giveTitleBack(HWND hwnd) {
 	request.op = Op::Title;
 	request.flags = TitleRestore;
 	send(hwnd, request);
+}
+
+bool setDwmAttribute(HWND hwnd, DWORD attribute, DWORD value) {
+	if (!needsHelper(hwnd)) return SUCCEEDED(DwmSetWindowAttribute(hwnd, attribute, &value, sizeof(value)));
+	Request request;
+	request.op = Op::DwmAttribute;
+	request.command = static_cast<std::int32_t>(attribute);
+	request.x = static_cast<std::int32_t>(value);
+	return send(hwnd, request) != FALSE;
 }
 
 HANDLE removeProp(HWND hwnd, const wchar_t* name) {

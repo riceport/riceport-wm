@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <objbase.h>
 #include <sddl.h>
 
@@ -308,6 +309,17 @@ Reply handle(const Request& request) {
 		if (request.flags == qs::windows::elevated::TitleRestore) qs::windows::titles::giveTitleBack(hwnd);
 		else qs::windows::titles::stripTitle(hwnd);
 		reply.ok = 1;
+		return reply;
+	}
+	case Op::DwmAttribute: {
+		if (!validTarget(hwnd) || !qs::windows::elevated::allowedDwmAttribute(request.command)) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		auto value = static_cast<DWORD>(request.x);
+		const auto hr = DwmSetWindowAttribute(hwnd, static_cast<DWORD>(request.command), &value, sizeof(value));
+		reply.ok = SUCCEEDED(hr) ? 1 : 0;
+		if (!reply.ok) reply.error = static_cast<std::uint32_t>(hr);
 		return reply;
 	}
 	default: reply.error = ERROR_NOT_SUPPORTED; return reply;

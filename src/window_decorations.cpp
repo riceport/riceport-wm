@@ -67,14 +67,11 @@ COLORREF colorRef(const QColor& color) {
 }
 
 bool setBorder(HWND hwnd, COLORREF color) {
-	return SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, sizeof(color)));
+	return elevated::setDwmAttribute(hwnd, DWMWA_BORDER_COLOR, color);
 }
 
 bool setCorner(HWND hwnd, DWORD preference) {
-	auto value = static_cast<DWM_WINDOW_CORNER_PREFERENCE>(preference);
-	return SUCCEEDED(
-	    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &value, sizeof(value))
-	);
+	return elevated::setDwmAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, preference);
 }
 
 bool reachable(HWND hwnd) { return IsWindow(hwnd) && !IsHungAppWindow(hwnd); }
@@ -137,9 +134,10 @@ void DecorationManager::restoreForCrash() {
 	for (auto& slot: gSlots) {
 		auto* hwnd = slot.load();
 		if (hwnd == nullptr || !reachable(hwnd)) continue;
-		if (borders) setBorder(hwnd, DWMWA_COLOR_DEFAULT);
-		if (corners) setCorner(hwnd, DWMWCP_DEFAULT);
-		// No helper round trip while crashing: its pipe lock may be held. Elevated windows keep their style here.
+		DWORD value = DWMWA_COLOR_DEFAULT;
+		if (borders) DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &value, sizeof(value));
+		value = DWMWCP_DEFAULT;
+		if (corners) DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &value, sizeof(value));
 		if (titles) qs::windows::titles::giveTitleBack(hwnd);
 	}
 
@@ -524,7 +522,6 @@ void DecorationManager::apply(TrackedWindow* window) {
 
 	auto untitled = !this->mTitleBars && !window->isUwpFrame();
 	if (untitled && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
-		// The app put its title bar back: whatever we had saved is stale.
 		stripTitle(hwnd);
 		state.title = GetPropW(hwnd, NO_TITLE_PROP) != nullptr;
 	} else if (untitled && !state.title && GetPropW(hwnd, NO_TITLE_PROP) != nullptr) {
