@@ -6,6 +6,7 @@
 #include <qlist.h>
 #include <qset.h>
 #include <qstring.h>
+#include <qstringlist.h>
 
 namespace qs::windows {
 
@@ -16,8 +17,10 @@ struct HyprWindowRule {
 
 struct HyprWindowFacts {
 	QString className;
+	QStringList classStandIns;
 	QString title;
 	QString initialClass;
+	QStringList initialClassStandIns;
 	QString initialTitle;
 	bool floating = false;
 	bool fullscreen = false;
@@ -42,6 +45,7 @@ struct HyprOpacityRule {
 	HyprAlpha fullscreen;
 };
 
+[[nodiscard]] bool hyprRuleEnabled(const QString& value);
 [[nodiscard]] std::optional<HyprOpacityRule> parseOpacityRule(const QString& raw);
 
 [[nodiscard]] HyprRuleResult evaluateWindowRules(const QList<HyprWindowRule>& rules, const HyprWindowFacts& facts);

@@ -17,4 +17,30 @@ QString linuxClassFor(const QString& exePath, const QString& appId) {
 	return linuxNames.value(name, name);
 }
 
+QStringList linuxClassStandIns(const QString& linuxClass) {
+	static const QHash<QString, QStringList> standIns = {
+	    {QStringLiteral("windowsterminal"),
+	     {QStringLiteral("foot"),
+	      QStringLiteral("kitty"),
+	      QStringLiteral("ghostty"),
+	      QStringLiteral("alacritty"),
+	      QStringLiteral("wezterm"),
+	      QStringLiteral("konsole"),
+	      QStringLiteral("kgx"),
+	      QStringLiteral("gnome-terminal"),
+	      QStringLiteral("gnome-console"),
+	      QStringLiteral("ptyxis"),
+	      QStringLiteral("xfce4-terminal"),
+	      QStringLiteral("lxterminal"),
+	      QStringLiteral("terminator"),
+	      QStringLiteral("tilix"),
+	      QStringLiteral("st"),
+	      QStringLiteral("urxvt"),
+	      QStringLiteral("uxterm"),
+	      QStringLiteral("xterm")}},
+	    {QStringLiteral("discord"), {QStringLiteral("equibop")}},
+	};
+	return standIns.value(linuxClass);
+}
+
 }

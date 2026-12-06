@@ -360,6 +360,7 @@ BYTE DecorationManager::alphaFor(bool active) const {
 }
 
 BYTE DecorationManager::alphaFor(TrackedWindow* window, bool active) const {
+	if (hyprRuleEnabled(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("opaque")))) return 255;
 	const auto global = static_cast<float>(active ? this->mActiveOpacity : this->mInactiveOpacity);
 	const auto rule = parseOpacityRule(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("opacity")));
 	const auto opacity = rule.has_value() ? (active ? rule->active : rule->inactive).applied(global) : global;

@@ -13,6 +13,18 @@ bool regexMatches(const QString& pattern, const QString& value) {
 	return regex.match(value).hasMatch() != negative;
 }
 
+bool classMatches(const QString& pattern, const QString& value, const QStringList& standIns) {
+	auto negative = pattern.startsWith(QStringLiteral("negative:"));
+	const QRegularExpression regex(QRegularExpression::anchoredPattern(negative ? pattern.mid(9) : pattern));
+	if (!regex.isValid()) return false;
+	auto matched = regex.match(value).hasMatch();
+	for (const auto& name: standIns) {
+		if (matched) break;
+		matched = regex.match(name).hasMatch();
+	}
+	return matched != negative;
+}
+
 bool truthy(const QString& value) {
 	const auto v = value.trimmed().toLower();
 	return v == QStringLiteral("true") || v == QStringLiteral("1") || v == QStringLiteral("yes") || v == QStringLiteral("on");
@@ -25,9 +37,9 @@ bool tagged(const QSet<QString>& tags, const QString& wanted) {
 }
 
 bool fieldMatches(const QString& key, const QString& value, const HyprWindowFacts& facts, const QSet<QString>& tags) {
-	if (key == QStringLiteral("class")) return regexMatches(value, facts.className);
+	if (key == QStringLiteral("class")) return classMatches(value, facts.className, facts.classStandIns);
 	if (key == QStringLiteral("title")) return regexMatches(value, facts.title);
-	if (key == QStringLiteral("initial_class")) return regexMatches(value, facts.initialClass);
+	if (key == QStringLiteral("initial_class")) return classMatches(value, facts.initialClass, facts.initialClassStandIns);
 	if (key == QStringLiteral("initial_title")) return regexMatches(value, facts.initialTitle);
 	if (key == QStringLiteral("tag")) return tagged(tags, value);
 	if (key == QStringLiteral("float") || key == QStringLiteral("floating")) return truthy(value) == facts.floating;
@@ -52,6 +64,8 @@ void applyTag(QSet<QString>& tags, const QString& effect) {
 }
 
 }
+
+bool hyprRuleEnabled(const QString& value) { return truthy(value); }
 
 std::optional<HyprOpacityRule> parseOpacityRule(const QString& raw) {
 	HyprOpacityRule result;

@@ -14,6 +14,7 @@
 #include "dispatcher.hpp"
 #include "dwindle_scene.hpp"
 #include "inactive_dim.hpp"
+#include "linux_class.hpp"
 #include "hypr_model.hpp"
 #include "hypr_options.hpp"
 #include "scratchpad.hpp"
@@ -713,8 +714,10 @@ QString LuaConfig::ruleEffectFor(TrackedWindow* window, const QString& key) cons
 	auto* tiling = TilingManager::active();
 	const HyprWindowFacts facts {
 	    .className = window->linuxClass(),
+	    .classStandIns = linuxClassStandIns(window->linuxClass()),
 	    .title = window->title(),
 	    .initialClass = window->initialClass(),
+	    .initialClassStandIns = linuxClassStandIns(window->initialClass()),
 	    .initialTitle = window->initialTitle(),
 	    .floating = tiling != nullptr && !tiling->isTiled(window),
 	    .fullscreen = window->fullscreen(),

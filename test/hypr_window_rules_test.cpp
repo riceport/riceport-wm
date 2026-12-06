@@ -14,6 +14,7 @@ using qs::windows::firstGap;
 using qs::windows::HyprWorkspaceFacts;
 using qs::windows::HyprWorkspaceRule;
 using qs::windows::linuxClassFor;
+using qs::windows::linuxClassStandIns;
 using qs::windows::parseOpacityRule;
 using qs::windows::workspaceSelectorMatches;
 
@@ -122,6 +123,39 @@ private slots:
 		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/Spotify.exe"), QStringLiteral("Spotify")), QStringLiteral("Spotify"));
 		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/WhatsApp.Root.exe"), QStringLiteral("5319275A.WhatsAppDesktop!App")), QStringLiteral("whatsapp"));
 		QCOMPARE(linuxClassFor(QString(), QStringLiteral("some.app")), QStringLiteral("some.app"));
+	}
+	static void standInsMatchTheDotsClasses() {
+		const QList<HyprWindowRule> rules {
+		    tagRule(QStringLiteral("class"), QStringLiteral("foot"), QStringLiteral("opaque")),
+		    tagRule(QStringLiteral("class"), QStringLiteral("equibop"), QStringLiteral("opaque")),
+		    tagRule(QStringLiteral("initial_class"), QStringLiteral("kitty"), QStringLiteral("term")),
+		    tagRule(QStringLiteral("class"), QStringLiteral("negative:foot"), QStringLiteral("notfoot")),
+		    tagEffect(QStringLiteral("opaque"), QStringLiteral("opaque"), QStringLiteral("true")),
+		};
+		const auto terminal = evaluateWindowRules(rules, {
+		    .className = QStringLiteral("windowsterminal"),
+		    .classStandIns = linuxClassStandIns(QStringLiteral("windowsterminal")),
+		    .initialClass = QStringLiteral("windowsterminal"),
+		    .initialClassStandIns = linuxClassStandIns(QStringLiteral("windowsterminal")),
+		});
+		QVERIFY(terminal.tags.contains(QStringLiteral("opaque")));
+		QVERIFY(qs::windows::hyprRuleEnabled(terminal.effects.value(QStringLiteral("opaque"))));
+		QVERIFY(terminal.tags.contains(QStringLiteral("term")));
+		QVERIFY(!terminal.tags.contains(QStringLiteral("notfoot")));
+
+		const auto discord = evaluateWindowRules(rules, {
+		    .className = QStringLiteral("discord"),
+		    .classStandIns = linuxClassStandIns(QStringLiteral("discord")),
+		});
+		QVERIFY(discord.tags.contains(QStringLiteral("opaque")));
+
+		const auto vesktop = evaluateWindowRules(rules, {
+		    .className = QStringLiteral("vesktop"),
+		    .classStandIns = linuxClassStandIns(QStringLiteral("vesktop")),
+		});
+		QVERIFY(!vesktop.tags.contains(QStringLiteral("opaque")));
+		QVERIFY(!qs::windows::hyprRuleEnabled(vesktop.effects.value(QStringLiteral("opaque"))));
+		QVERIFY(vesktop.tags.contains(QStringLiteral("notfoot")));
 	}
 };
 
