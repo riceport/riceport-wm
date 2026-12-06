@@ -9,6 +9,8 @@
 #include <qlogging.h>
 #include <qloggingcategory.h>
 #include <qobject.h>
+#include <chrono>
+#include <thread>
 #include <qstring.h>
 #include <qthread.h>
 #include <qtimer.h>
@@ -27,6 +29,7 @@ namespace qs::windows {
 namespace {
 Q_LOGGING_CATEGORY(logDesktops, "quickshell.windows.desktops", QtWarningMsg);
 
+constexpr int SWITCH_SETTLE_MS = 300;
 constexpr ULONGLONG ACCESSOR_RESTART_INTERVAL = 60000;
 constexpr int ACCESSOR_LOAD_TRIES = 20;
 constexpr int ACCESSOR_LOAD_RETRY_MS = 500;
@@ -705,6 +708,19 @@ void VirtualDesktops::switchThreadMain() {
 
 		int result = -1;
 		auto ok = sehCall(goTo, result, static_cast<int>(target));
+
+		// Windows runs desktop switches one after another, late. Asking again before it gets there queued every
+		// intermediate desktop and replayed them after the last one, so wait here; meanwhile only the newest
+		// target is kept.
+		if (ok && result != -1) {
+			auto* current = this->accessor.getCurrentDesktopNumber;
+			const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(SWITCH_SETTLE_MS);
+			while (current != nullptr && std::chrono::steady_clock::now() < until) {
+				int now = -1;
+				if (!sehCall(current, now) || now == static_cast<int>(target)) break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+		}
 
 		QMetaObject::invokeMethod(
 		    this,

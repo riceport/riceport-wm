@@ -557,6 +557,16 @@ void FocusShadow::applyWorkspaceFocus(bool retry) {
 			this->write(tag + QStringLiteral("el teclado ya está en ") + this->label(target));
 			return;
 		}
+		// Giving the keyboard to a window on another desktop makes Windows switch there: with quick switches
+		// that bounced between two desktops. Wait until Windows is on the desktop that was asked for.
+		auto* desktops = VirtualDesktops::instance();
+		if (desktops->nativeCurrentIndex() != desktops->shownIndex()
+		    || (!targetFacts.pinned && !desktops->isWindowOnCurrent(target)))
+		{
+			this->write(tag + QStringLiteral("Windows aún no está en el escritorio de ") + this->label(target)
+			            + QStringLiteral(", se espera"));
+			return;
+		}
 		auto* popup = GetLastActivePopup(target);
 		if (popup == nullptr || IsWindowVisible(popup) == FALSE) popup = target;
 		const auto ok = forceForegroundWindow(popup);
