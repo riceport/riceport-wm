@@ -917,7 +917,7 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		    .fullscreen = fullscreen,
 		    .offset = keeping && previousThumb.rect == local && previousThumb.source == source
 		                  ? previousThumb.offset : std::numeric_limits<int>::min(),
-		    .alpha = keeping && previousThumb.fadesAlpha ? previousThumb.alpha : DimLevel {.from = alpha, .to = alpha},
+		    .alpha = keeping && previousThumb.fadesAlpha ? previousThumb.alpha : DimLevel {.from = alpha, .to = alpha, .kind = FadeKind::Switch},
 		    .fadesAlpha = fadesAlpha,
 		});
 		if (keeping) {

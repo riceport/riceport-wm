@@ -292,7 +292,7 @@ void publishOpacity(HWND hwnd, const DimLevel& level) {
 DimLevel DecorationManager::opacityOf(HWND hwnd) {
 	auto lock = std::lock_guard(gOpacityMutex);
 	const auto found = gOpacityShown.find(hwnd);
-	return found == gOpacityShown.end() ? DimLevel {.from = 1.0f, .to = 1.0f} : found->second;
+	return found == gOpacityShown.end() ? DimLevel {.from = 1.0f, .to = 1.0f, .kind = FadeKind::Switch} : found->second;
 }
 
 void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
@@ -307,7 +307,7 @@ void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
 	}
 	if (existing == this->fades.constEnd() && state.alpha == alpha) return;
 	const auto from = existing != this->fades.constEnd() ? existing->now() : static_cast<float>(state.alpha) / 255;
-	const auto level = DimLevel {.from = from, .to = goal, .start = dimNowMs()};
+	const auto level = DimLevel {.from = from, .to = goal, .start = dimNowMs(), .kind = FadeKind::Switch};
 	this->fades.insert(hwnd, level);
 	publishOpacity(hwnd, level);
 	if (!this->fadeTimer.isActive()) this->fadeTimer.start();
@@ -344,7 +344,7 @@ void DecorationManager::stepFades() {
 		}
 		if (it->finished()) {
 			const auto settled = static_cast<float>(alpha) / 255;
-			publishOpacity(hwnd, DimLevel {.from = settled, .to = settled});
+			publishOpacity(hwnd, DimLevel {.from = settled, .to = settled, .kind = FadeKind::Switch});
 			if (alpha == 255) DecorationManager::restoreOpacity(hwnd, *state);
 			it = this->fades.erase(it);
 		} else {
@@ -654,7 +654,7 @@ void DecorationManager::restoreOpacity(HWND hwnd, Applied& state) {
 	state.opacity = false;
 	state.addedLayered = false;
 	state.alpha = 255;
-	publishOpacity(hwnd, DimLevel {.from = 1.0f, .to = 1.0f});
+	publishOpacity(hwnd, DimLevel {.from = 1.0f, .to = 1.0f, .kind = FadeKind::Switch});
 }
 
 void DecorationManager::onActiveWindowChanged() {

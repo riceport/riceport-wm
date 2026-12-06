@@ -1,4 +1,5 @@
 #include "inactive_dim.hpp"
+#include "hypr_animations.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -43,10 +44,26 @@ using Microsoft::WRL::ComPtr;
 Q_LOGGING_CATEGORY(logDim, "quickshell.windows.dim", QtWarningMsg);
 
 constexpr auto* DIM_CLASS = L"QuickshellInactiveDim";
-constexpr double FADE_SECONDS = 0.8;
 constexpr int FADE_STEPS = 24;
 constexpr int REFRESH_MS = 8;
 constexpr int BUSY_MS = 30;
+
+struct FadeTiming {
+	double ms = 800;
+	HyprBezier curve;
+};
+
+FadeTiming& fadeTiming(FadeKind kind) {
+	static FadeTiming dim;
+	static FadeTiming switching;
+	return kind == FadeKind::Dim ? dim : switching;
+}
+
+double fadeCurve(FadeKind kind, double progress) {
+	if (progress <= 0) return 0;
+	if (progress >= 1) return 1;
+	return static_cast<double>(fadeTiming(kind).curve.at(static_cast<float>(progress)));
+}
 
 qint64 nowMs() {
 	using namespace std::chrono;
@@ -459,15 +476,27 @@ void InactiveDim::schedule(int delay) {
 }
 
 float DimLevel::now() const {
-	auto progress = static_cast<double>(nowMs() - this->start) / (FADE_SECONDS * 1000);
-	return this->from + (this->to - this->from) * static_cast<float>(dimCurve(progress));
+	const auto& timing = fadeTiming(this->kind);
+	auto progress = timing.ms <= 0 ? 1.0 : static_cast<double>(nowMs() - this->start) / timing.ms;
+	return this->from + (this->to - this->from) * static_cast<float>(fadeCurve(this->kind, progress));
 }
 
-bool DimLevel::finished() const { return static_cast<double>(nowMs() - this->start) >= FADE_SECONDS * 1000; }
+bool DimLevel::finished() const { return static_cast<double>(nowMs() - this->start) >= fadeTiming(this->kind).ms; }
 
 DimLevel DimLevel::toward(float goal) const {
 	if (this->to == goal) return *this;
-	return {.from = this->now(), .to = goal, .start = nowMs()};
+	return {.from = this->now(), .to = goal, .start = nowMs(), .kind = this->kind};
+}
+
+void followFadeAnimations(const HyprAnimationTree& tree) {
+	const auto load = [&tree](FadeKind kind, const QString& leaf) {
+		const auto animation = tree.animation(leaf);
+		auto& timing = fadeTiming(kind);
+		timing.ms = animation.enabled ? animation.durationMs() : 0.0;
+		timing.curve = tree.bezier(animation.curve);
+	};
+	load(FadeKind::Dim, QStringLiteral("fadeDim"));
+	load(FadeKind::Switch, QStringLiteral("fadeSwitch"));
 }
 
 qint64 dimNowMs() { return nowMs(); }
@@ -490,7 +519,8 @@ bool InactiveDim::applyLevel(
     IDCompositionEffectGroup* effect,
     const DimLevel& level
 ) {
-	auto begin = static_cast<double>(nowMs() - level.start) / (FADE_SECONDS * 1000);
+	const auto fadeSeconds = fadeTiming(level.kind).ms / 1000.0;
+	auto begin = fadeSeconds <= 0 ? 1.0 : static_cast<double>(nowMs() - level.start) / (fadeSeconds * 1000);
 	if (begin >= 1 || level.from == level.to) return SUCCEEDED(effect->SetOpacity(level.to));
 
 	ComPtr<IDCompositionAnimation> animation;
@@ -500,12 +530,12 @@ bool InactiveDim::applyLevel(
 	for (auto i = 0; i < FADE_STEPS; i++) {
 		auto at = begin + length * i / FADE_STEPS;
 		auto next = begin + length * (i + 1) / FADE_STEPS;
-		auto value = level.from + span * static_cast<float>(dimCurve(at));
-		auto after = level.from + span * static_cast<float>(dimCurve(next));
-		auto slope = (after - value) / static_cast<float>((next - at) * FADE_SECONDS);
-		if (FAILED(animation->AddCubic((at - begin) * FADE_SECONDS, value, slope, 0, 0))) return false;
+		auto value = level.from + span * static_cast<float>(fadeCurve(level.kind, at));
+		auto after = level.from + span * static_cast<float>(fadeCurve(level.kind, next));
+		auto slope = (after - value) / static_cast<float>((next - at) * fadeSeconds);
+		if (FAILED(animation->AddCubic((at - begin) * fadeSeconds, value, slope, 0, 0))) return false;
 	}
-	return SUCCEEDED(animation->End(length * FADE_SECONDS, level.to))
+	return SUCCEEDED(animation->End(length * fadeSeconds, level.to))
 	    && SUCCEEDED(effect->SetOpacity(animation.Get()));
 }
 
@@ -619,7 +649,7 @@ void InactiveDim::refresh() {
 		auto level = InactiveDim::levelOf(hwnd);
 		return level.to == 0 && level.now() != 0;
 	});
-	if (fading) this->schedule(static_cast<int>(FADE_SECONDS * 1000) + REFRESH_MS);
+	if (fading) this->schedule(static_cast<int>(fadeTiming(FadeKind::Dim).ms) + REFRESH_MS);
 }
 
 }

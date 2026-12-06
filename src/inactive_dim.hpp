@@ -15,10 +15,13 @@
 
 namespace qs::windows {
 
+enum class FadeKind : quint8 { Dim, Switch };
+
 struct DimLevel {
 	float from = 0;
 	float to = 0;
 	qint64 start = 0;
+	FadeKind kind = FadeKind::Dim;
 
 	[[nodiscard]] float now() const;
 	[[nodiscard]] DimLevel toward(float goal) const;
@@ -27,6 +30,9 @@ struct DimLevel {
 };
 
 [[nodiscard]] qint64 dimNowMs();
+
+class HyprAnimationTree;
+void followFadeAnimations(const HyprAnimationTree& tree);
 
 class InactiveDim: public QObject {
 	Q_OBJECT;
