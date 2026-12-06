@@ -144,6 +144,8 @@ int guardedMoveCall(AccessorMoveFn fn, HWND hwnd, int index) {
 	}
 }
 
+INPUT markedKey(BYTE vk, bool up, WORD scan, bool extended, ULONG_PTR marker);
+
 Reply handle(const Request& request) {
 	Reply reply;
 	auto* hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(request.hwnd)); // NOLINT
@@ -232,6 +234,69 @@ Reply handle(const Request& request) {
 		}
 		reply.ok = launchDwmClip(request.command != 0, owner) ? 1 : 0;
 		if (!reply.ok) reply.error = GetLastError();
+		return reply;
+	}
+	case Op::Layered: {
+		const auto alpha = request.command;
+		if (!validTarget(hwnd) || alpha < 0 || alpha > 255 || request.flags > qs::windows::elevated::LayeredRestore) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		const auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+		const auto* mark = qs::windows::elevated::LAYERED_MARK;
+		if (request.flags == qs::windows::elevated::LayeredRestore) {
+			if (GetPropW(hwnd, mark) == nullptr) {
+				reply.error = ERROR_NOT_FOUND;
+				return reply;
+			}
+			SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+			SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED);
+			RemovePropW(hwnd, mark);
+			RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+			reply.ok = 1;
+			return reply;
+		}
+		if (request.flags == qs::windows::elevated::LayeredAdd && (exStyle & WS_EX_LAYERED) == 0) {
+			SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+			if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) break;
+			SetPropW(hwnd, mark, reinterpret_cast<HANDLE>(1)); // NOLINT(performance-no-int-to-ptr)
+		}
+		// Only touch the alpha of a layered style we added ourselves.
+		if (GetPropW(hwnd, mark) == nullptr) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		reply.ok = SetLayeredWindowAttributes(hwnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA) ? 1 : 0;
+		break;
+	}
+	case Op::Foreground: {
+		// The manager can't move the foreground away from an elevated window: Windows blocks its injected key and
+		// thread attach. Do the same steps from here.
+		if (!validTarget(hwnd) || request.command <= 0 || request.command > 0xFF) {
+			reply.error = ERROR_ACCESS_DENIED;
+			return reply;
+		}
+		auto ok = SetForegroundWindow(hwnd) != FALSE;
+		if (!ok) {
+			const auto marker = static_cast<ULONG_PTR>(request.after);
+			const auto key = static_cast<BYTE>(request.command);
+			INPUT inputs[2] = {markedKey(key, false, 0, false, marker), markedKey(key, true, 0, false, marker)};
+			SendInput(2, inputs, sizeof(INPUT));
+			ok = SetForegroundWindow(hwnd) != FALSE;
+		}
+		if (!ok) {
+			auto* foreground = GetForegroundWindow();
+			const auto foregroundThread = foreground == nullptr ? 0 : GetWindowThreadProcessId(foreground, nullptr);
+			const auto own = GetCurrentThreadId();
+			if (foregroundThread != 0 && foregroundThread != own && !IsHungAppWindow(foreground)
+			    && AttachThreadInput(own, foregroundThread, TRUE))
+			{
+				ok = SetForegroundWindow(hwnd) != FALSE;
+				AttachThreadInput(own, foregroundThread, FALSE);
+			}
+		}
+		reply.ok = ok ? 1 : 0;
+		if (!ok) reply.error = ERROR_ACCESS_DENIED;
 		return reply;
 	}
 	default: reply.error = ERROR_NOT_SUPPORTED; return reply;

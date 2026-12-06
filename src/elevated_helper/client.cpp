@@ -294,6 +294,53 @@ BOOL setProp(HWND hwnd, const wchar_t* name, HANDLE value) {
 	return send(hwnd, request);
 }
 
+bool addLayered(HWND hwnd) {
+	if (!needsHelper(hwnd)) {
+		SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
+		if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) return false;
+		SetPropW(hwnd, LAYERED_MARK, reinterpret_cast<HANDLE>(1)); // NOLINT(performance-no-int-to-ptr)
+		return true;
+	}
+	Request request;
+	request.op = Op::Layered;
+	request.flags = LayeredAdd;
+	request.command = 255;
+	return send(hwnd, request) != FALSE;
+}
+
+BOOL setLayeredAlpha(HWND hwnd, BYTE alpha) {
+	if (!needsHelper(hwnd)) return SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+	Request request;
+	request.op = Op::Layered;
+	request.flags = LayeredAlpha;
+	request.command = alpha;
+	return send(hwnd, request);
+}
+
+bool setForeground(HWND hwnd, std::uint8_t maskKey, ULONG_PTR marker) {
+	if (!available()) return false;
+	Request request;
+	request.op = Op::Foreground;
+	request.command = maskKey;
+	request.after = static_cast<std::uint64_t>(marker);
+	return send(hwnd, request) != FALSE;
+}
+
+bool restoreLayered(HWND hwnd) {
+	if (!needsHelper(hwnd)) {
+		SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+		SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+		RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+		RemovePropW(hwnd, LAYERED_MARK);
+		return true;
+	}
+	Request request;
+	request.op = Op::Layered;
+	request.flags = LayeredRestore;
+	request.command = 255;
+	return send(hwnd, request) != FALSE;
+}
+
 HANDLE removeProp(HWND hwnd, const wchar_t* name) {
 	if (!needsHelper(hwnd)) return RemovePropW(hwnd, name);
 	const auto index = propIndex(name);

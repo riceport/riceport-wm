@@ -21,6 +21,12 @@ bool moveToDesktop(HWND hwnd, int index);
 bool controlDwmClip(bool enabled);
 BOOL setProp(HWND hwnd, const wchar_t* name, HANDLE value);
 HANDLE removeProp(HWND hwnd, const wchar_t* name);
+// Opacity through our own layered style, for windows we can't restyle ourselves.
+bool addLayered(HWND hwnd);
+BOOL setLayeredAlpha(HWND hwnd, BYTE alpha);
+bool restoreLayered(HWND hwnd);
+// Give the foreground to hwnd from the elevated helper, when an elevated window holds it.
+bool setForeground(HWND hwnd, std::uint8_t maskKey, ULONG_PTR marker);
 
 using KeyHandler = bool (*)(const KeyEvent& event, std::uint32_t& actions);
 void startKeyForwarding(KeyHandler handler, ULONG_PTR marker, std::uint8_t maskKey);

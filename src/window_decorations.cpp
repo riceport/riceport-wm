@@ -14,6 +14,7 @@
 #include <qset.h>
 #include <qstring.h>
 
+#include "elevated_helper/client.hpp"
 #include "util.hpp"
 #include "window_tracker.hpp"
 
@@ -349,7 +350,7 @@ void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
 	if (existing != this->fades.constEnd() && existing->to == goal) return;
 	if (!state.opacity) {
 		this->fades.remove(hwnd);
-		if (alpha == 255 || SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == FALSE) return;
+		if (alpha == 255 || elevated::setLayeredAlpha(hwnd, 255) == FALSE) return;
 		state.opacity = true;
 		state.alpha = 255;
 	}
@@ -386,7 +387,7 @@ void DecorationManager::stepFades() {
 			continue;
 		}
 		const auto alpha = static_cast<BYTE>(std::clamp(qRound(it->now() * 255), 26, 255));
-		if (SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA)) {
+		if (elevated::setLayeredAlpha(hwnd, alpha)) {
 			state->alpha = alpha;
 			state->opacity = true;
 		}
@@ -556,10 +557,8 @@ void DecorationManager::apply(TrackedWindow* window) {
 			} else if (layered(hwnd)) {
 				state.foreign = true;
 			} else {
-				SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
-				state.addedLayered = layered(hwnd);
+				state.addedLayered = elevated::addLayered(hwnd);
 				state.denied = !state.addedLayered;
-				if (state.addedLayered) SetPropW(hwnd, LAYERED_MARK, reinterpret_cast<HANDLE>(1));
 			}
 		}
 		if (state.addedLayered) this->fadeAlpha(hwnd, state, alpha);
@@ -689,11 +688,10 @@ bool DecorationManager::ownsAlpha(HWND hwnd, const Applied& state) {
 
 void DecorationManager::restoreOpacity(HWND hwnd, Applied& state) {
 	if (state.addedLayered && reachable(hwnd) && (!state.opacity || DecorationManager::ownsAlpha(hwnd, state))) {
-		SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-		SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
-		RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+		elevated::restoreLayered(hwnd);
+	} else if (state.addedLayered && IsWindow(hwnd) && !elevated::needsHelper(hwnd)) {
+		RemovePropW(hwnd, LAYERED_MARK);
 	}
-	if (state.addedLayered && IsWindow(hwnd)) RemovePropW(hwnd, LAYERED_MARK);
 
 	forgetIn(gLayeredSlots, hwnd);
 	state.opacity = false;

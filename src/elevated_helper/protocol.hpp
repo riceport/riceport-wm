@@ -10,7 +10,7 @@
 namespace qs::windows::elevated {
 
 constexpr std::uint32_t MAGIC = 0x52505748;
-constexpr std::uint32_t VERSION = 3;
+constexpr std::uint32_t VERSION = 5;
 
 enum class Op : std::uint32_t {
 	Hello = 0,
@@ -22,7 +22,18 @@ enum class Op : std::uint32_t {
 	KeyListen = 6,
 	SetProp = 7,
 	DwmClip = 8,
+	Layered = 9,
+	Foreground = 10,
 };
+
+// Op::Layered flags: change only the alpha, add the layered style we own, or give the window back as it was.
+enum LayeredAction : std::uint32_t {
+	LayeredAlpha = 0,
+	LayeredAdd = 1,
+	LayeredRestore = 2,
+};
+
+inline constexpr auto LAYERED_MARK = L"RiceportAddedLayered";
 
 inline constexpr const wchar_t* PROP_NAMES[] = {
     L"qs.nomin", L"qs.tw", L"qs.th", L"qs.clipped", L"qs.drag", L"qs.gx", L"qs.gy", L"qs.gw", L"qs.gh", L"qs.sceneowner",
