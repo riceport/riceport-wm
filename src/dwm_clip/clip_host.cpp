@@ -402,6 +402,7 @@ int wmain(int argc, wchar_t** argv) {
             log(L"uDWM symbol " + std::to_wstring(i) + L" RVA=" +
                 std::to_wstring(config.symbolRvas[i]));
         log(L"uDWM HWND offset=" + std::to_wstring(config.hwndOffset));
+        log(L"dwmcore backdrop throttle RVA=" + std::to_wstring(config.backdropThrottleRva));
         return 0;
     }
     if (argc == 3 && _wcsicmp(argv[1], L"--start") == 0)

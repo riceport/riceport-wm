@@ -56,6 +56,7 @@ if (WIN32)
     if (riceport_arch STREQUAL "x64")
         add_library(riceport-dwm-clip SHARED
             src/dwm_clip/clip_dll.cpp
+            src/dwm_clip/backdrop.cpp
             src/park_hook/minhook/src/buffer.c
             src/park_hook/minhook/src/hook.c
             src/park_hook/minhook/src/trampoline.c
@@ -65,7 +66,8 @@ if (WIN32)
         target_include_directories(riceport-dwm-clip PRIVATE
             src/park_hook/minhook/include src/park_hook/minhook/src/hde)
         target_compile_definitions(riceport-dwm-clip PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-        target_link_libraries(riceport-dwm-clip PRIVATE user32 advapi32)
+        target_link_libraries(riceport-dwm-clip PRIVATE user32 advapi32 dwmapi windowsapp dxguid)
+        target_compile_features(riceport-dwm-clip PRIVATE cxx_std_20)
 
         add_executable(riceport-dwm-clip-host
             src/dwm_clip/clip_host.cpp src/dwm_clip/symbols.cpp src/park_hook/minhook/src/hde/hde64.c)
@@ -128,6 +130,7 @@ if (WIN32)
         src/hypr_model.cpp
         src/hypr_animations_lua.cpp
         src/hypr_options.cpp
+        src/hypr_blur.cpp
         src/hypr_binds.cpp
         src/lua_config.cpp
         src/bind_table.cpp

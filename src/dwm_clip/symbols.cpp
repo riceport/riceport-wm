@@ -5,6 +5,7 @@
 #include <array>
 #include <cwctype>
 #include <filesystem>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -41,13 +42,15 @@ struct PdbInfo {
     DWORD imageSize = 0;
 };
 
-std::wstring systemUdwm() {
+std::wstring systemModule(const wchar_t* name) {
     wchar_t directory[MAX_PATH] {};
     if (!GetSystemDirectoryW(directory, MAX_PATH)) return {};
-    return std::wstring(directory) + L"\\uDWM.dll";
+    return std::wstring(directory) + L"\\" + name;
 }
 
-bool readPdbInfo(const std::wstring& file, PdbInfo& info) {
+std::wstring systemUdwm() { return systemModule(L"uDWM.dll"); }
+
+bool readPdbInfo(const std::wstring& file, PdbInfo& info, const char* expected = "udwm.pdb") {
     ScopedHandle handle(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (handle.value == INVALID_HANDLE_VALUE) return false;
@@ -91,8 +94,8 @@ bool readPdbInfo(const std::wstring& file, PdbInfo& info) {
         std::string pdbName(filename, end);
         const auto slash = pdbName.find_last_of("\\/");
         if (slash != std::string::npos) pdbName.erase(0, slash + 1);
-        if (pdbName != "udwm.pdb" && pdbName != "uDWM.pdb") continue;
-        info.name = L"udwm.pdb";
+        if (_stricmp(pdbName.c_str(), expected) != 0) continue;
+        info.name = std::wstring(expected, expected + strlen(expected));
         wchar_t key[128] {};
         swprintf_s(key, L"%08X%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X%X",
                    guid->Data1, guid->Data2, guid->Data3,
@@ -219,7 +222,13 @@ BOOL CALLBACK symbolCallback(PSYMBOL_INFOW symbol, ULONG, void* context) {
         L"private: void __cdecl CWindowBorder::SetClipRectangle(class CRectangleGeometryProxy *,struct tagRECT const &)",
         L"public: long __cdecl CWindowBorder::SetBorderParameters(struct tagRECT const &,float,int,struct _D3DCOLORVALUE const &,enum CWindowBorder::BorderStyle,enum CWindowBorder::ShadowStyle)",
         L"private: float __cdecl CTopLevelWindow::GetRadiusFromCornerStyle(void)",
-        L"public: float __cdecl CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle(void)"
+        L"public: float __cdecl CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle(void)",
+        L"public: static long __cdecl CVisual::CreateFromSharedHandle(void *,class CVisual * *)",
+        L"public: long __cdecl VisualCollection::InsertRelative(class CVisual *,class CVisual *,bool,bool)",
+        L"public: long __cdecl VisualCollection::Remove(class CVisual *)",
+        L"private: virtual __cdecl CTopLevelWindow::~CTopLevelWindow(void)",
+        L"private: static class CDesktopManager * CDesktopManager::s_pDesktopManagerInstance",
+        L"public: static class CDwmCS CDesktopManager::s_csDwmInstance"
     };
     for (std::size_t i = 0; i < patterns.size(); ++i) {
         if (name != patterns[i]) {
@@ -242,6 +251,61 @@ BOOL CALLBACK symbolCallback(PSYMBOL_INFOW symbol, ULONG, void* context) {
 }
 
 } // namespace
+
+struct CoreScan {
+    std::uint32_t rva = 0;
+    bool ambiguous = false;
+};
+
+BOOL CALLBACK coreCallback(PSYMBOL_INFOW symbol, ULONG, void* context) {
+    auto& scan = *static_cast<CoreScan*>(context);
+    wchar_t expanded[2048] {};
+    if (!UnDecorateSymbolNameW(symbol->Name, expanded, 2048, UNDNAME_COMPLETE))
+        wcsncpy_s(expanded, symbol->Name, _TRUNCATE);
+    const std::wstring name = normalizedSymbol(expanded);
+    constexpr std::wstring_view wanted = L"CCommonRegistryData::m_backdropBlurCachingThrottleQPCTimeDelta";
+    if (name.size() < wanted.size() || name.compare(name.size() - wanted.size(), wanted.size(), wanted) != 0)
+        return TRUE;
+    if (symbol->Address < 0x180000000ull) return TRUE;
+    const auto rva = static_cast<std::uint32_t>(symbol->Address - 0x180000000ull);
+    if (scan.rva && scan.rva != rva) scan.ambiguous = true;
+    scan.rva = rva;
+    return TRUE;
+}
+
+bool resolveCore(Configuration& config, const std::filesystem::path& cache, std::wstring& error) {
+    const auto path = systemModule(L"dwmcore.dll");
+    PdbInfo info;
+    if (path.empty() || !readPdbInfo(path, info, "dwmcore.pdb")) {
+        error = L"dwmcore.dll does not contain a valid RSDS PDB reference";
+        return false;
+    }
+    config.coreTimestamp = info.timestamp;
+    config.coreImageSize = info.imageSize;
+    const auto pdb = cache / info.name / info.key / info.name;
+    if (!std::filesystem::exists(pdb) && !downloadPdb(pdb, info)) {
+        error = L"Cannot obtain the exact Microsoft PDB for the installed dwmcore.dll";
+        return false;
+    }
+    HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_EXACT_SYMBOLS);
+    const auto searchPath = cache.wstring() + L";" + pdb.parent_path().wstring();
+    if (!SymInitializeW(process, searchPath.c_str(), FALSE)) {
+        error = L"DbgHelp SymInitialize failed for dwmcore";
+        return false;
+    }
+    const auto module = SymLoadModuleExW(process, nullptr, path.c_str(), L"dwmcore",
+                                         0x180000000ull, info.imageSize, nullptr, 0);
+    CoreScan scan;
+    const auto enumerated = module && SymEnumSymbolsW(process, module, nullptr, coreCallback, &scan);
+    SymCleanup(process);
+    if (!enumerated || scan.ambiguous || !scan.rva || scan.rva >= info.imageSize) {
+        error = L"Cannot resolve the dwmcore backdrop blur throttle";
+        return false;
+    }
+    config.backdropThrottleRva = scan.rva;
+    return true;
+}
 
 bool resolveSymbols(Configuration& config, std::wstring& error) {
     const auto path = systemUdwm();
@@ -321,6 +385,8 @@ bool resolveSymbols(Configuration& config, std::wstring& error) {
         return false;
     }
     config.hwndOffset = static_cast<std::uint32_t>(hwnd);
+    std::wstring coreError;
+    if (!resolveCore(config, cache, coreError)) config.backdropThrottleRva = 0;
     return true;
 }
 

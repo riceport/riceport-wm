@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "backdrop.hpp"
 #include "geometry.hpp"
 #include "hwnd_offset.hpp"
 
@@ -18,6 +19,7 @@ using GetWindowDataFn = void* (*)(void*);
 using UpdateWindowVisualsFn = long (*)(void*);
 using SetClipRectangleFn = void (*)(void*, void*, const RECT&);
 using RadiusFn = float (*)(void*);
+using DestructorFn = void (*)(void*);
 
 struct ColorValue { float r, g, b, a; };
 using SetBorderParametersFn = long (*)(void*, const RECT&, float, int,
@@ -29,6 +31,10 @@ SetClipRectangleFn setClipRectangleOriginal = nullptr;
 SetBorderParametersFn setBorderParametersOriginal = nullptr;
 RadiusFn getRadiusFromStyleOriginal = nullptr;
 RadiusFn getFloatRadiusOriginal = nullptr;
+DestructorFn topLevelDestructorOriginal = nullptr;
+bool backdrops = false;
+volatile ULONGLONG* backdropThrottle = nullptr;
+ULONGLONG backdropThrottleOriginal = 0;
 
 std::atomic_bool active = false;
 HANDLE ownerProcess = nullptr;
@@ -101,12 +107,20 @@ HWND fromTopLevel(void* topLevel) {
     return IsWindow(hwnd) ? hwnd : nullptr;
 }
 
+float getFloatRadiusHook(void* self);
+
 long updateWindowVisualsHook(void* self) {
     auto* old = updatingVisual;
     updatingVisual = self;
     const auto result = updateWindowVisualsOriginal(self);
     updatingVisual = old;
+    if (backdrops && ownerAlive()) qs::windows::dwmclip::backdrop::update(self, fromTopLevel(self), getFloatRadiusHook(self));
     return result;
+}
+
+void topLevelDestructorHook(void* self) {
+    if (backdrops) qs::windows::dwmclip::backdrop::forget(self);
+    topLevelDestructorOriginal(self);
 }
 
 long setBorderParametersHook(void* self, const RECT& rect, float radius, int dpi,
@@ -171,6 +185,20 @@ void setClipRectangleHook(void* self, void* geometry, const RECT& rect) {
     setClipRectangleOriginal(self, geometry, clipped);
 }
 
+volatile ULONGLONG* findBackdropThrottle(const Configuration& config) {
+    if (!config.backdropThrottleRva) return nullptr;
+    auto* core = reinterpret_cast<BYTE*>(GetModuleHandleW(L"dwmcore.dll"));
+    if (!core) return nullptr;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(core);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(core + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.TimeDateStamp != config.coreTimestamp ||
+        nt->OptionalHeader.SizeOfImage != config.coreImageSize ||
+        config.backdropThrottleRva + sizeof(ULONGLONG) > config.coreImageSize)
+        return nullptr;
+    return reinterpret_cast<volatile ULONGLONG*>(core + config.backdropThrottleRva);
+}
+
 bool isDwmProcess() {
     wchar_t file[MAX_PATH] {};
     if (!GetModuleFileNameW(nullptr, file, MAX_PATH)) return false;
@@ -211,8 +239,10 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
         nt->FileHeader.TimeDateStamp != config.udwmTimestamp ||
         nt->OptionalHeader.SizeOfImage != config.udwmImageSize)
         return ERROR_REVISION_MISMATCH;
-    for (auto rva: config.symbolRvas)
-        if (!validExecutable(module, config.udwmImageSize, rva)) return ERROR_INVALID_ADDRESS;
+    for (std::size_t i = 0; i < FirstDataSymbol; ++i)
+        if (!validExecutable(module, config.udwmImageSize, config.symbolRvas[i])) return ERROR_INVALID_ADDRESS;
+    for (std::size_t i = FirstDataSymbol; i < SymbolCount; ++i)
+        if (config.symbolRvas[i] < 0x1000 || config.symbolRvas[i] >= config.udwmImageSize) return ERROR_INVALID_ADDRESS;
 
     const DWORD ownerId = GetProcessId(owner.value);
     if (ownerId != config.ownerPid || WaitForSingleObject(owner.value, 0) != WAIT_TIMEOUT) {
@@ -267,6 +297,26 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
              reinterpret_cast<void**>(&getRadiusFromStyleOriginal)) &&
         hook(GetFloatCornerRadiusForCurrentStyle, reinterpret_cast<void*>(&getFloatRadiusHook),
              reinterpret_cast<void**>(&getFloatRadiusOriginal));
+    backdrops = installed && qs::windows::dwmclip::backdrop::supported() &&
+        hook(TopLevelDestructor, reinterpret_cast<void*>(&topLevelDestructorHook),
+             reinterpret_cast<void**>(&topLevelDestructorOriginal));
+    if (backdrops) {
+        auto* base = const_cast<BYTE*>(module);
+        qs::windows::dwmclip::backdrop::configure({
+            .module = module,
+            .moduleSize = config.udwmImageSize,
+            .desktopManagerSlot = base + config.symbolRvas[DesktopManagerInstance],
+            .dwmLock = reinterpret_cast<CRITICAL_SECTION*>(base + config.symbolRvas[DwmInstanceLock]),
+            .createFromSharedHandle = base + config.symbolRvas[CreateFromSharedHandle],
+            .insertRelative = base + config.symbolRvas[InsertRelative],
+            .removeFromCollection = base + config.symbolRvas[RemoveFromCollection],
+        });
+        backdropThrottle = findBackdropThrottle(config);
+        if (backdropThrottle) {
+            backdropThrottleOriginal = *backdropThrottle;
+            *backdropThrottle = 0;
+        }
+    }
 
     if (!installed || MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         MH_DisableHook(MH_ALL_HOOKS);
@@ -298,6 +348,10 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStop(void*) {
     active.store(false, std::memory_order_release);
     if (readyEvent) ResetEvent(readyEvent);
     MH_DisableHook(MH_ALL_HOOKS);
+    if (backdrops) qs::windows::dwmclip::backdrop::clear();
+    if (backdropThrottle) *backdropThrottle = backdropThrottleOriginal;
+    backdropThrottle = nullptr;
+    backdrops = false;
     MH_Uninitialize();
     if (ownerProcess) { CloseHandle(ownerProcess); ownerProcess = nullptr; }
     if (readyEvent) { CloseHandle(readyEvent); readyEvent = nullptr; }

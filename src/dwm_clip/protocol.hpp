@@ -7,7 +7,7 @@
 namespace qs::windows::dwmclip {
 
 inline constexpr std::uint32_t MAGIC = 0x5250434c;
-inline constexpr std::uint32_t VERSION = 2;
+inline constexpr std::uint32_t VERSION = 6;
 inline constexpr wchar_t READY_EVENT[] = L"Local\\RiceportNativeDwmClip";
 
 inline constexpr DWORD FAIL_STAGE_MASK = 0xffff0000;
@@ -23,6 +23,13 @@ enum SymbolIndex : std::size_t {
     SetBorderParameters,
     GetRadiusFromCornerStyle,
     GetFloatCornerRadiusForCurrentStyle,
+    CreateFromSharedHandle,
+    InsertRelative,
+    RemoveFromCollection,
+    TopLevelDestructor,
+    FirstDataSymbol,
+    DesktopManagerInstance = FirstDataSymbol,
+    DwmInstanceLock,
     SymbolCount
 };
 
@@ -35,10 +42,13 @@ struct Configuration {
     std::uint32_t udwmImageSize = 0;
     std::uint32_t hwndOffset = 0;
     std::uint32_t symbolRvas[SymbolCount] {};
+    std::uint32_t coreTimestamp = 0;
+    std::uint32_t coreImageSize = 0;
+    std::uint32_t backdropThrottleRva = 0;
     std::uint64_t ownerHandle = 0;
     std::uint64_t readyEventHandle = 0;
 };
 
-static_assert(sizeof(Configuration) == 72);
+static_assert(sizeof(Configuration) == 112);
 
 } // namespace qs::windows::dwmclip
