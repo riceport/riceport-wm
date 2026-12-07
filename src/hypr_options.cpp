@@ -1,4 +1,5 @@
 #include "hypr_options.hpp"
+#include "hypr_blur.hpp"
 
 #include <functional>
 #include <utility>
@@ -66,9 +67,23 @@ QHash<QString, Option>& options() {
 		add("decoration:dim_inactive", Kind::Bool, false, [](const QVariant& v) { InactiveDim::instance()->setEnabled(v.toBool()); }, [] { return QVariant(InactiveDim::instance()->enabled()); });
 		add("decoration:dim_special", Kind::Float, 0.2, [](const QVariant& v) { specialDim() = v.toDouble(); }, [] { return QVariant(specialDim()); });
 		add("decoration:dim_strength", Kind::Float, 0.5, [](const QVariant& v) { InactiveDim::instance()->setStrength(static_cast<float>(v.toDouble())); }, [] { return QVariant(InactiveDim::instance()->strength()); });
-		add("decoration:blur:enabled", Kind::Bool, true);
-		add("decoration:blur:size", Kind::Int, 8);
-		add("decoration:blur:passes", Kind::Int, 1);
+		auto blur = [](const QVariant&) { HyprBlur::instance()->notifyChanged(); };
+		add("decoration:blur:enabled", Kind::Bool, true, blur);
+		add("decoration:blur:size", Kind::Int, 8, blur);
+		add("decoration:blur:passes", Kind::Int, 1, blur);
+		add("decoration:blur:ignore_opacity", Kind::Bool, true, blur);
+		add("decoration:blur:new_optimizations", Kind::Bool, true, blur);
+		add("decoration:blur:xray", Kind::Bool, false, blur);
+		add("decoration:blur:noise", Kind::Float, 0.0117, blur);
+		add("decoration:blur:contrast", Kind::Float, 0.8916, blur);
+		add("decoration:blur:brightness", Kind::Float, 1.0, blur);
+		add("decoration:blur:vibrancy", Kind::Float, 0.1696, blur);
+		add("decoration:blur:vibrancy_darkness", Kind::Float, 0.0, blur);
+		add("decoration:blur:special", Kind::Bool, false, blur);
+		add("decoration:blur:popups", Kind::Bool, false, blur);
+		add("decoration:blur:popups_ignorealpha", Kind::Float, 0.2, blur);
+		add("decoration:blur:input_methods", Kind::Bool, false, blur);
+		add("decoration:blur:input_methods_ignorealpha", Kind::Float, 0.2, blur);
 		add("decoration:shadow:enabled", Kind::Bool, true);
 		add("animations:enabled", Kind::Bool, true, [t](const QVariant& v) { t->setAnimateMoves(v.toBool()); }, [t] { return QVariant(t->animateMoves()); });
 		add("dwindle:preserve_split", Kind::Bool, false, [t](const QVariant& v) { t->setPreserveSplit(v.toBool()); }, [t] { return QVariant(t->preserveSplit()); });

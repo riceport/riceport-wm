@@ -15,6 +15,7 @@
 #include "dwindle_scene.hpp"
 #include "inactive_dim.hpp"
 #include "linux_class.hpp"
+#include "hypr_blur.hpp"
 #include "hypr_model.hpp"
 #include "hypr_options.hpp"
 #include "scratchpad.hpp"
@@ -271,6 +272,7 @@ bool LuaConfig::load() {
 	DwindleScene::followAnimations(this->mAnimations);
 	followFadeAnimations(this->mAnimations);
 	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
+	HyprBlur::instance()->notifyChanged();
 	return true;
 }
 
