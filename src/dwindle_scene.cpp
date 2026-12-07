@@ -29,6 +29,7 @@
 #include "inactive_dim.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
+#include "thumbnail_alpha.hpp"
 #include "tiling.hpp"
 #include "util.hpp"
 #include "window_decorations.hpp"
@@ -876,7 +877,7 @@ bool Scene::makeTileColor() {
 
 bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
 	if (thumb.handle == nullptr) return false;
-	const auto alpha = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(window).now() * 255), 26L, 255L));
+	const auto alpha = thumbnailOpacity(window, DecorationManager::opacityOf(window).now());
 	if (alpha == thumb.alpha) return false;
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_OPACITY | CompositionThumbnail;
@@ -887,7 +888,7 @@ bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
 }
 
 bool Scene::addSource(Thumbnail& thumb, HWND window, const QRect& crop) {
-	thumb.alpha = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(window).now() * 255), 26L, 255L));
+	thumb.alpha = thumbnailOpacity(window, DecorationManager::opacityOf(window).now());
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION
 	             | DWM_TNP_RECTSOURCE | CompositionThumbnail;

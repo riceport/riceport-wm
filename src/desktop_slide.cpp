@@ -1,4 +1,5 @@
 #include "desktop_slide.hpp"
+#include "thumbnail_alpha.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -753,7 +754,7 @@ void DesktopSlide::addDialogs(qsizetype desktop, QList<Thumb>& added) {
 		props.dwFlags = DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
 		auto source = QRect(iter->source.topLeft() + clipped.topLeft() - local.topLeft(), clipped.size());
 		props.rcSource = toRect(source);
-		props.opacity = layeredAlpha(iter.key());
+		props.opacity = thumbnailOpacity(iter.key(), layeredAlpha(iter.key()) / 255.0, 0);
 		props.fVisible = FALSE;
 		DwmUpdateThumbnailProperties(thumbnail, &props);
 		added.append({.thumbnail = thumbnail, .rect = clipped, .desktop = desktop, .source = source});
@@ -1002,7 +1003,7 @@ void DesktopSlide::addSpecial() {
 		props.dwFlags = DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
 		props.rcSource = toRect(source);
 		props.fVisible = FALSE;
-		props.opacity = layeredAlpha(hwnd);
+		props.opacity = thumbnailOpacity(hwnd, layeredAlpha(hwnd) / 255.0, 0);
 		if (FAILED(DwmUpdateThumbnailProperties(thumbnail, &props))) {
 			DwmUnregisterThumbnail(thumbnail);
 			continue;
@@ -1099,7 +1100,7 @@ void DesktopSlide::layoutThumbs(double camera) {
 		auto rect = thumb.rect.translated(offset, 0);
 		auto visible = rect.intersected(viewport);
 		auto opacity = thumb.shaded != nullptr ? std::clamp(qRound(thumb.dim.now() * 255), 0, 255)
-		             : thumb.fadesAlpha          ? std::clamp(qRound(thumb.alpha.now() * 255), 26, 255)
+		             : thumb.fadesAlpha          ? static_cast<int>(thumbnailOpacity(thumb.window, thumb.alpha.now()))
 		                                         : -1;
 		auto fading = opacity != thumb.opacity && !visible.isEmpty();
 		if (!fading && visible == thumb.visible && (visible.isEmpty() || offset == thumb.offset)) continue;
