@@ -230,8 +230,10 @@ BOOL CALLBACK symbolCallback(PSYMBOL_INFOW symbol, ULONG, void* context) {
         L"public: void __cdecl CTopLevelWindow::OnSourceConstantAlphaUpdated(void)",
         L"public: virtual void __cdecl CVisual::SetOpacity(double)",
         L"public: virtual long __cdecl CVisual::UpdateOpacity(void)",
+        L"public: long __cdecl CVisualProxy::SetClip(class CBaseGeometryProxy *)",
         L"private: static class CDesktopManager * CDesktopManager::s_pDesktopManagerInstance",
-        L"public: static class CDwmCS CDesktopManager::s_csDwmInstance"
+        L"public: static class CDwmCS CDesktopManager::s_csDwmInstance",
+        L"const CWindowBorder::`vftable'"
     };
     for (std::size_t i = 0; i < patterns.size(); ++i) {
         if (name != patterns[i]) {

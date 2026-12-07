@@ -14,6 +14,8 @@ struct Api {
     void* removeFromCollection = nullptr;
     void* setOpacity = nullptr;
     void* updateOpacity = nullptr;
+    void* setClip = nullptr;
+    const void* borderVftable = nullptr;
 };
 
 bool supported();

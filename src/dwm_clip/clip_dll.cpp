@@ -182,13 +182,11 @@ void setClipRectangleHook(void* self, void* geometry, const RECT& rect) {
     const LONG trimRight = static_cast<LONG>(reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"qs.clipr")));
     const LONG trimBottom = static_cast<LONG>(reinterpret_cast<INT_PTR>(GetPropW(hwnd, L"qs.clipb")));
     RECT window {};
-    if (!tiled || !GetWindowRect(hwnd, &window)) {
-        setClipRectangleOriginal(self, geometry, rect);
-        return;
-    }
-    const auto clipped = clipManagedTile(rect, tiled, window.right - window.left,
-                                         window.bottom - window.top, tileWidth, tileHeight,
-                                         trimRight, trimBottom);
+    RECT clipped = rect;
+    if (tiled && GetWindowRect(hwnd, &window))
+        clipped = clipManagedTile(rect, tiled, window.right - window.left,
+                                  window.bottom - window.top, tileWidth, tileHeight,
+                                  trimRight, trimBottom);
     setClipRectangleOriginal(self, geometry, clipped);
 }
 
@@ -310,6 +308,11 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
         hook(SourceConstantAlphaUpdated, reinterpret_cast<void*>(&alphaUpdatedHook),
              reinterpret_cast<void**>(&alphaUpdatedOriginal));
     if (backdrops) {
+        // Windows.UI.Composition keeps the blur effect object, whose code lives here, after a
+        // stop; unloading this DLL would leave DWM calling into unmapped code.
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&RiceportDwmClipStart), &self);
         auto* base = const_cast<BYTE*>(module);
         qs::windows::dwmclip::backdrop::configure({
             .module = module,
@@ -321,6 +324,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
             .removeFromCollection = base + config.symbolRvas[RemoveFromCollection],
             .setOpacity = base + config.symbolRvas[VisualSetOpacity],
             .updateOpacity = base + config.symbolRvas[VisualUpdateOpacity],
+            .setClip = base + config.symbolRvas[VisualProxySetClip],
+            .borderVftable = base + config.symbolRvas[WindowBorderVftable],
         });
         backdropThrottle = findBackdropThrottle(config);
         if (backdropThrottle) {

@@ -95,7 +95,14 @@ using InsertRelativeFn = HRESULT (*)(void*, void*, void*, bool, bool);
 using RemoveFn = HRESULT (*)(void*, void*);
 using DeletingDestructorFn = void* (*)(void*, unsigned int);
 
-constexpr std::size_t TOP_LEVEL_VISUAL_SLOT = 31;
+// CTopLevelWindow::ShowWindow(false) hides a window by disconnecting this visual, the window's
+// CWindowBorder, from its parent.
+constexpr std::size_t TOP_LEVEL_BORDER_SLOT = 0xe0 / sizeof(void*);
+// CWindowBorder::SetContent: the window's content visual, and the rounded rectangle geometry the
+// border clips it with (kept current by CWindowBorder::SetClipRectangle).
+constexpr std::size_t BORDER_CONTENT_OFFSET = 0xd0;
+constexpr std::size_t BORDER_CLIP_OFFSET = 0xd8;
+constexpr std::size_t VISUAL_PROXY_OFFSET = 0x10;
 constexpr std::size_t VISUAL_COLLECTION_OFFSET = 144;
 constexpr std::size_t VISUAL_PROPERTIES_OFFSET = 36;
 constexpr BYTE NO_CLONE_FLAG = 8;
@@ -104,15 +111,23 @@ constexpr std::size_t COLLECTION_COUNT_OFFSET = 0x20;
 constexpr std::size_t SET_OPACITY_SLOT = 11;
 constexpr std::size_t UPDATE_OPACITY_SLOT = 18;
 
+using SetClipFn = HRESULT (*)(void*, void*);
+using SetOpacityFn = void (*)(void*, double);
+using UpdateOpacityFn = long (*)(void*);
+
+// One backdrop per window: a live blur the size of the whole screen, the bottom child of the
+// window's CWindowBorder, clipped with the very geometry the border clips the window's content
+// with. DWM moves, resizes, hides and orders it together with the window.
 struct Entry {
     HWND hwnd = nullptr;
-    void* parent = nullptr;
+    void* border = nullptr;
     void* udwmVisual = nullptr;
     winrt::com_ptr<InteropCompositionTarget> target;
     wuc::ContainerVisual root {nullptr};
     wuc::SpriteVisual sprite {nullptr};
-    wuc::CompositionRoundedRectangleGeometry shape {nullptr};
-    // Layered alpha moved off the CTopLevelWindow (see fadeTargets) and what it replaced.
+    // A layered window's alpha is a group opacity on the whole CTopLevelWindow, which would leave
+    // the backdrop brush nothing to sample. It is moved onto the border's other children (content
+    // and border line) instead; these keep their own opacity in `original`.
     double alpha = -1.0;
     std::unordered_map<void*, double> original;
 };
@@ -120,6 +135,24 @@ struct Entry {
 Api gApi;
 std::unordered_map<void*, Entry> gEntries;
 wuc::CompositionEffectFactory gBlurFactory {nullptr};
+std::ptrdiff_t gOpacityOffset = -1;
+
+bool insideModule(const void* address) {
+    const auto* byte = static_cast<const BYTE*>(address);
+    return byte >= gApi.module && byte < gApi.module + gApi.moduleSize;
+}
+
+bool readable(const void* address) {
+    MEMORY_BASIC_INFORMATION memory {};
+    return address && VirtualQuery(address, &memory, sizeof(memory)) && memory.State == MEM_COMMIT &&
+           (memory.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
+}
+
+// Children may be visuals from other modules (Windows.UI.Composition interop, Mica); only uDWM's
+// own CVisual layout is known, so anything else is left alone.
+bool udwmVisual(const void* visual) {
+    return visual && insideModule(*reinterpret_cast<const void* const*>(visual));
+}
 
 void releaseVisual(void* visual) {
     if (!visual) return;
@@ -137,14 +170,6 @@ struct Children {
     UINT count = 0;
 };
 
-bool insideModule(const void* address);
-
-// Children may be visuals from other modules (Windows.UI.Composition interop, Mica); only uDWM's
-// own CVisual layout is known, so anything else is left alone.
-bool udwmVisual(const void* visual) {
-    return visual && insideModule(*reinterpret_cast<const void* const*>(visual));
-}
-
 Children childrenOf(void* visual) {
     if (!udwmVisual(visual)) return {};
     auto* collection = static_cast<BYTE*>(collectionOf(visual));
@@ -154,25 +179,27 @@ Children childrenOf(void* visual) {
     return children;
 }
 
-bool insideModule(const void* address) {
-    const auto* byte = static_cast<const BYTE*>(address);
-    return byte >= gApi.module && byte < gApi.module + gApi.moduleSize;
+bool contains(void* parent, const void* visual) {
+    const auto children = childrenOf(parent);
+    for (UINT i = 0; i < children.count; ++i)
+        if (children.items[i] == visual) return true;
+    return false;
 }
 
-void* canvasOf(void* topLevel) {
-    auto* visual = reinterpret_cast<void**>(topLevel)[TOP_LEVEL_VISUAL_SLOT];
-    if (!visual) return nullptr;
-    MEMORY_BASIC_INFORMATION memory {};
-    if (!VirtualQuery(visual, &memory, sizeof(memory)) || memory.State != MEM_COMMIT) return nullptr;
-    const auto refs = *reinterpret_cast<const LONG*>(static_cast<const BYTE*>(visual) + 8);
-    if (refs <= 0 || refs > 0x10000) return nullptr;
-    return insideModule(*reinterpret_cast<void* const*>(visual)) ? visual : nullptr;
+void* fieldOf(void* object, std::size_t offset) {
+    return *reinterpret_cast<void* const*>(static_cast<const BYTE*>(object) + offset);
 }
 
-using SetOpacityFn = void (*)(void*, double);
-using UpdateOpacityFn = long (*)(void*);
-
-std::ptrdiff_t gOpacityOffset = -1;
+// The window's CWindowBorder, checked by its vtable so a different layout is never touched.
+void* borderOf(void* topLevel) {
+    auto* border = reinterpret_cast<void**>(topLevel)[TOP_LEVEL_BORDER_SLOT];
+    if (!readable(border) || !gApi.borderVftable) return nullptr;
+    if (*reinterpret_cast<void* const*>(border) != gApi.borderVftable) return nullptr;
+    auto* content = fieldOf(border, BORDER_CONTENT_OFFSET);
+    auto* clip = fieldOf(border, BORDER_CLIP_OFFSET);
+    if (!readable(content) || !readable(clip) || !contains(border, content)) return nullptr;
+    return border;
+}
 
 // CVisual::SetOpacity stores the value with `movsd [rcx+disp8], xmm1`; read the field from there
 // instead of trusting a fixed layout.
@@ -202,57 +229,40 @@ double opacityOf(void* visual) {
 void setOpacity(void* visual, double value) {
     if (!udwmVisual(visual)) return;
     auto* const* table = *reinterpret_cast<void* const* const*>(visual);
-    if (!insideModule(table) || !insideModule(table[SET_OPACITY_SLOT]) || !insideModule(table[UPDATE_OPACITY_SLOT])) return;
+    if (!insideModule(table[SET_OPACITY_SLOT]) || !insideModule(table[UPDATE_OPACITY_SLOT])) return;
     if (std::fabs(opacityOf(visual) - value) < 0.0001) return;
     reinterpret_cast<SetOpacityFn>(table[SET_OPACITY_SLOT])(visual, value);
     reinterpret_cast<UpdateOpacityFn>(table[UPDATE_OPACITY_SLOT])(visual);
 }
 
-void fade(Entry& entry, void* visual) {
-    if (!udwmVisual(visual)) return;
-    auto found = entry.original.find(visual);
-    if (found == entry.original.end()) found = entry.original.emplace(visual, opacityOf(visual)).first;
-    setOpacity(visual, found->second * entry.alpha);
-}
-
-bool contains(void* parent, const void* visual) {
-    const auto children = childrenOf(parent);
+// The border's children other than the backdrop: the window's content and its border line.
+std::vector<void*> fadeTargets(const Entry& entry) {
+    std::vector<void*> targets;
+    const auto children = childrenOf(entry.border);
     for (UINT i = 0; i < children.count; ++i)
-        if (children.items[i] == visual) return true;
-    return false;
-}
-
-// The backdrop is a direct child of the CTopLevelWindow, under the rest of the window. A layered
-// window's alpha is a group opacity on the CTopLevelWindow, which would leave the backdrop brush
-// nothing to sample, so it is moved onto the window's other children: still one group opacity
-// over the window, as before, but without the backdrop inside it.
-bool fadeTargets(const Entry& entry, void* topLevel, std::vector<void*>& targets) {
-    const auto children = childrenOf(topLevel);
-    bool found = false;
-    for (UINT i = 0; i < children.count; ++i) {
-        if (children.items[i] == entry.udwmVisual) found = true;
-        else if (children.items[i]) targets.push_back(children.items[i]);
-    }
-    return found;
+        if (children.items[i] && children.items[i] != entry.udwmVisual && udwmVisual(children.items[i]))
+            targets.push_back(children.items[i]);
+    return targets;
 }
 
 void distribute(Entry& entry, void* topLevel) {
-    if (!entry.parent || !entry.udwmVisual || !opacityReady(topLevel)) return;
+    if (!entry.border || !entry.udwmVisual || !opacityReady(topLevel)) return;
     if (entry.alpha < 0.0) entry.alpha = opacityOf(topLevel);
     if (entry.alpha >= 0.9999 && entry.original.empty()) return;
-    std::vector<void*> targets;
-    if (!fadeTargets(entry, topLevel, targets)) return;
+    const auto targets = fadeTargets(entry);
     for (auto it = entry.original.begin(); it != entry.original.end();)
         it = std::find(targets.begin(), targets.end(), it->first) != targets.end() ? std::next(it) : entry.original.erase(it);
-    for (auto* visual: targets) fade(entry, visual);
+    for (auto* visual: targets) {
+        auto found = entry.original.find(visual);
+        if (found == entry.original.end()) found = entry.original.emplace(visual, opacityOf(visual)).first;
+        setOpacity(visual, found->second * entry.alpha);
+    }
     setOpacity(topLevel, 1.0);
 }
 
 void restore(Entry& entry, void* topLevel) {
     if (entry.alpha < 0.0 || entry.original.empty() || !opacityReady(topLevel)) return;
-    std::vector<void*> targets;
-    if (entry.parent && entry.udwmVisual) fadeTargets(entry, topLevel, targets);
-    for (auto* visual: targets) {
+    for (auto* visual: fadeTargets(entry)) {
         const auto found = entry.original.find(visual);
         if (found != entry.original.end()) setOpacity(visual, found->second);
     }
@@ -269,19 +279,21 @@ IDCompositionDesktopDevice* interopDevice() {
 }
 
 void detach(Entry& entry) {
-    if (entry.parent && entry.udwmVisual)
-        reinterpret_cast<RemoveFn>(gApi.removeFromCollection)(collectionOf(entry.parent), entry.udwmVisual);
+    if (entry.border && entry.udwmVisual)
+        reinterpret_cast<RemoveFn>(gApi.removeFromCollection)(collectionOf(entry.border), entry.udwmVisual);
     releaseVisual(entry.udwmVisual);
     entry.udwmVisual = nullptr;
-    entry.parent = nullptr;
+    entry.border = nullptr;
     if (entry.root) entry.root.Children().RemoveAll();
     entry.sprite = nullptr;
-    entry.shape = nullptr;
     entry.root = nullptr;
     entry.target = nullptr;
 }
 
-bool attach(Entry& entry, void* parent) {
+bool attach(Entry& entry, void* border) {
+    // Lower in a VisualCollection draws first: the backdrop goes before the border's first child.
+    const auto children = childrenOf(border);
+    if (!children.count || !children.items[0]) return false;
     auto* device = interopDevice();
     if (!device) return false;
     auto* table = *reinterpret_cast<void***>(device);
@@ -290,6 +302,8 @@ bool attach(Entry& entry, void* parent) {
     if (FAILED(device->QueryInterface(winrt::guid_of<wuc::Compositor>(), winrt::put_abi(compositor)))) return false;
 
     entry.root = compositor.CreateContainerVisual();
+    entry.root.Size({static_cast<float>(GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+                     static_cast<float>(GetSystemMetrics(SM_CYVIRTUALSCREEN))});
     entry.sprite = compositor.CreateSpriteVisual();
     entry.sprite.RelativeSizeAdjustment({1.0f, 1.0f});
     if (!gBlurFactory) gBlurFactory = compositor.CreateEffectFactory(winrt::make<BlurEffect>());
@@ -297,8 +311,6 @@ bool attach(Entry& entry, void* parent) {
     brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
     entry.sprite.Brush(brush);
     entry.root.Children().InsertAtBottom(entry.sprite);
-    entry.shape = compositor.CreateRoundedRectangleGeometry();
-    entry.root.Clip(compositor.CreateGeometricClip(entry.shape));
 
     if (FAILED(reinterpret_cast<CreateSharedResourceFn>(table[27])(
             device, __uuidof(InteropCompositionTarget), entry.target.put_void())))
@@ -317,27 +329,20 @@ bool attach(Entry& entry, void* parent) {
     if (FAILED(created) || !visual) return false;
     static_cast<BYTE*>(visual)[VISUAL_PROPERTIES_OFFSET] |= NO_CLONE_FLAG;
 
-    if (FAILED(reinterpret_cast<InsertRelativeFn>(gApi.insertRelative)(collectionOf(parent), visual, nullptr, true, true))) {
+    // The border's own clip geometry: shared, not copied, so DWM reshapes both at once.
+    auto* proxy = fieldOf(visual, VISUAL_PROXY_OFFSET);
+    if (!readable(proxy) ||
+        FAILED(reinterpret_cast<SetClipFn>(gApi.setClip)(proxy, fieldOf(border, BORDER_CLIP_OFFSET)))) {
+        releaseVisual(visual);
+        return false;
+    }
+    if (FAILED(reinterpret_cast<InsertRelativeFn>(gApi.insertRelative)(collectionOf(border), visual, children.items[0], false, true))) {
         releaseVisual(visual);
         return false;
     }
     entry.udwmVisual = visual;
-    entry.parent = parent;
+    entry.border = border;
     return true;
-}
-
-void place(Entry& entry, HWND hwnd, float radius) {
-    RECT window {};
-    RECT frame {};
-    if (!GetWindowRect(hwnd, &window)) return;
-    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) frame = window;
-    const float width = static_cast<float>(frame.right - frame.left);
-    const float height = static_cast<float>(frame.bottom - frame.top);
-    entry.root.Offset({static_cast<float>(frame.left - window.left), static_cast<float>(frame.top - window.top), 0.0f});
-    entry.root.Size({width, height});
-    entry.shape.Size({width, height});
-    entry.shape.CornerRadius({radius, radius});
-    if (auto* device = interopDevice()) device->Commit();
 }
 
 } // namespace
@@ -362,9 +367,10 @@ void alphaUpdated(void* topLevel) {
     auto& entry = found->second;
     entry.alpha = opacityOf(topLevel);
     distribute(entry, topLevel);
+    if (auto* device = interopDevice()) device->Commit();
 }
 
-void update(void* topLevel, HWND hwnd, float radius) {
+void update(void* topLevel, HWND hwnd, float) {
     if (!topLevel || !gApi.desktopManagerSlot) return;
     const bool wanted = hwnd && GetPropW(hwnd, L"qs.blur") != nullptr;
     auto found = gEntries.find(topLevel);
@@ -373,32 +379,33 @@ void update(void* topLevel, HWND hwnd, float radius) {
             restore(found->second, topLevel);
             detach(found->second);
             gEntries.erase(found);
+            if (auto* device = interopDevice()) device->Commit();
         }
         return;
     }
     try {
-        if (!canvasOf(topLevel)) return;
-        auto* parent = topLevel;
+        auto* border = borderOf(topLevel);
+        if (!border) return;
         auto& entry = gEntries[topLevel];
-        if (entry.parent == parent && !contains(parent, entry.udwmVisual)) {
-            // DWM rebuilt the window's children and dropped the backdrop; ours is still referenced.
+        if (entry.border == border && !contains(border, entry.udwmVisual)) {
+            // DWM rebuilt the border's children and dropped the backdrop; ours is still referenced.
             releaseVisual(entry.udwmVisual);
             entry.udwmVisual = nullptr;
-            entry.parent = nullptr;
+            entry.border = nullptr;
             entry.original.clear();
         }
-        if (entry.parent != parent) {
+        if (entry.border != border) {
             restore(entry, topLevel);
             detach(entry);
-            if (!attach(entry, parent)) {
+            if (!attach(entry, border)) {
                 detach(entry);
                 gEntries.erase(topLevel);
                 return;
             }
         }
         entry.hwnd = hwnd;
-        place(entry, hwnd, radius);
         distribute(entry, topLevel);
+        if (auto* device = interopDevice()) device->Commit();
     } catch (...) {
         auto failed = gEntries.find(topLevel);
         if (failed != gEntries.end()) {
