@@ -12,11 +12,14 @@ struct Api {
     void* createFromSharedHandle = nullptr;
     void* insertRelative = nullptr;
     void* removeFromCollection = nullptr;
+    void* setOpacity = nullptr;
+    void* updateOpacity = nullptr;
 };
 
 bool supported();
 void configure(const Api& api);
 void update(void* topLevel, HWND hwnd, float radius);
+void alphaUpdated(void* topLevel);
 void forget(void* topLevel);
 void clear();
 

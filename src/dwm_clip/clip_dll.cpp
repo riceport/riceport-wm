@@ -20,6 +20,7 @@ using UpdateWindowVisualsFn = long (*)(void*);
 using SetClipRectangleFn = void (*)(void*, void*, const RECT&);
 using RadiusFn = float (*)(void*);
 using DestructorFn = void (*)(void*);
+using AlphaUpdatedFn = void (*)(void*);
 
 struct ColorValue { float r, g, b, a; };
 using SetBorderParametersFn = long (*)(void*, const RECT&, float, int,
@@ -32,6 +33,7 @@ SetBorderParametersFn setBorderParametersOriginal = nullptr;
 RadiusFn getRadiusFromStyleOriginal = nullptr;
 RadiusFn getFloatRadiusOriginal = nullptr;
 DestructorFn topLevelDestructorOriginal = nullptr;
+AlphaUpdatedFn alphaUpdatedOriginal = nullptr;
 bool backdrops = false;
 volatile ULONGLONG* backdropThrottle = nullptr;
 ULONGLONG backdropThrottleOriginal = 0;
@@ -116,6 +118,11 @@ long updateWindowVisualsHook(void* self) {
     updatingVisual = old;
     if (backdrops && ownerAlive()) qs::windows::dwmclip::backdrop::update(self, fromTopLevel(self), getFloatRadiusHook(self));
     return result;
+}
+
+void alphaUpdatedHook(void* self) {
+    alphaUpdatedOriginal(self);
+    if (backdrops && ownerAlive()) qs::windows::dwmclip::backdrop::alphaUpdated(self);
 }
 
 void topLevelDestructorHook(void* self) {
@@ -299,7 +306,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
              reinterpret_cast<void**>(&getFloatRadiusOriginal));
     backdrops = installed && qs::windows::dwmclip::backdrop::supported() &&
         hook(TopLevelDestructor, reinterpret_cast<void*>(&topLevelDestructorHook),
-             reinterpret_cast<void**>(&topLevelDestructorOriginal));
+             reinterpret_cast<void**>(&topLevelDestructorOriginal)) &&
+        hook(SourceConstantAlphaUpdated, reinterpret_cast<void*>(&alphaUpdatedHook),
+             reinterpret_cast<void**>(&alphaUpdatedOriginal));
     if (backdrops) {
         auto* base = const_cast<BYTE*>(module);
         qs::windows::dwmclip::backdrop::configure({
@@ -310,6 +319,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
             .createFromSharedHandle = base + config.symbolRvas[CreateFromSharedHandle],
             .insertRelative = base + config.symbolRvas[InsertRelative],
             .removeFromCollection = base + config.symbolRvas[RemoveFromCollection],
+            .setOpacity = base + config.symbolRvas[VisualSetOpacity],
+            .updateOpacity = base + config.symbolRvas[VisualUpdateOpacity],
         });
         backdropThrottle = findBackdropThrottle(config);
         if (backdropThrottle) {

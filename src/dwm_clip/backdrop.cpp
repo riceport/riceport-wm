@@ -1,7 +1,12 @@
 // Interop interfaces and DWM layouts for builds 26020+ follow DWMBlurGlass (Maplespe, ALTaleX531), LGPL-3.0-or-later.
 #include "backdrop.hpp"
 
+#include <cmath>
+#include <iterator>
+
+#include <algorithm>
 #include <unordered_map>
+#include <vector>
 
 #include <d2d1effects.h>
 #include <dcomp.h>
@@ -94,6 +99,10 @@ constexpr std::size_t TOP_LEVEL_VISUAL_SLOT = 31;
 constexpr std::size_t VISUAL_COLLECTION_OFFSET = 144;
 constexpr std::size_t VISUAL_PROPERTIES_OFFSET = 36;
 constexpr BYTE NO_CLONE_FLAG = 8;
+constexpr std::size_t COLLECTION_ITEMS_OFFSET = 8;
+constexpr std::size_t COLLECTION_COUNT_OFFSET = 0x20;
+constexpr std::size_t SET_OPACITY_SLOT = 11;
+constexpr std::size_t UPDATE_OPACITY_SLOT = 18;
 
 struct Entry {
     HWND hwnd = nullptr;
@@ -103,6 +112,9 @@ struct Entry {
     wuc::ContainerVisual root {nullptr};
     wuc::SpriteVisual sprite {nullptr};
     wuc::CompositionRoundedRectangleGeometry shape {nullptr};
+    // Layered alpha moved off the CTopLevelWindow (see fadeTargets) and what it replaced.
+    double alpha = -1.0;
+    std::unordered_map<void*, double> original;
 };
 
 Api gApi;
@@ -120,6 +132,28 @@ void releaseVisual(void* visual) {
 
 void* collectionOf(void* visual) { return static_cast<BYTE*>(visual) + VISUAL_COLLECTION_OFFSET; }
 
+struct Children {
+    void* const* items = nullptr;
+    UINT count = 0;
+};
+
+bool insideModule(const void* address);
+
+// Children may be visuals from other modules (Windows.UI.Composition interop, Mica); only uDWM's
+// own CVisual layout is known, so anything else is left alone.
+bool udwmVisual(const void* visual) {
+    return visual && insideModule(*reinterpret_cast<const void* const*>(visual));
+}
+
+Children childrenOf(void* visual) {
+    if (!udwmVisual(visual)) return {};
+    auto* collection = static_cast<BYTE*>(collectionOf(visual));
+    Children children {*reinterpret_cast<void* const* const*>(collection + COLLECTION_ITEMS_OFFSET),
+                       *reinterpret_cast<const UINT*>(collection + COLLECTION_COUNT_OFFSET)};
+    if (!children.items || children.count > 256) return {};
+    return children;
+}
+
 bool insideModule(const void* address) {
     const auto* byte = static_cast<const BYTE*>(address);
     return byte >= gApi.module && byte < gApi.module + gApi.moduleSize;
@@ -133,6 +167,97 @@ void* canvasOf(void* topLevel) {
     const auto refs = *reinterpret_cast<const LONG*>(static_cast<const BYTE*>(visual) + 8);
     if (refs <= 0 || refs > 0x10000) return nullptr;
     return insideModule(*reinterpret_cast<void* const*>(visual)) ? visual : nullptr;
+}
+
+using SetOpacityFn = void (*)(void*, double);
+using UpdateOpacityFn = long (*)(void*);
+
+std::ptrdiff_t gOpacityOffset = -1;
+
+// CVisual::SetOpacity stores the value with `movsd [rcx+disp8], xmm1`; read the field from there
+// instead of trusting a fixed layout.
+void findOpacityField() {
+    gOpacityOffset = -1;
+    if (!gApi.setOpacity || !gApi.updateOpacity) return;
+    const auto* code = static_cast<const BYTE*>(gApi.setOpacity);
+    for (int i = 0; i + 5 <= 0x40; ++i) {
+        if (code[i] == 0xF2 && code[i + 1] == 0x0F && code[i + 2] == 0x11 && code[i + 3] == 0x49) {
+            gOpacityOffset = code[i + 4];
+            return;
+        }
+        if (code[i] == 0xC3) return;
+    }
+}
+
+bool opacityReady(void* topLevel) {
+    if (gOpacityOffset < 0) return false;
+    auto* const* table = *reinterpret_cast<void* const* const*>(topLevel);
+    return table[SET_OPACITY_SLOT] == gApi.setOpacity && table[UPDATE_OPACITY_SLOT] == gApi.updateOpacity;
+}
+
+double opacityOf(void* visual) {
+    return *reinterpret_cast<const double*>(static_cast<const BYTE*>(visual) + gOpacityOffset);
+}
+
+void setOpacity(void* visual, double value) {
+    if (!udwmVisual(visual)) return;
+    auto* const* table = *reinterpret_cast<void* const* const*>(visual);
+    if (!insideModule(table) || !insideModule(table[SET_OPACITY_SLOT]) || !insideModule(table[UPDATE_OPACITY_SLOT])) return;
+    if (std::fabs(opacityOf(visual) - value) < 0.0001) return;
+    reinterpret_cast<SetOpacityFn>(table[SET_OPACITY_SLOT])(visual, value);
+    reinterpret_cast<UpdateOpacityFn>(table[UPDATE_OPACITY_SLOT])(visual);
+}
+
+void fade(Entry& entry, void* visual) {
+    if (!udwmVisual(visual)) return;
+    auto found = entry.original.find(visual);
+    if (found == entry.original.end()) found = entry.original.emplace(visual, opacityOf(visual)).first;
+    setOpacity(visual, found->second * entry.alpha);
+}
+
+bool contains(void* parent, const void* visual) {
+    const auto children = childrenOf(parent);
+    for (UINT i = 0; i < children.count; ++i)
+        if (children.items[i] == visual) return true;
+    return false;
+}
+
+// The backdrop is a direct child of the CTopLevelWindow, under the rest of the window. A layered
+// window's alpha is a group opacity on the CTopLevelWindow, which would leave the backdrop brush
+// nothing to sample, so it is moved onto the window's other children: still one group opacity
+// over the window, as before, but without the backdrop inside it.
+bool fadeTargets(const Entry& entry, void* topLevel, std::vector<void*>& targets) {
+    const auto children = childrenOf(topLevel);
+    bool found = false;
+    for (UINT i = 0; i < children.count; ++i) {
+        if (children.items[i] == entry.udwmVisual) found = true;
+        else if (children.items[i]) targets.push_back(children.items[i]);
+    }
+    return found;
+}
+
+void distribute(Entry& entry, void* topLevel) {
+    if (!entry.parent || !entry.udwmVisual || !opacityReady(topLevel)) return;
+    if (entry.alpha < 0.0) entry.alpha = opacityOf(topLevel);
+    if (entry.alpha >= 0.9999 && entry.original.empty()) return;
+    std::vector<void*> targets;
+    if (!fadeTargets(entry, topLevel, targets)) return;
+    for (auto it = entry.original.begin(); it != entry.original.end();)
+        it = std::find(targets.begin(), targets.end(), it->first) != targets.end() ? std::next(it) : entry.original.erase(it);
+    for (auto* visual: targets) fade(entry, visual);
+    setOpacity(topLevel, 1.0);
+}
+
+void restore(Entry& entry, void* topLevel) {
+    if (entry.alpha < 0.0 || entry.original.empty() || !opacityReady(topLevel)) return;
+    std::vector<void*> targets;
+    if (entry.parent && entry.udwmVisual) fadeTargets(entry, topLevel, targets);
+    for (auto* visual: targets) {
+        const auto found = entry.original.find(visual);
+        if (found != entry.original.end()) setOpacity(visual, found->second);
+    }
+    setOpacity(topLevel, entry.alpha);
+    entry.original.clear();
 }
 
 IDCompositionDesktopDevice* interopDevice() {
@@ -226,7 +351,18 @@ bool supported() {
     return version.dwBuildNumber >= 26020 && version.dwBuildNumber < 28000;
 }
 
-void configure(const Api& api) { gApi = api; }
+void configure(const Api& api) {
+    gApi = api;
+    findOpacityField();
+}
+
+void alphaUpdated(void* topLevel) {
+    auto found = gEntries.find(topLevel);
+    if (found == gEntries.end() || !opacityReady(topLevel)) return;
+    auto& entry = found->second;
+    entry.alpha = opacityOf(topLevel);
+    distribute(entry, topLevel);
+}
 
 void update(void* topLevel, HWND hwnd, float radius) {
     if (!topLevel || !gApi.desktopManagerSlot) return;
@@ -234,16 +370,25 @@ void update(void* topLevel, HWND hwnd, float radius) {
     auto found = gEntries.find(topLevel);
     if (!wanted) {
         if (found != gEntries.end()) {
+            restore(found->second, topLevel);
             detach(found->second);
             gEntries.erase(found);
         }
         return;
     }
     try {
-        auto* parent = canvasOf(topLevel);
-        if (!parent) return;
+        if (!canvasOf(topLevel)) return;
+        auto* parent = topLevel;
         auto& entry = gEntries[topLevel];
+        if (entry.parent == parent && !contains(parent, entry.udwmVisual)) {
+            // DWM rebuilt the window's children and dropped the backdrop; ours is still referenced.
+            releaseVisual(entry.udwmVisual);
+            entry.udwmVisual = nullptr;
+            entry.parent = nullptr;
+            entry.original.clear();
+        }
         if (entry.parent != parent) {
+            restore(entry, topLevel);
             detach(entry);
             if (!attach(entry, parent)) {
                 detach(entry);
@@ -253,9 +398,11 @@ void update(void* topLevel, HWND hwnd, float radius) {
         }
         entry.hwnd = hwnd;
         place(entry, hwnd, radius);
+        distribute(entry, topLevel);
     } catch (...) {
         auto failed = gEntries.find(topLevel);
         if (failed != gEntries.end()) {
+            restore(failed->second, topLevel);
             detach(failed->second);
             gEntries.erase(failed);
         }
@@ -276,6 +423,7 @@ void clear() {
     if (gApi.dwmLock) EnterCriticalSection(gApi.dwmLock);
     for (auto& [topLevel, entry]: gEntries) {
         try {
+            restore(entry, topLevel);
             detach(entry);
         } catch (...) {
         }
