@@ -382,6 +382,9 @@ DragScenes& dragScenes() {
 
 struct Tile: AnimatedFrame {
 	Thumbnail source;
+	Thumbnail blurSource;
+	ComPtr<IDCompositionVisual> blurVisual;
+	ComPtr<IDCompositionGaussianBlurEffect> blurEffect;
 	Shade shade;
 	ComPtr<IDCompositionVisual> container;
 	ComPtr<IDCompositionRectangleClip> clip;
@@ -612,6 +615,7 @@ private:
 	bool addClosingTiles(qint64 now);
 	bool removeFinishedClosingTiles(qint64 now);
 	bool addSource(Thumbnail& thumb, HWND window, const QRect& crop = {});
+	bool addBlur(Tile& tile, HWND window);
 	bool setNativeSize(Thumbnail& thumb, HWND window);
 	void refresh();
 	void settle();
@@ -632,6 +636,7 @@ private:
 	HWND hiddenFront = nullptr;
 	QSet<HWND> coveredFloats;
 	HWND backdropWindow = nullptr;
+	QRect backdropCrop;
 	HMONITOR barMonitor = nullptr;
 	ComPtr<IDCompositionDesktopDevice> desktopDevice;
 	ComPtr<IDCompositionDevice> device;
@@ -712,6 +717,7 @@ bool Scene::prepare(const QList<DwindleTile>& plan) {
 		return false;
 
 	const auto crop = this->work.translated(-frame(this->backdropWindow).topLeft());
+	this->backdropCrop = crop;
 	if (!this->addSource(this->backdrop, this->backdropWindow, crop)) {
 		qCDebug(logDwindleScene) << "Could not attach desktop background" << crop;
 		return false;
@@ -998,6 +1004,7 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 	    || !this->addShade(tile.shade, placement.window, tile.container.Get())
 	    || FAILED(this->root->AddVisual(tile.container.Get(), FALSE, nullptr)))
 		return false;
+	this->addBlur(tile, placement.window);
 
 	if (!tile.waitingForSize) {
 		this->retain(tile, placement, before, this->beforeDimmed);
@@ -1024,6 +1031,28 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 	return true;
 }
 
+bool Scene::addBlur(Tile& tile, HWND window) {
+	if (GetPropW(window, L"qs.blur") == nullptr || this->backdropWindow == nullptr) return false;
+	ComPtr<IDCompositionDevice3> device3;
+	if (FAILED(this->desktopDevice.As(&device3))
+	    || !this->addSource(tile.blurSource, this->backdropWindow, this->backdropCrop)
+	    || FAILED(this->device->CreateVisual(tile.blurVisual.GetAddressOf()))
+	    || FAILED(tile.blurVisual->AddVisual(tile.blurSource.visual.Get(), FALSE, nullptr))
+	    || FAILED(device3->CreateGaussianBlurEffect(tile.blurEffect.GetAddressOf()))
+	    || FAILED(tile.blurEffect->SetStandardDeviation(12.0f))
+	    || FAILED(tile.blurEffect->SetBorderMode(D2D1_BORDER_MODE_HARD))
+	    || FAILED(tile.blurVisual->SetEffect(tile.blurEffect.Get()))
+	    || FAILED(tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr)))
+	{
+		qCDebug(logDwindleScene) << "Blur under" << window << "unavailable";
+		tile.blurVisual.Reset();
+		tile.blurEffect.Reset();
+		return false;
+	}
+	qCDebug(logDwindleScene) << "Blur under" << window;
+	return true;
+}
+
 bool Scene::awaitSize(Tile& tile) {
 	if (!this->attachPlaceholder(tile)) return false;
 	tile.retained.Reset();
@@ -1040,6 +1069,8 @@ bool Scene::setTileContent(Tile& tile, IDCompositionVisual* content) {
 		return false;
 	}
 	tile.visibleContent = content;
+	if (tile.blurVisual != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.blurVisual.Get())))
+		tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr);
 	const auto baked = content != nullptr && content == tile.retained.Get() ? tile.retainedLevel : 0.0f;
 	if (baked != tile.shade.baked && tile.shade.effect != nullptr) {
 		tile.shade.baked = baked;
@@ -1126,6 +1157,10 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	const auto radius = static_cast<float>(
 	    std::min({double(tile.radius), target.width() / 2.0, target.height() / 2.0})
 	);
+	if (tile.blurVisual != nullptr
+	    && (FAILED(tile.blurVisual->SetOffsetX(static_cast<float>(-local.x())))
+	        || FAILED(tile.blurVisual->SetOffsetY(static_cast<float>(-local.y())))))
+		return false;
 	if (FAILED(tile.container->SetOffsetX(static_cast<float>(local.x())))
 	    || FAILED(tile.container->SetOffsetY(static_cast<float>(local.y())))
 	    || FAILED(tile.clip->SetRight(static_cast<float>(target.width())))
@@ -1196,6 +1231,9 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	    && corner([&tile](auto value) { return tile.clip->SetBottomLeftRadiusY(value); })
 	    && corner([&tile](auto value) { return tile.clip->SetBottomRightRadiusX(value); })
 	    && corner([&tile](auto value) { return tile.clip->SetBottomRightRadiusY(value); })
+	    && (tile.blurVisual == nullptr
+	        || (this->animate(-from.x(), -to.x(), now, [&tile](auto value) { return tile.blurVisual->SetOffsetX(value); })
+	            && this->animate(-from.y(), -to.y(), now, [&tile](auto value) { return tile.blurVisual->SetOffsetY(value); })))
 	    && this->animate(from.x(), to.x(), now, [&tile](auto value) {
 		    return tile.container->SetOffsetX(value);
 	    })
