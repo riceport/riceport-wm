@@ -381,11 +381,21 @@ DragScenes& dragScenes() {
 	return scenes;
 }
 
+// A copy of a tile lower in the scene, shown inside a blurred tile's backdrop so the blur takes in
+// the windows behind it, not only the wallpaper. It is moved with the same animations as the tile.
+struct Mirror {
+	HWND window = nullptr;
+	Thumbnail source;
+	ComPtr<IDCompositionVisual> container;
+	ComPtr<IDCompositionRectangleClip> clip;
+};
+
 struct Tile: AnimatedFrame {
 	Thumbnail source;
 	Thumbnail blurSource;
 	ComPtr<IDCompositionVisual> blurVisual;
 	ComPtr<IDCompositionGaussianBlurEffect> blurEffect;
+	std::vector<std::unique_ptr<Mirror>> mirrors;
 	Shade shade;
 	ComPtr<IDCompositionVisual> container;
 	ComPtr<IDCompositionRectangleClip> clip;
@@ -455,6 +465,8 @@ struct FloatingCopy {
 
 struct Underlay {
 	Thumbnail source;
+	QRect shown;
+	QRect crop;
 	Shade shade;
 	ComPtr<IDCompositionVisual> frame;
 	ComPtr<IDCompositionRectangleClip> clip;
@@ -617,6 +629,12 @@ private:
 	bool removeFinishedClosingTiles(qint64 now);
 	bool addSource(Thumbnail& thumb, HWND window, const QRect& crop = {});
 	bool addBlur(Tile& tile, HWND window);
+	Mirror* mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created);
+	bool animateMirror(Mirror& mirror, const Tile& source);
+	void syncMirrors(Tile& tile);
+	void pruneMirrors();
+	void underlayMirror(Tile& owner, HWND window, const Underlay& under);
+	bool refreshMirror(Mirror& mirror);
 	bool setNativeSize(Thumbnail& thumb, HWND window);
 	void refresh();
 	void settle();
@@ -797,6 +815,8 @@ bool Scene::addUnderlay(const QList<DwindleTile>& plan) {
 		    || !this->addShade(under->shade, hwnd, under->frame.Get())
 		    || FAILED(this->root->AddVisual(under->frame.Get(), FALSE, nullptr)))
 			return false;
+		under->shown = shown;
+		under->crop = shown.translated(-bounds.topLeft());
 		this->underlay.emplace(hwnd, std::move(under));
 	}
 	return true;
@@ -1054,6 +1074,141 @@ bool Scene::addBlur(Tile& tile, HWND window) {
 	return true;
 }
 
+Mirror* Scene::mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created) {
+	created = false;
+	for (auto it = owner.mirrors.begin(); it != owner.mirrors.end(); ++it) {
+		if ((*it)->window != window) continue;
+		if ((*it)->clip != nullptr) return it->get();
+		owner.blurVisual->RemoveVisual((*it)->container.Get());
+		owner.mirrors.erase(it);
+		break;
+	}
+	auto mirror = std::make_unique<Mirror>();
+	mirror->window = window;
+	const auto radius = source.radius;
+	if (!this->addSource(mirror->source, window)
+	    || FAILED(this->device->CreateVisual(mirror->container.GetAddressOf()))
+	    || FAILED(this->device->CreateRectangleClip(mirror->clip.GetAddressOf()))
+	    || FAILED(mirror->clip->SetLeft(0.0f)) || FAILED(mirror->clip->SetTop(0.0f))
+	    || FAILED(mirror->clip->SetTopLeftRadiusX(radius))
+	    || FAILED(mirror->clip->SetTopLeftRadiusY(radius))
+	    || FAILED(mirror->clip->SetTopRightRadiusX(radius))
+	    || FAILED(mirror->clip->SetTopRightRadiusY(radius))
+	    || FAILED(mirror->clip->SetBottomLeftRadiusX(radius))
+	    || FAILED(mirror->clip->SetBottomLeftRadiusY(radius))
+	    || FAILED(mirror->clip->SetBottomRightRadiusX(radius))
+	    || FAILED(mirror->clip->SetBottomRightRadiusY(radius))
+	    || FAILED(mirror->source.visual->SetOffsetX(static_cast<float>(mirror->source.contentOffset.x())))
+	    || FAILED(mirror->source.visual->SetOffsetY(static_cast<float>(mirror->source.contentOffset.y())))
+	    || FAILED(mirror->container->SetClip(mirror->clip.Get()))
+	    || FAILED(mirror->container->AddVisual(mirror->source.visual.Get(), FALSE, nullptr))
+	    || FAILED(owner.blurVisual->AddVisual(mirror->container.Get(), FALSE, nullptr)))
+	{
+		qCDebug(logDwindleScene) << "Blur mirror of" << window << "unavailable";
+		return nullptr;
+	}
+	created = true;
+	owner.mirrors.push_back(std::move(mirror));
+	return owner.mirrors.back().get();
+}
+
+// The same animations the source tile got in update(): same values, start time and curve.
+bool Scene::animateMirror(Mirror& mirror, const Tile& source) {
+	if (mirror.clip == nullptr) return false;
+	const auto to = QRectF(source.target.translated(-this->work.topLeft()));
+	const auto from = source.from.isEmpty() ? to : source.from.translated(-this->work.topLeft());
+	const auto start = source.start;
+	return this->animate(from.x(), to.x(), start, [&mirror](auto value) { return mirror.container->SetOffsetX(value); })
+	    && this->animate(from.y(), to.y(), start, [&mirror](auto value) { return mirror.container->SetOffsetY(value); })
+	    && this->animate(from.width(), to.width(), start, [&mirror](auto value) { return mirror.clip->SetRight(value); })
+	    && this->animate(from.height(), to.height(), start, [&mirror](auto value) { return mirror.clip->SetBottom(value); });
+}
+
+// A mirror only belongs in a blur while its window is still below the blurred tile: drop the
+// ones of windows raised above it or gone, or they stay behind as frozen copies.
+void Scene::pruneMirrors() {
+	for (auto& [hwnd, owner]: this->tiles) {
+		auto& mirrors = owner->mirrors;
+		for (auto it = mirrors.begin(); it != mirrors.end();) {
+			const auto source = this->tiles.find((*it)->window);
+			const auto below = source != this->tiles.end() ? source->second->order < owner->order
+			                                               : this->underlay.contains((*it)->window);
+			if (below) {
+				++it;
+				continue;
+			}
+			if (owner->blurVisual != nullptr) owner->blurVisual->RemoveVisual((*it)->container.Get());
+			it = mirrors.erase(it);
+		}
+	}
+}
+
+// Blurred tiles above `tile` show a mirror of it moving with it; a blurred `tile` gets mirrors of
+// the tiles below it, each following its own tile's current animation.
+void Scene::syncMirrors(Tile& tile) {
+	HWND window = nullptr;
+	for (auto& [hwnd, other]: this->tiles)
+		if (other.get() == &tile) window = hwnd;
+	if (window == nullptr) return;
+	if (logDwindleScene().isDebugEnabled()) {
+		QStringList tiles;
+		for (auto& [hwnd, other]: this->tiles)
+			tiles << QStringLiteral("%1:o%2%3").arg(reinterpret_cast<quintptr>(hwnd), 0, 16).arg(other->order).arg(other->blurVisual ? "b" : "");
+		QStringList still;
+		for (auto& [hwnd, under]: this->underlay) still << QString::number(reinterpret_cast<quintptr>(hwnd), 16);
+		qCDebug(logDwindleScene).noquote() << "Mirrors sync for" << QString::number(reinterpret_cast<quintptr>(window), 16)
+		                                   << "order" << tile.order << "tiles" << tiles.join(' ') << "still" << still.join(' ');
+	}
+	this->pruneMirrors();
+	bool created = false;
+	for (auto& [hwnd, other]: this->tiles) {
+		if (other.get() == &tile || other->blurVisual == nullptr || other->order <= tile.order) continue;
+		if (auto* mirror = this->mirrorIn(*other, window, tile, created)) this->animateMirror(*mirror, tile);
+	}
+	if (tile.blurVisual == nullptr) return;
+	for (auto& [hwnd, other]: this->tiles) {
+		if (other.get() == &tile || other->order >= tile.order || other->target.isEmpty()) continue;
+		auto* mirror = this->mirrorIn(tile, hwnd, *other, created);
+		if (mirror != nullptr && created) this->animateMirror(*mirror, *other);
+		qCDebug(logDwindleScene) << "  mirror of" << hwnd << "in blur of" << window
+		                         << (mirror ? (created ? "created" : "kept") : "failed");
+	}
+	for (auto& [hwnd, under]: this->underlay) this->underlayMirror(tile, hwnd, *under);
+}
+
+// Like the tile's own source, a mirror's thumbnail follows its window's size while it changes;
+// otherwise a growing window's mirror keeps its old size and the space it grows into stays empty.
+bool Scene::refreshMirror(Mirror& mirror) {
+	if (mirror.clip == nullptr || !IsWindow(mirror.window)) return false;
+	const auto rect = mirror.source.sourceRect;
+	const auto offset = mirror.source.contentOffset;
+	if (!this->setNativeSize(mirror.source, mirror.window)) return false;
+	if (rect == mirror.source.sourceRect && offset == mirror.source.contentOffset) return false;
+	return SUCCEEDED(mirror.source.visual->SetOffsetX(static_cast<float>(mirror.source.contentOffset.x())))
+	    && SUCCEEDED(mirror.source.visual->SetOffsetY(static_cast<float>(mirror.source.contentOffset.y())));
+}
+
+// A still window under the whole scene: a still copy, drawn as the underlay draws it, just above
+// the wallpaper and under every tile mirror.
+void Scene::underlayMirror(Tile& owner, HWND window, const Underlay& under) {
+	for (auto& mirror: owner.mirrors)
+		if (mirror->window == window) return;
+	auto mirror = std::make_unique<Mirror>();
+	mirror->window = window;
+	if (owner.blurSource.visual == nullptr
+	    || !this->addSource(mirror->source, window, under.crop)
+	    || FAILED(this->device->CreateVisual(mirror->container.GetAddressOf()))
+	    || FAILED(mirror->container->SetOffsetX(static_cast<float>(under.shown.x() - this->work.x())))
+	    || FAILED(mirror->container->SetOffsetY(static_cast<float>(under.shown.y() - this->work.y())))
+	    || FAILED(mirror->container->AddVisual(mirror->source.visual.Get(), FALSE, nullptr))
+	    || FAILED(owner.blurVisual->AddVisual(mirror->container.Get(), TRUE, owner.blurSource.visual.Get())))
+	{
+		qCDebug(logDwindleScene) << "Blur mirror of still" << window << "unavailable";
+		return;
+	}
+	owner.mirrors.push_back(std::move(mirror));
+}
+
 bool Scene::awaitSize(Tile& tile) {
 	if (!this->attachPlaceholder(tile)) return false;
 	tile.retained.Reset();
@@ -1223,7 +1378,7 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	                     toRadius = radius(tile.radius, to), now](auto setter) {
 		return this->animate(fromRadius, toRadius, now, setter);
 	};
-	return this->alignLiveReflow(tile)
+	const bool animated = this->alignLiveReflow(tile)
 	    && corner([&tile](auto value) { return tile.clip->SetTopLeftRadiusX(value); })
 	    && corner([&tile](auto value) { return tile.clip->SetTopLeftRadiusY(value); })
 	    && corner([&tile](auto value) { return tile.clip->SetTopRightRadiusX(value); })
@@ -1247,6 +1402,8 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	    && this->animate(from.height(), to.height(), now, [&tile](auto value) {
 		    return tile.clip->SetBottom(value);
 	    });
+	if (animated) this->syncMirrors(tile);
+	return animated;
 }
 
 void Scene::snapshotClose(HWND window) {
@@ -1630,6 +1787,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		    || FAILED(this->root->AddVisual(found->second->container.Get(), FALSE, nullptr)))
 			return false;
 		found->second->order = ++this->lastTileOrder;
+		this->syncMirrors(*found->second);
 	}
 	auto* fadeAround = fullscreen != nullptr ? fullscreen : this->focused;
 	for (auto& [hwnd, tile]: this->tiles) {
@@ -1790,6 +1948,7 @@ void Scene::copyFloating(qint64 now, HWND cover, bool uncovering) {
 		this->root->RemoveVisual(tile.container.Get());
 		this->root->AddVisual(tile.container.Get(), FALSE, nullptr);
 		tile.order = ++this->lastTileOrder;
+		this->syncMirrors(tile);
 	};
 	for (qsizetype index = 0; index < windows.size(); ++index) {
 		auto* hwnd = windows[index];
@@ -2043,6 +2202,10 @@ void Scene::refresh() {
 	for (auto& [hwnd, tile]: this->tiles) {
 		changed |= this->syncShade(tile->shade, hwnd);
 		changed |= Scene::syncAlpha(tile->source, hwnd);
+		for (auto& mirror: tile->mirrors) {
+			changed |= Scene::syncAlpha(mirror->source, mirror->window);
+			changed |= this->refreshMirror(*mirror);
+		}
 	}
 	for (auto& [hwnd, copy]: this->floats) {
 		if (IsWindow(hwnd) && frame(hwnd) != copy->shown) changed |= this->followFloating(hwnd, *copy);
