@@ -447,6 +447,9 @@ struct Tile: AnimatedFrame {
 };
 
 struct FloatingCopy {
+	// Its real window is above the scene (a window held by Super+drag): the copy stays invisible,
+	// or the real window's own blur would show its copy behind it.
+	bool underReal = false;
 	Thumbnail source;
 	ComPtr<IDCompositionVisual> container;
 	ComPtr<IDCompositionRectangleClip> clip;
@@ -604,6 +607,8 @@ private:
 	[[nodiscard]] QList<HWND> floatingWindows(HWND cover) const;
 	void copyFloating(qint64 now, HWND cover, bool uncovering);
 	bool followFloating(HWND window, FloatingCopy& copy);
+	[[nodiscard]] bool aboveHost(HWND window) const;
+	bool hideFloatsUnderReal(qint64 now);
 	void dropFloating();
 	[[nodiscard]] bool staysAbove(HWND hwnd) const;
 	bool updateFullscreenBar(HWND window, qint64 now, bool instant);
@@ -1860,6 +1865,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	if (fresh && instant && !continuing && this->focused != nullptr && this->focused == fadeAround)
 		return this->holdNow();
 	if (fresh && !this->raise()) return false;
+	if (this->hideFloatsUnderReal(start)) this->device->Commit();
 	this->publishDragScene();
 	this->retries = 0;
 	this->released = false;
@@ -2019,6 +2025,11 @@ void Scene::copyFloating(qint64 now, HWND cover, bool uncovering) {
 		auto& copy = *found->second;
 		this->root->AddVisual(copy.container.Get(), FALSE, nullptr);
 		const auto target = covered.contains(hwnd) ? 0.0f : 1.0f;
+		if (copy.underReal) {
+			copy.opacityFrom = copy.opacityTarget = target;
+			copy.opacityStart = 0;
+			continue;
+		}
 		if (copy.opacityTarget == target) continue;
 		const auto opacity = copy.opacityAt(now);
 		if (!this->animate(opacity, target, now, [&copy](auto value) { return copy.fade->SetOpacity(value); }))
@@ -2028,6 +2039,34 @@ void Scene::copyFloating(qint64 now, HWND cover, bool uncovering) {
 		copy.opacityStart = now;
 	}
 	this->coveredFloats = covered;
+}
+
+bool Scene::aboveHost(HWND window) const {
+	if (this->host == nullptr || !IsWindowVisible(this->host)) return false;
+	for (auto* over = GetWindow(this->host, GW_HWNDPREV); over != nullptr; over = GetWindow(over, GW_HWNDPREV))
+		if (over == window) return true;
+	return false;
+}
+
+bool Scene::hideFloatsUnderReal(qint64 now) {
+	bool changed = false;
+	for (auto& [hwnd, copy]: this->floats) {
+		const auto under = this->aboveHost(hwnd);
+		if (under == copy->underReal) continue;
+		copy->underReal = under;
+		if (under) {
+			copy->fade->SetOpacity(0.0f);
+		} else {
+			const auto opacity = copy->opacityAt(now);
+			copy->fade->SetOpacity(opacity);
+			copy->opacityFrom = opacity;
+			copy->opacityStart = 0;
+			copy->opacityTarget = opacity;
+		}
+		qCDebug(logDwindleScene) << "Float copy of" << hwnd << (under ? "hidden under" : "shown again without") << "its real window";
+		changed = true;
+	}
+	return changed;
 }
 
 void Scene::dropFloating() {
@@ -2248,6 +2287,7 @@ void Scene::refresh() {
 	for (auto& [hwnd, copy]: this->floats) {
 		if (IsWindow(hwnd) && frame(hwnd) != copy->shown) changed |= this->followFloating(hwnd, *copy);
 	}
+	changed |= this->hideFloatsUnderReal(now);
 	for (auto& [hwnd, tile]: this->tiles) {
 		if (tile->closeSourceUntil != 0) {
 			if (now < tile->closeSourceUntil || !IsWindowVisible(hwnd)) continue;
