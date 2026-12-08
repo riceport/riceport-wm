@@ -652,6 +652,7 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		if (split < 0) return QByteArray("missing keyword value");
 		return hypr::keyword(args.first(split), args.mid(split + 1).trimmed());
 	}
+	if (command == "eval") return LuaConfig::instance()->evaluate(args);
 	if (command == "reload") {
 		LuaConfig::instance()->reload();
 		return QByteArray("ok");

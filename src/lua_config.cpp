@@ -294,6 +294,22 @@ void LuaConfig::start() {
 	this->starting = false;
 }
 
+QByteArray LuaConfig::evaluate(const QString& code) {
+	auto* L = this->state;
+	if (L == nullptr) return QByteArray("no lua config loaded");
+	const auto chunk = code.toUtf8();
+	if (luaL_loadbuffer(L, chunk.constData(), static_cast<size_t>(chunk.size()), "=eval") != LUA_OK) {
+		const auto error = toQString(L, -1);
+		lua_pop(L, 1);
+		this->addError(QStringLiteral("eval: ") + error);
+		return error.toUtf8();
+	}
+	if (!this->call(0, QStringLiteral("eval"))) return this->mErrors.last().toUtf8();
+	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
+	HyprBlur::instance()->notifyChanged();
+	return QByteArray("ok");
+}
+
 void LuaConfig::reload() {
 	hypr::reloadOptions();
 	if (this->load()) this->actAsHyprland();

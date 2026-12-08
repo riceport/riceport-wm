@@ -50,6 +50,7 @@ public:
 	bool load();
 	void start();
 	void reload();
+	QByteArray evaluate(const QString& code);
 
 	[[nodiscard]] bool loaded() const { return this->state != nullptr; }
 	[[nodiscard]] const QList<LuaBind>& binds() const { return this->mBinds; }
