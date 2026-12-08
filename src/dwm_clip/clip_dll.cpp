@@ -21,6 +21,7 @@ using SetClipRectangleFn = void (*)(void*, void*, const RECT&);
 using RadiusFn = float (*)(void*);
 using DestructorFn = void (*)(void*);
 using AlphaUpdatedFn = void (*)(void*);
+using OffsetUpdatedFn = void (*)(void*);
 
 struct ColorValue { float r, g, b, a; };
 using SetBorderParametersFn = long (*)(void*, const RECT&, float, int,
@@ -34,6 +35,7 @@ RadiusFn getRadiusFromStyleOriginal = nullptr;
 RadiusFn getFloatRadiusOriginal = nullptr;
 DestructorFn topLevelDestructorOriginal = nullptr;
 AlphaUpdatedFn alphaUpdatedOriginal = nullptr;
+OffsetUpdatedFn offsetUpdatedOriginal = nullptr;
 bool backdrops = false;
 volatile ULONGLONG* backdropThrottle = nullptr;
 ULONGLONG backdropThrottleOriginal = 0;
@@ -123,6 +125,11 @@ long updateWindowVisualsHook(void* self) {
 void alphaUpdatedHook(void* self) {
     alphaUpdatedOriginal(self);
     if (backdrops && ownerAlive()) qs::windows::dwmclip::backdrop::alphaUpdated(self);
+}
+
+void offsetUpdatedHook(void* self) {
+    offsetUpdatedOriginal(self);
+    if (backdrops && ownerAlive()) qs::windows::dwmclip::backdrop::offsetUpdated(self);
 }
 
 void topLevelDestructorHook(void* self) {
@@ -306,7 +313,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
         hook(TopLevelDestructor, reinterpret_cast<void*>(&topLevelDestructorHook),
              reinterpret_cast<void**>(&topLevelDestructorOriginal)) &&
         hook(SourceConstantAlphaUpdated, reinterpret_cast<void*>(&alphaUpdatedHook),
-             reinterpret_cast<void**>(&alphaUpdatedOriginal));
+             reinterpret_cast<void**>(&alphaUpdatedOriginal)) &&
+        hook(TopLevelOffsetUpdated, reinterpret_cast<void*>(&offsetUpdatedHook),
+             reinterpret_cast<void**>(&offsetUpdatedOriginal));
     if (backdrops) {
         // Windows.UI.Composition keeps the blur effect object, whose code lives here, after a
         // stop; unloading this DLL would leave DWM calling into unmapped code.
@@ -326,6 +335,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI RiceportDwmClipStart(void* argumen
             .updateOpacity = base + config.symbolRvas[VisualUpdateOpacity],
             .setClip = base + config.symbolRvas[VisualProxySetClip],
             .borderVftable = base + config.symbolRvas[WindowBorderVftable],
+            .ownerProcess = &ownerProcess,
+            .setOffset = base + config.symbolRvas[VisualSetOffset],
         });
         backdropThrottle = findBackdropThrottle(config);
         if (backdropThrottle) {

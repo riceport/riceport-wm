@@ -30,6 +30,7 @@ public:
 	void loadHyprlandConfig();
 	void handle(const QCborMap& command);
 	[[nodiscard]] QByteArray query(const QCborMap& command);
+	void sendSliding(bool sliding);
 
 private:
 	StateLink() = default;
@@ -42,6 +43,7 @@ private:
 	void refreshTiling(TrackedWindow* window);
 	void refreshAllTiling();
 	void refreshSpecial();
+	void refreshBlur(TrackedWindow* window);
 	void sendShown();
 	void sendDesktops();
 	void sendBinds();
@@ -51,7 +53,9 @@ private:
 	Sink sink;
 	QHash<TrackedWindow*, QCborMap> tilingSent;
 	QHash<TrackedWindow*, bool> specialSent;
+	QHash<TrackedWindow*, bool> blurSent;
 	qsizetype shownSent = -2;
+	bool slidingSent = false;
 	QHash<QString, SettingEntry> settings;
 	QSet<QString> settingGroups;
 	bool touchpadWatched = false;

@@ -32,6 +32,7 @@
 #include "window_tracker.hpp"
 #include "output_names.hpp"
 #include "focus_shadow.hpp"
+#include "hypr_blur.hpp"
 
 namespace qs::windows {
 
@@ -117,6 +118,14 @@ void StateLink::refreshTiling(TrackedWindow* window) {
 	this->sendSet(window, fields);
 }
 
+void StateLink::refreshBlur(TrackedWindow* window) {
+	auto blur = HyprBlur::behind(window);
+	auto& sent = this->blurSent[window];
+	if (sent == blur) return;
+	sent = blur;
+	this->sendSet(window, {{QStringLiteral("blur"), blur}});
+}
+
 void StateLink::refreshAllTiling() {
 	for (auto* window: WindowTracker::instance()->windows()) this->refreshTiling(window);
 }
@@ -130,6 +139,12 @@ void StateLink::refreshSpecial() {
 		sent = special;
 		this->sendSet(window, {{QStringLiteral("special"), special}});
 	}
+}
+
+void StateLink::sendSliding(bool sliding) {
+	if (sliding == this->slidingSent) return;
+	this->slidingSent = sliding;
+	this->send({{QStringLiteral("t"), QStringLiteral("sliding")}, {QStringLiteral("on"), sliding}});
 }
 
 void StateLink::sendShown() {
@@ -262,6 +277,8 @@ void StateLink::sendAdd(TrackedWindow* window) {
 	auto tiling = tilingFields(window);
 	this->specialSent.insert(window, special);
 	this->tilingSent.insert(window, tiling);
+	auto blur = HyprBlur::behind(window);
+	this->blurSent.insert(window, blur);
 
 	QCborMap message {
 	    {QStringLiteral("t"), QStringLiteral("add")},
@@ -278,6 +295,7 @@ void StateLink::sendAdd(TrackedWindow* window) {
 	    {QStringLiteral("act"), window->activated()},
 	    {QStringLiteral("desk"), window->desktop()},
 	    {QStringLiteral("special"), special},
+	    {QStringLiteral("blur"), blur},
 	};
 	for (const auto& [key, value]: tiling) message.insert(key, value);
 	this->send(message);
@@ -313,6 +331,7 @@ void StateLink::watch(TrackedWindow* window) {
 
 	// clang-format off
 	QObject::connect(window, &TrackedWindow::titleChanged, this, property(QStringLiteral("title"), [](TrackedWindow* w) { return QCborValue(w->title()); }, false));
+	QObject::connect(window, &TrackedWindow::titleChanged, this, [this, window] { this->refreshBlur(window); });
 	QObject::connect(window, &TrackedWindow::appIdChanged, this, property(QStringLiteral("app"), [](TrackedWindow* w) { return QCborValue(w->appId()); }, false));
 	QObject::connect(window, &TrackedWindow::exePathChanged, this, property(QStringLiteral("exe"), [](TrackedWindow* w) { return QCborValue(w->exePath()); }, false));
 	QObject::connect(window, &TrackedWindow::pidChanged, this, property(QStringLiteral("pid"), [](TrackedWindow* w) { return QCborValue(w->pid()); }, false));
@@ -337,6 +356,9 @@ void StateLink::attach(Sink sink) {
 
 	if (first) {
 		FocusShadow::instance()->start();
+		QObject::connect(HyprBlur::instance(), &HyprBlur::changed, this, [this, tracker] {
+			for (auto* window: tracker->windows()) this->refreshBlur(window);
+		});
 		QObject::connect(tracker, &WindowTracker::windowAdded, this, [this](TrackedWindow* window) {
 			this->watch(window);
 			this->sendAdd(window);
@@ -344,6 +366,7 @@ void StateLink::attach(Sink sink) {
 		QObject::connect(tracker, &WindowTracker::windowRemoved, this, [this](TrackedWindow* window) {
 			this->tilingSent.remove(window);
 			this->specialSent.remove(window);
+			this->blurSent.remove(window);
 			QObject::disconnect(window, nullptr, this, nullptr);
 			this->send({{QStringLiteral("t"), QStringLiteral("remove")}, {QStringLiteral("w"), addressOf(window)}});
 		});

@@ -16,12 +16,15 @@ struct Api {
     void* updateOpacity = nullptr;
     void* setClip = nullptr;
     const void* borderVftable = nullptr;
+    HANDLE* ownerProcess = nullptr;
+    void* setOffset = nullptr;
 };
 
 bool supported();
 void configure(const Api& api);
 void update(void* topLevel, HWND hwnd, float radius);
 void alphaUpdated(void* topLevel);
+void offsetUpdated(void* topLevel);
 void forget(void* topLevel);
 void clear();
 

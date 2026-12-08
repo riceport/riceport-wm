@@ -1,5 +1,6 @@
 #include "desktop_slide.hpp"
 #include "thumbnail_alpha.hpp"
+#include "state_link.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -475,6 +476,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->stop.store(false);
 	this->settleRetries = 0;
 	this->worker = std::thread(&DesktopSlide::run, this);
+	StateLink::instance()->sendSliding(true);
 	return true;
 }
 
@@ -1503,6 +1505,7 @@ void DesktopSlide::finish() {
 	this->settledSent = false;
 	this->commitSent = false;
 	this->releaseBackdrop();
+	StateLink::instance()->sendSliding(false);
 	if (this->overlay == nullptr) return;
 	this->overlay = nullptr;
 	PanelStack::instance()->setCoverActive(false);

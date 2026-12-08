@@ -8,6 +8,7 @@
 #include <qvariant.h>
 
 #include "desktop_trimmer.hpp"
+#include "hypr_blur.hpp"
 #include "inactive_dim.hpp"
 #include "super_drag.hpp"
 #include "tiling.hpp"
@@ -110,6 +111,9 @@ QList<SettingEntry> settingEntries(const QString& group) {
 	if (group == QStringLiteral("tiling")) return tilingEntries();
 	if (group == QStringLiteral("superDrag")) return superDragEntries();
 	if (group == QStringLiteral("wm")) return windowManagerEntries();
+	if (group == QStringLiteral("blur")) {
+		return {{"blur.options", [] { return QVariant(HyprBlur::options()); }, {}, on(HyprBlur::instance(), &HyprBlur::changed)}};
+	}
 	if (group == QStringLiteral("support")) {
 		return {{"support.decorations", [] { return QVariant(DecorationManager::supported()); }, {}, {}}};
 	}

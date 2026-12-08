@@ -7,7 +7,7 @@
 namespace qs::windows::dwmclip {
 
 inline constexpr std::uint32_t MAGIC = 0x5250434c;
-inline constexpr std::uint32_t VERSION = 9;
+inline constexpr std::uint32_t VERSION = 11;
 inline constexpr wchar_t READY_EVENT[] = L"Local\\RiceportNativeDwmClip";
 
 inline constexpr DWORD FAIL_STAGE_MASK = 0xffff0000;
@@ -31,6 +31,8 @@ enum SymbolIndex : std::size_t {
     VisualSetOpacity,
     VisualUpdateOpacity,
     VisualProxySetClip,
+    TopLevelOffsetUpdated,
+    VisualSetOffset,
     FirstDataSymbol,
     DesktopManagerInstance = FirstDataSymbol,
     DwmInstanceLock,
@@ -54,6 +56,6 @@ struct Configuration {
     std::uint64_t readyEventHandle = 0;
 };
 
-static_assert(sizeof(Configuration) == 128);
+static_assert(sizeof(Configuration) == 136);
 
 } // namespace qs::windows::dwmclip

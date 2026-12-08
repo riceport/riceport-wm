@@ -315,7 +315,7 @@ int run(bool start, DWORD ownerPid) {
             log(error);
             return 11;
         }
-        Handle owner(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+        Handle owner(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_DUP_HANDLE,
                                  FALSE, ownerPid));
         if (!owner.value || WaitForSingleObject(owner.value, 0) != WAIT_TIMEOUT ||
             GetProcessId(owner.value) != ownerPid) {
@@ -332,7 +332,7 @@ int run(bool start, DWORD ownerPid) {
 
         HANDLE ownerRemote = nullptr;
         if (!DuplicateHandle(GetCurrentProcess(), owner.value, process.value,
-                             &ownerRemote, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                             &ownerRemote, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_DUP_HANDLE,
                              FALSE, 0)) {
             log(L"Cannot duplicate Riceport owner handle into DWM, Win32=" +
                 std::to_wstring(GetLastError()));

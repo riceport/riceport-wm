@@ -112,6 +112,8 @@ constexpr std::size_t SET_OPACITY_SLOT = 11;
 constexpr std::size_t UPDATE_OPACITY_SLOT = 18;
 
 using SetClipFn = HRESULT (*)(void*, void*);
+using SetOffsetFn = void (*)(void*, const POINT*);
+constexpr std::size_t VISUAL_OFFSET_OFFSET = 0x40;
 using SetOpacityFn = void (*)(void*, double);
 using UpdateOpacityFn = long (*)(void*);
 
@@ -125,6 +127,8 @@ struct Entry {
     winrt::com_ptr<InteropCompositionTarget> target;
     wuc::ContainerVisual root {nullptr};
     wuc::SpriteVisual sprite {nullptr};
+    HANDLE sharedSource = nullptr;
+    void* sharedVisual = nullptr;
     // A layered window's alpha is a group opacity on the whole CTopLevelWindow, which would leave
     // the backdrop brush nothing to sample. It is moved onto the border's other children (content
     // and border line) instead; these keep their own opacity in `original`.
@@ -279,6 +283,10 @@ IDCompositionDesktopDevice* interopDevice() {
 }
 
 void detach(Entry& entry) {
+    if (entry.sharedVisual && entry.udwmVisual)
+        reinterpret_cast<RemoveFn>(gApi.removeFromCollection)(collectionOf(entry.udwmVisual), entry.sharedVisual);
+    releaseVisual(entry.sharedVisual);
+    entry.sharedVisual = nullptr;
     if (entry.border && entry.udwmVisual)
         reinterpret_cast<RemoveFn>(gApi.removeFromCollection)(collectionOf(entry.border), entry.udwmVisual);
     releaseVisual(entry.udwmVisual);
@@ -288,10 +296,88 @@ void detach(Entry& entry) {
     entry.sprite = nullptr;
     entry.root = nullptr;
     entry.target = nullptr;
+    entry.sharedSource = nullptr;
 }
 
-bool attach(Entry& entry, void* border) {
+bool insert(Entry& entry, void* border, void* visual) {
     // Lower in a VisualCollection draws first: the backdrop goes before the border's first child.
+    const auto children = childrenOf(border);
+    if (!children.count || !children.items[0]) {
+        releaseVisual(visual);
+        return false;
+    }
+    static_cast<BYTE*>(visual)[VISUAL_PROPERTIES_OFFSET] |= NO_CLONE_FLAG;
+
+    auto* proxy = fieldOf(visual, VISUAL_PROXY_OFFSET);
+    if (!readable(proxy) ||
+        FAILED(reinterpret_cast<SetClipFn>(gApi.setClip)(proxy, fieldOf(border, BORDER_CLIP_OFFSET)))) {
+        releaseVisual(visual);
+        return false;
+    }
+    if (FAILED(reinterpret_cast<InsertRelativeFn>(gApi.insertRelative)(collectionOf(border), visual, children.items[0], false, true))) {
+        releaseVisual(visual);
+        return false;
+    }
+    entry.udwmVisual = visual;
+    entry.border = border;
+    return true;
+}
+
+bool attach(Entry& entry, void* border, bool brush = true);
+
+POINT offsetOf(const void* visual) {
+    return *reinterpret_cast<const POINT*>(static_cast<const BYTE*>(visual) + VISUAL_OFFSET_OFFSET);
+}
+
+bool borderOrigin(void* topLevel, void* border, POINT& origin) {
+    if (!udwmVisual(topLevel) || !udwmVisual(border)) return false;
+    origin = offsetOf(topLevel);
+    const auto children = childrenOf(topLevel);
+    for (UINT i = 0; i < children.count; ++i) {
+        auto* child = children.items[i];
+        if (child == border) break;
+        if (child && udwmVisual(child) && contains(child, border)) {
+            const auto between = offsetOf(child);
+            origin.x += between.x;
+            origin.y += between.y;
+            break;
+        }
+    }
+    const auto own = offsetOf(border);
+    origin.x += own.x;
+    origin.y += own.y;
+    return true;
+}
+
+void placeShared(Entry& entry, void* topLevel) {
+    if (!entry.sharedVisual || !entry.border || !gApi.setOffset) return;
+    POINT origin {};
+    if (!borderOrigin(topLevel, entry.border, origin)) return;
+    const POINT shift {GetSystemMetrics(SM_XVIRTUALSCREEN) - origin.x, GetSystemMetrics(SM_YVIRTUALSCREEN) - origin.y};
+    reinterpret_cast<SetOffsetFn>(gApi.setOffset)(entry.sharedVisual, &shift);
+}
+
+bool attachShared(Entry& entry, void* border, HANDLE remote) {
+    if (!gApi.ownerProcess || !*gApi.ownerProcess || !gApi.setOffset) return false;
+    if (!attach(entry, border, false)) return false;
+    HANDLE shared = nullptr;
+    if (!DuplicateHandle(*gApi.ownerProcess, remote, GetCurrentProcess(), &shared, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return false;
+    void* visual = nullptr;
+    const auto created = reinterpret_cast<CreateFromSharedHandleFn>(gApi.createFromSharedHandle)(shared, &visual);
+    CloseHandle(shared);
+    if (FAILED(created) || !visual) return false;
+    static_cast<BYTE*>(visual)[VISUAL_PROPERTIES_OFFSET] |= NO_CLONE_FLAG;
+    if (FAILED(reinterpret_cast<InsertRelativeFn>(gApi.insertRelative)(collectionOf(entry.udwmVisual), visual, nullptr, false, true))) {
+        releaseVisual(visual);
+        return false;
+    }
+    entry.sharedVisual = visual;
+    entry.sharedSource = remote;
+    return true;
+}
+
+bool attach(Entry& entry, void* border, bool brush) {
     const auto children = childrenOf(border);
     if (!children.count || !children.items[0]) return false;
     auto* device = interopDevice();
@@ -304,13 +390,15 @@ bool attach(Entry& entry, void* border) {
     entry.root = compositor.CreateContainerVisual();
     entry.root.Size({static_cast<float>(GetSystemMetrics(SM_CXVIRTUALSCREEN)),
                      static_cast<float>(GetSystemMetrics(SM_CYVIRTUALSCREEN))});
-    entry.sprite = compositor.CreateSpriteVisual();
-    entry.sprite.RelativeSizeAdjustment({1.0f, 1.0f});
-    if (!gBlurFactory) gBlurFactory = compositor.CreateEffectFactory(winrt::make<BlurEffect>());
-    auto brush = gBlurFactory.CreateBrush();
-    brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
-    entry.sprite.Brush(brush);
-    entry.root.Children().InsertAtBottom(entry.sprite);
+    if (brush) {
+        entry.sprite = compositor.CreateSpriteVisual();
+        entry.sprite.RelativeSizeAdjustment({1.0f, 1.0f});
+        if (!gBlurFactory) gBlurFactory = compositor.CreateEffectFactory(winrt::make<BlurEffect>());
+        auto blur = gBlurFactory.CreateBrush();
+        blur.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+        entry.sprite.Brush(blur);
+        entry.root.Children().InsertAtBottom(entry.sprite);
+    }
 
     if (FAILED(reinterpret_cast<CreateSharedResourceFn>(table[27])(
             device, __uuidof(InteropCompositionTarget), entry.target.put_void())))
@@ -327,22 +415,7 @@ bool attach(Entry& entry, void* border) {
     const auto created = reinterpret_cast<CreateFromSharedHandleFn>(gApi.createFromSharedHandle)(shared, &visual);
     CloseHandle(shared);
     if (FAILED(created) || !visual) return false;
-    static_cast<BYTE*>(visual)[VISUAL_PROPERTIES_OFFSET] |= NO_CLONE_FLAG;
-
-    // The border's own clip geometry: shared, not copied, so DWM reshapes both at once.
-    auto* proxy = fieldOf(visual, VISUAL_PROXY_OFFSET);
-    if (!readable(proxy) ||
-        FAILED(reinterpret_cast<SetClipFn>(gApi.setClip)(proxy, fieldOf(border, BORDER_CLIP_OFFSET)))) {
-        releaseVisual(visual);
-        return false;
-    }
-    if (FAILED(reinterpret_cast<InsertRelativeFn>(gApi.insertRelative)(collectionOf(border), visual, children.items[0], false, true))) {
-        releaseVisual(visual);
-        return false;
-    }
-    entry.udwmVisual = visual;
-    entry.border = border;
-    return true;
+    return insert(entry, border, visual);
 }
 
 } // namespace
@@ -370,6 +443,12 @@ void alphaUpdated(void* topLevel) {
     if (auto* device = interopDevice()) device->Commit();
 }
 
+void offsetUpdated(void* topLevel) {
+    auto found = gEntries.find(topLevel);
+    if (found == gEntries.end() || !found->second.sharedVisual) return;
+    placeShared(found->second, topLevel);
+}
+
 void update(void* topLevel, HWND hwnd, float) {
     if (!topLevel || !gApi.desktopManagerSlot) return;
     const bool wanted = hwnd && GetPropW(hwnd, L"qs.blur") != nullptr;
@@ -394,16 +473,18 @@ void update(void* topLevel, HWND hwnd, float) {
             entry.border = nullptr;
             entry.original.clear();
         }
-        if (entry.border != border) {
+        auto* source = static_cast<HANDLE>(GetPropW(hwnd, L"qs.xraysrc"));
+        if (entry.border != border || entry.sharedSource != source) {
             restore(entry, topLevel);
             detach(entry);
-            if (!attach(entry, border)) {
+            if (!(source ? attachShared(entry, border, source) : attach(entry, border))) {
                 detach(entry);
                 gEntries.erase(topLevel);
                 return;
             }
         }
         entry.hwnd = hwnd;
+        placeShared(entry, topLevel);
         distribute(entry, topLevel);
         if (auto* device = interopDevice()) device->Commit();
     } catch (...) {

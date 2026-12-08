@@ -231,6 +231,8 @@ BOOL CALLBACK symbolCallback(PSYMBOL_INFOW symbol, ULONG, void* context) {
         L"public: virtual void __cdecl CVisual::SetOpacity(double)",
         L"public: virtual long __cdecl CVisual::UpdateOpacity(void)",
         L"public: long __cdecl CVisualProxy::SetClip(class CBaseGeometryProxy *)",
+        L"public: void __cdecl CTopLevelWindow::OnOffsetUpdated(void)",
+        L"public: void __cdecl CVisual::SetOffset(struct tagPOINT const *)",
         L"private: static class CDesktopManager * CDesktopManager::s_pDesktopManagerInstance",
         L"public: static class CDwmCS CDesktopManager::s_csDwmInstance",
         L"const CWindowBorder::`vftable'"
