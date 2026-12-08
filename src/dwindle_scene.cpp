@@ -471,6 +471,12 @@ struct FloatingCopy {
 };
 
 struct Underlay {
+	// The blurred wallpaper the window shows at rest, drawn under the still copy.
+	Thumbnail blurSource;
+	ComPtr<IDCompositionVisual> blurContainer;
+	ComPtr<IDCompositionRectangleClip> blurClip;
+	ComPtr<IDCompositionVisual> blurVisual;
+	ComPtr<IDCompositionGaussianBlurEffect> blurEffect;
 	Thumbnail source;
 	QRect shown;
 	QRect crop;
@@ -606,6 +612,7 @@ private:
 	bool paintShade(Shade& shade);
 	void muteUnderlay(bool mute);
 	bool addUnderlay(const QList<DwindleTile>& plan);
+	void addUnderlayBlur(Underlay& under, HWND window, const QRect& visible, float radius);
 	[[nodiscard]] QList<HWND> floatingWindows(HWND cover) const;
 	void copyFloating(qint64 now, HWND cover, bool uncovering);
 	bool followFloating(HWND window, FloatingCopy& copy);
@@ -820,6 +827,7 @@ bool Scene::addUnderlay(const QList<DwindleTile>& plan) {
 		if (!this->addSource(under->source, hwnd, shown.translated(-bounds.topLeft()))) continue;
 		const auto visible = frame(hwnd);
 		const auto radius = windowRadius(hwnd);
+		this->addUnderlayBlur(*under, hwnd, visible, radius);
 		if (FAILED(under->source.visual->SetOffsetX(static_cast<float>(shown.x() - this->work.x())))
 		    || FAILED(under->source.visual->SetOffsetY(static_cast<float>(shown.y() - this->work.y())))
 		    || FAILED(this->root->AddVisual(under->source.visual.Get(), FALSE, nullptr))
@@ -845,6 +853,41 @@ bool Scene::addUnderlay(const QList<DwindleTile>& plan) {
 		this->underlay.emplace(hwnd, std::move(under));
 	}
 	return true;
+}
+
+void Scene::addUnderlayBlur(Underlay& under, HWND window, const QRect& visible, float radius) {
+	auto* tracked = WindowTracker::instance()->windowFor(window);
+	const auto blurred = GetPropW(window, L"qs.blur") != nullptr || HyprBlur::wanted(tracked);
+	if (!blurred || this->backdropWindow == nullptr) return;
+	const auto rect = visible.translated(-this->work.topLeft());
+	ComPtr<IDCompositionDevice3> device3;
+	if (FAILED(this->desktopDevice.As(&device3))
+	    || !this->addSource(under.blurSource, this->backdropWindow, this->backdropCrop)
+	    || FAILED(this->device->CreateVisual(under.blurContainer.GetAddressOf()))
+	    || FAILED(this->device->CreateRectangleClip(under.blurClip.GetAddressOf()))
+	    || FAILED(under.blurClip->SetLeft(static_cast<float>(rect.left())))
+	    || FAILED(under.blurClip->SetTop(static_cast<float>(rect.top())))
+	    || FAILED(under.blurClip->SetRight(static_cast<float>(rect.left() + rect.width())))
+	    || FAILED(under.blurClip->SetBottom(static_cast<float>(rect.top() + rect.height())))
+	    || FAILED(under.blurClip->SetTopLeftRadiusX(radius)) || FAILED(under.blurClip->SetTopLeftRadiusY(radius))
+	    || FAILED(under.blurClip->SetTopRightRadiusX(radius)) || FAILED(under.blurClip->SetTopRightRadiusY(radius))
+	    || FAILED(under.blurClip->SetBottomLeftRadiusX(radius)) || FAILED(under.blurClip->SetBottomLeftRadiusY(radius))
+	    || FAILED(under.blurClip->SetBottomRightRadiusX(radius)) || FAILED(under.blurClip->SetBottomRightRadiusY(radius))
+	    || FAILED(under.blurContainer->SetClip(under.blurClip.Get()))
+	    || FAILED(this->device->CreateVisual(under.blurVisual.GetAddressOf()))
+	    || FAILED(under.blurVisual->AddVisual(under.blurSource.visual.Get(), FALSE, nullptr))
+	    || FAILED(device3->CreateGaussianBlurEffect(under.blurEffect.GetAddressOf()))
+	    || FAILED(under.blurEffect->SetStandardDeviation(12.0f))
+	    || FAILED(under.blurEffect->SetBorderMode(D2D1_BORDER_MODE_HARD))
+	    || FAILED(under.blurVisual->SetEffect(under.blurEffect.Get()))
+	    || FAILED(under.blurContainer->AddVisual(under.blurVisual.Get(), FALSE, nullptr))
+	    || FAILED(this->root->AddVisual(under.blurContainer.Get(), FALSE, nullptr)))
+	{
+		qCDebug(logDwindleScene) << "Blur under still" << window << "unavailable";
+		under.blurContainer.Reset();
+		return;
+	}
+	qCDebug(logDwindleScene) << "Blur under still" << window;
 }
 
 ComPtr<IDCompositionSurface> Scene::upload(const QImage& image) {
@@ -1707,6 +1750,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			if (FAILED(this->root->RemoveVisual(it->second->source.visual.Get()))
 			    || FAILED(this->root->RemoveVisual(it->second->frame.Get())))
 				return false;
+			if (it->second->blurContainer != nullptr) this->root->RemoveVisual(it->second->blurContainer.Get());
 			it = this->underlay.erase(it);
 		}
 	}
