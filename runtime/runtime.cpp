@@ -251,7 +251,7 @@ QString windowsUser() { return qEnvironmentVariable("USERNAME"); }
 
 QHash<QString, QString> linuxVariables() {
 	static const QHash<QString, QString> variables = [] {
-		auto home = QDir::toNativeSeparators(QDir::homePath());
+		auto home = QDir::homePath();
 		auto appData = productRoot();
 		auto runtime = linuxRoot() + QStringLiteral("/run/user/1000");
 		QDir().mkpath(runtime);
@@ -265,16 +265,16 @@ QHash<QString, QString> linuxVariables() {
 			}
 		}
 		QHash<QString, QString> result {
-		    {QStringLiteral("RICEPORT_ROOT"), QDir::toNativeSeparators(linuxRoot())},
+		    {QStringLiteral("RICEPORT_ROOT"), linuxRoot()},
 		    {QStringLiteral("HOME"), home},
 		    {QStringLiteral("USER"), windowsUser()},
 		    {QStringLiteral("LOGNAME"), windowsUser()},
 		    {QStringLiteral("SHELL"), QStringLiteral("/usr/bin/bash")},
-		    {QStringLiteral("XDG_CONFIG_HOME"), QDir::toNativeSeparators(appData)},
-		    {QStringLiteral("XDG_STATE_HOME"), QDir::toNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("State")))},
-		    {QStringLiteral("XDG_CACHE_HOME"), QDir::toNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("cache")))},
-		    {QStringLiteral("XDG_DATA_HOME"), QDir::toNativeSeparators(productRoot() + QStringLiteral("/share"))},
-		    {QStringLiteral("XDG_RUNTIME_DIR"), QDir::toNativeSeparators(runtime)},
+		    {QStringLiteral("XDG_CONFIG_HOME"), QDir::fromNativeSeparators(appData)},
+		    {QStringLiteral("XDG_STATE_HOME"), QDir::fromNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("State")))},
+		    {QStringLiteral("XDG_CACHE_HOME"), QDir::fromNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("cache")))},
+		    {QStringLiteral("XDG_DATA_HOME"), QDir::fromNativeSeparators(productRoot() + QStringLiteral("/share"))},
+		    {QStringLiteral("XDG_RUNTIME_DIR"), QDir::fromNativeSeparators(runtime)},
 		    {QStringLiteral("XDG_CURRENT_DESKTOP"), QStringLiteral("Hyprland")},
 		    {QStringLiteral("XDG_SESSION_DESKTOP"), QStringLiteral("Hyprland")},
 		    {QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland")},

@@ -174,11 +174,11 @@ QHash<QString, QString> linuxProfilePaths(const QString& root, const QString& pr
 		if (!inside) junction(QDir(shells).filePath(shell.fileName()), shell.absoluteFilePath());
 	}
 
-	paths.insert(QStringLiteral("HOME"), QDir::toNativeSeparators(home.path()));
-	paths.insert(QStringLiteral("XDG_CONFIG_HOME"), QDir::toNativeSeparators(config));
-	paths.insert(QStringLiteral("XDG_STATE_HOME"), QDir::toNativeSeparators(state));
-	paths.insert(QStringLiteral("XDG_CACHE_HOME"), QDir::toNativeSeparators(cache));
-	paths.insert(QStringLiteral("XDG_DATA_HOME"), QDir::toNativeSeparators(data));
+	paths.insert(QStringLiteral("HOME"), QDir::fromNativeSeparators(home.path()));
+	paths.insert(QStringLiteral("XDG_CONFIG_HOME"), QDir::fromNativeSeparators(config));
+	paths.insert(QStringLiteral("XDG_STATE_HOME"), QDir::fromNativeSeparators(state));
+	paths.insert(QStringLiteral("XDG_CACHE_HOME"), QDir::fromNativeSeparators(cache));
+	paths.insert(QStringLiteral("XDG_DATA_HOME"), QDir::fromNativeSeparators(data));
 	return paths;
 }
 
