@@ -218,6 +218,8 @@ int runWindowManager(Hub& hub, const std::wstring& shellCommandLine, bool sessio
 	if (session) {
 		qs::windows::LuaConfig::instance()->setStartsShell(true);
 		link->loadHyprlandConfig();
+		// What GNOME's thumbnailer is on Linux: keeps the pictures' thumbnails ready for the dots.
+		bridge->spawn(QStringLiteral("exec riceport-thumbnailer"), qs::windows::LuaConfig::instance()->environment(), true);
 	}
 
 	if (!shellCommandLine.empty()) {
