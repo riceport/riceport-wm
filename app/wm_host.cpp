@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cwchar>
 #include <csignal>
+#include <deque>
 #include <cstdlib>
 #include <exception>
 #include <chrono>
@@ -19,6 +20,8 @@
 #include <qlogging.h>
 #include <qprocess.h>
 #include <qstring.h>
+#include <qtimer.h>
+#include <qwineventnotifier.h>
 
 #include "hub.hpp"
 #include "hypr_model.hpp"
@@ -31,6 +34,7 @@
 #include "util.hpp"
 
 #include <dbghelp.h>
+#include <tlhelp32.h>
 
 namespace riceport::wm {
 
@@ -100,6 +104,82 @@ public:
 private:
 	Send send;
 	Broadcast broadcast;
+};
+
+class SessionSentinel final: public QObject {
+public:
+	explicit SessionSentinel(HostBridge* bridge, QObject* parent): QObject(parent), bridge(bridge) {
+		this->finder.setInterval(500);
+		QObject::connect(&this->finder, &QTimer::timeout, this, &SessionSentinel::find);
+		this->start();
+	}
+
+	~SessionSentinel() override {
+		this->notifier.reset();
+		if (this->process != nullptr) CloseHandle(this->process);
+	}
+
+private:
+	void start() {
+		const auto now = GetTickCount64();
+		while (!this->starts.empty() && now - this->starts.front() > 60000) this->starts.pop_front();
+		if (this->starts.size() >= 5) {
+			qWarning() << "The Hyprland session sentinel keeps ending; not starting it again";
+			return;
+		}
+		this->starts.push_back(now);
+		this->bridge->spawn(QStringLiteral("exec Hyprland"), qs::windows::LuaConfig::instance()->environment(), true);
+		this->attempts = 0;
+		this->finder.start();
+	}
+
+	void find() {
+		if (++this->attempts > 20) {
+			this->finder.stop();
+			qWarning() << "The Hyprland session sentinel did not start";
+			return;
+		}
+		DWORD session = 0;
+		ProcessIdToSessionId(GetCurrentProcessId(), &session);
+		DWORD found = 0;
+		auto* snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		if (snapshot == INVALID_HANDLE_VALUE) return;
+		PROCESSENTRY32W entry {sizeof(entry)};
+		for (auto more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+			DWORD processSession = 0;
+			if (_wcsicmp(entry.szExeFile, L"Hyprland.exe") == 0 && ProcessIdToSessionId(entry.th32ProcessID, &processSession)
+			    && processSession == session)
+				found = entry.th32ProcessID;
+		}
+		CloseHandle(snapshot);
+		if (found == 0) return;
+		this->finder.stop();
+		this->process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, found);
+		if (this->process == nullptr) return;
+		this->notifier = std::make_unique<QWinEventNotifier>(this->process);
+		QObject::connect(this->notifier.get(), &QWinEventNotifier::activated, this, &SessionSentinel::ended);
+	}
+
+	void ended() {
+		this->notifier.reset();
+		DWORD code = 0;
+		GetExitCodeProcess(this->process, &code);
+		CloseHandle(this->process);
+		this->process = nullptr;
+		if (code == 128 + SIGINT || code == 128 + 9 || code == 128 + SIGTERM) {
+			qWarning() << "Hyprland was stopped (exit code" << code << "): signing out of Windows";
+			ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED);
+			return;
+		}
+		this->start();
+	}
+
+	HostBridge* bridge;
+	QTimer finder;
+	int attempts = 0;
+	HANDLE process = nullptr;
+	std::unique_ptr<QWinEventNotifier> notifier;
+	std::deque<ULONGLONG> starts;
 };
 
 std::atomic<bool> crashing = false; // NOLINT
@@ -220,6 +300,7 @@ int runWindowManager(Hub& hub, const std::wstring& shellCommandLine, bool sessio
 		link->loadHyprlandConfig();
 		// What GNOME's thumbnailer is on Linux: keeps the pictures' thumbnails ready for the dots.
 		bridge->spawn(QStringLiteral("exec riceport-thumbnailer"), qs::windows::LuaConfig::instance()->environment(), true);
+		new SessionSentinel(bridge, &app);
 	}
 
 	if (!shellCommandLine.empty()) {
