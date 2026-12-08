@@ -253,22 +253,6 @@ void StateLink::watchSettings(const QString& group) {
 		}
 	}
 
-	if (group == QStringLiteral("tiling")) {
-		QObject::connect(
-		    TilingManager::instance(),
-		    &TilingManager::fullscreenConflict,
-		    this,
-		    [this](const QString& appId, const QString& title, bool exclusive) {
-			    this->send({
-			        {QStringLiteral("t"), QStringLiteral("fullscreenConflict")},
-			        {QStringLiteral("app"), appId},
-			        {QStringLiteral("title"), title},
-			        {QStringLiteral("exclusive"), exclusive},
-			    });
-		    }
-		);
-	}
-
 	for (const auto& entry: entries) this->publishSetting(entry.key, false);
 }
 
@@ -506,12 +490,6 @@ void StateLink::handle(const QCborMap& command) {
 		PanelStack::instance()->setFullscreenAppActive(command.value(QStringLiteral("v")).toBool());
 	} else if (type == QStringLiteral("watchSettings")) {
 		this->watchSettings(command.value(QStringLiteral("g")).toString());
-	} else if (type == QStringLiteral("configure")) {
-		auto key = command.value(QStringLiteral("k")).toString();
-		auto found = this->settings.find(key);
-		if (found == this->settings.end() || !found->set) return;
-		found->set(command.value(QStringLiteral("v")).toVariant());
-		this->publishSetting(key, false);
 	} else if (type == QStringLiteral("relayout")) {
 		TilingManager::instance()->relayout();
 	} else if (type == QStringLiteral("expectBarSpace")) {

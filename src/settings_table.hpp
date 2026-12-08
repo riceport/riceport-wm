@@ -12,7 +12,6 @@ namespace qs::windows {
 struct SettingEntry {
 	QString key;
 	std::function<QVariant()> get;
-	std::function<void(const QVariant&)> set;
 	std::function<void(QObject* context, std::function<void()> changed)> watch;
 };
 
