@@ -653,6 +653,8 @@ private:
 	void keepBarAbove();
 	void hideFront();
 	bool showFront();
+	void syncHoldBlur();
+	void dropHoldBlur();
 	bool holdNow();
 	[[nodiscard]] HWND activeTile() const;
 	[[nodiscard]] HWND coveringHost() const;
@@ -676,6 +678,18 @@ private:
 	ComPtr<IDCompositionSurface> diagnosticColor;
 	ComPtr<IDCompositionVisual> handoffFrame;
 	Thumbnail backdrop;
+	// Held special window with xray: the blurred wallpaper, on top of the scene, right under it.
+	struct HoldBlur {
+		Thumbnail source;
+		ComPtr<IDCompositionVisual> container;
+		ComPtr<IDCompositionRectangleClip> clip;
+		ComPtr<IDCompositionVisual> blur;
+		ComPtr<IDCompositionGaussianBlurEffect> effect;
+		HWND window = nullptr;
+		QRect rect;
+		float radius = 0.0f;
+	};
+	std::unique_ptr<HoldBlur> holdBlur;
 	std::unique_ptr<Thumbnail> fullscreenBar;
 	ComPtr<IDCompositionEffectGroup> fullscreenBarFade;
 	std::map<HWND, std::unique_ptr<Underlay>> underlay;
@@ -1917,7 +1931,68 @@ void Scene::hideFront() {
 	if (SUCCEEDED(this->device->Commit())) this->hiddenFront = this->focused;
 }
 
+void Scene::syncHoldBlur() {
+	auto* window = this->focused;
+	const auto wanted = window != nullptr && this->dim != nullptr && this->backdropWindow != nullptr
+	                 && IsWindow(window) && IsWindowVisible(window)
+	                 && hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()
+	                 && (GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window));
+	if (!wanted) {
+		this->dropHoldBlur();
+		return;
+	}
+	if (this->holdBlur != nullptr && this->holdBlur->window != window) this->dropHoldBlur();
+	if (this->holdBlur == nullptr) {
+		auto blur = std::make_unique<HoldBlur>();
+		ComPtr<IDCompositionDevice3> device3;
+		if (FAILED(this->desktopDevice.As(&device3))
+		    || !this->addSource(blur->source, this->backdropWindow, this->backdropCrop)
+		    || FAILED(this->device->CreateVisual(blur->container.GetAddressOf()))
+		    || FAILED(this->device->CreateRectangleClip(blur->clip.GetAddressOf()))
+		    || FAILED(blur->container->SetClip(blur->clip.Get()))
+		    || FAILED(this->device->CreateVisual(blur->blur.GetAddressOf()))
+		    || FAILED(blur->blur->AddVisual(blur->source.visual.Get(), FALSE, nullptr))
+		    || FAILED(device3->CreateGaussianBlurEffect(blur->effect.GetAddressOf()))
+		    || FAILED(blur->effect->SetStandardDeviation(12.0f))
+		    || FAILED(blur->effect->SetBorderMode(D2D1_BORDER_MODE_HARD))
+		    || FAILED(blur->blur->SetEffect(blur->effect.Get()))
+		    || FAILED(blur->container->AddVisual(blur->blur.Get(), FALSE, nullptr))
+		    || FAILED(this->root->AddVisual(blur->container.Get(), FALSE, nullptr)))
+		{
+			qCDebug(logDwindleScene) << "Hold blur under" << window << "unavailable";
+			return;
+		}
+		blur->window = window;
+		this->holdBlur = std::move(blur);
+		qCDebug(logDwindleScene) << "Hold blur under" << window;
+	}
+	auto& blur = *this->holdBlur;
+	const auto rect = frame(window).translated(-this->work.topLeft());
+	const auto radius = windowRadius(window);
+	if (rect == blur.rect && radius == blur.radius) return;
+	blur.rect = rect;
+	blur.radius = radius;
+	auto& clip = *blur.clip.Get();
+	if (FAILED(clip.SetLeft(static_cast<float>(rect.left()))) || FAILED(clip.SetTop(static_cast<float>(rect.top())))
+	    || FAILED(clip.SetRight(static_cast<float>(rect.left() + rect.width())))
+	    || FAILED(clip.SetBottom(static_cast<float>(rect.top() + rect.height())))
+	    || FAILED(clip.SetTopLeftRadiusX(radius)) || FAILED(clip.SetTopLeftRadiusY(radius))
+	    || FAILED(clip.SetTopRightRadiusX(radius)) || FAILED(clip.SetTopRightRadiusY(radius))
+	    || FAILED(clip.SetBottomLeftRadiusX(radius)) || FAILED(clip.SetBottomLeftRadiusY(radius))
+	    || FAILED(clip.SetBottomRightRadiusX(radius)) || FAILED(clip.SetBottomRightRadiusY(radius)))
+		return;
+	this->device->Commit();
+}
+
+void Scene::dropHoldBlur() {
+	if (this->holdBlur == nullptr) return;
+	if (this->root != nullptr) this->root->RemoveVisual(this->holdBlur->container.Get());
+	this->holdBlur.reset();
+	if (this->device != nullptr) this->device->Commit();
+}
+
 bool Scene::showFront() {
+	this->dropHoldBlur();
 	auto* window = std::exchange(this->hiddenFront, nullptr);
 	auto found = this->tiles.find(window);
 	if (window == nullptr || found == this->tiles.end()) return true;
@@ -2416,6 +2491,7 @@ void Scene::settle() {
 			elevated::setWindowPos(this->host, this->focused, 0, 0, 0, 0, flags);
 		this->dropFloating();
 		this->hideFront();
+		this->syncHoldBlur();
 		this->sample.stop();
 		this->idle.start(250);
 		return;
@@ -2432,6 +2508,7 @@ void Scene::hide() {
 	}
 	this->idle.stop();
 	this->sample.stop();
+	this->dropHoldBlur();
 	this->focused = nullptr;
 	this->hiddenFront = nullptr;
 	this->coveredFloats.clear();
