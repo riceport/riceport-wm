@@ -61,6 +61,10 @@ private slots:
 		qputenv("RICEPORT_USER_FOLDERS", QDir::toNativeSeparators(folders.path()).toUtf8());
 		qputenv("RICEPORT_ROOT", QDir::toNativeSeparators(this->root.path()).toUtf8());
 		qputenv("LOCALAPPDATA", QDir::toNativeSeparators(this->local.path()).toUtf8());
+		QVERIFY(QDir(this->local.path()).mkpath(QStringLiteral("Roaming/vesktop")));
+		QVERIFY(QDir(this->local.path()).mkpath(QStringLiteral("Profile")));
+		qputenv("APPDATA", QDir::toNativeSeparators(this->local.filePath(QStringLiteral("Roaming"))).toUtf8());
+		qputenv("USERPROFILE", QDir::toNativeSeparators(this->local.filePath(QStringLiteral("Profile"))).toUtf8());
 		qputenv("USERNAME", "tester");
 		auto initial = QProcessEnvironment::systemEnvironment();
 		initial.remove(QStringLiteral("HOME"));
@@ -239,6 +243,29 @@ private slots:
 		QVERIFY(QFileInfo(link).isDir());
 		QVERIFY(QFileInfo::exists(link + QStringLiteral("/user/todo.json")));
 		QVERIFY(QFileInfo::exists(product.filePath(QStringLiteral("State/user/todo.json"))));
+	}
+
+	void installedAppsGetTheirThemeFoldersLinked() {
+		QTemporaryDir rootDir;
+		QTemporaryDir productDir;
+		rootDir.setAutoRemove(false);
+		productDir.setAutoRemove(false);
+		auto cleanup = qScopeGuard([&] { removeTemporaryTree(rootDir); removeTemporaryTree(productDir); });
+		const QDir home(rootDir.filePath(QStringLiteral("home/tester")));
+		QVERIFY(home.mkpath(QStringLiteral(".config/vesktop/themes")));
+		QFile old(home.filePath(QStringLiteral(".config/vesktop/themes/caelestia.theme.css")));
+		QVERIFY(old.open(QIODevice::WriteOnly));
+		old.write("linux");
+		old.close();
+
+		runtime::linuxProfilePaths(rootDir.path(), productDir.path(), {});
+		const auto link = home.filePath(QStringLiteral(".config/vesktop/themes"));
+		const auto windows = this->local.filePath(QStringLiteral("Roaming/vesktop/themes"));
+		QVERIFY(QFileInfo(link).isJunction());
+		QVERIFY(QFileInfo::exists(windows + QStringLiteral("/caelestia.theme.css")));
+		QVERIFY(QFileInfo::exists(link + QStringLiteral(".riceport-old/caelestia.theme.css")));
+		QVERIFY(!QFileInfo::exists(home.filePath(QStringLiteral(".config/Code"))));
+		QVERIFY(!QFileInfo::exists(this->local.filePath(QStringLiteral("Roaming/Zed"))));
 	}
 
 	void nativeProgramsGetTheWindowsHome() {

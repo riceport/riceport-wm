@@ -115,6 +115,45 @@ void adoptFolder(const QString& path, const QString& legacy) {
 	QDir().mkpath(path);
 }
 
+void linkAppFolder(const QString& path, const QString& target, const QString& installed) {
+	if (installed.isEmpty() || !QFileInfo(installed).isDir() || !QDir().mkpath(target)) return;
+	const QFileInfo existing(path);
+	if (existing.exists() && !isReparsePoint(path)) {
+		if (!existing.isDir()) return;
+		copyTree(path, target);
+		auto aside = path + QStringLiteral(".riceport-old");
+		for (auto n = 2; QFileInfo::exists(aside); ++n) aside = path + QStringLiteral(".riceport-old-%1").arg(n);
+		if (!QDir().rename(path, aside)) return;
+	}
+	junction(path, target);
+}
+
+void linkAppThemes(const QString& config, const QString& data) {
+	const auto roaming = QDir::fromNativeSeparators(qEnvironmentVariable("APPDATA"));
+	const auto local = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"));
+	const auto profile = QDir::fromNativeSeparators(qEnvironmentVariable("USERPROFILE"));
+	if (roaming.isEmpty() || local.isEmpty() || profile.isEmpty()) return;
+
+	for (const auto* client: {"Equicord", "Vencord", "BetterDiscord", "equibop", "vesktop", "legcord"}) {
+		const auto name = QString::fromLatin1(client);
+		linkAppFolder(config + u'/' + name + QStringLiteral("/themes"), roaming + u'/' + name + QStringLiteral("/themes"),
+		              roaming + u'/' + name);
+	}
+	for (const auto* editor: {"Code", "VSCodium", "Code - OSS", "Code - Insiders", "Cursor", "Antigravity", "Windsurf"}) {
+		const auto name = QString::fromLatin1(editor);
+		linkAppFolder(config + u'/' + name + QStringLiteral("/User"), roaming + u'/' + name + QStringLiteral("/User"),
+		              roaming + u'/' + name + QStringLiteral("/User"));
+	}
+	linkAppFolder(config + QStringLiteral("/spicetify/Themes/caelestia"),
+	              roaming + QStringLiteral("/spicetify/Themes/caelestia"), roaming + QStringLiteral("/spicetify"));
+	linkAppFolder(config + QStringLiteral("/zed/themes"), roaming + QStringLiteral("/Zed/themes"),
+	              roaming + QStringLiteral("/Zed"));
+	linkAppFolder(data + QStringLiteral("/warp-terminal/themes"), local + QStringLiteral("/warp/Warp/data/themes"),
+	              local + QStringLiteral("/warp/Warp"));
+	linkAppFolder(config + QStringLiteral("/cava"), profile + QStringLiteral("/.config/cava"),
+	              profile + QStringLiteral("/.config/cava"));
+}
+
 QString userDirsFile(const QHash<QString, QString>& dirs) {
 	QString text;
 	for (auto it = dirs.cbegin(); it != dirs.cend(); ++it) {
@@ -166,6 +205,7 @@ QHash<QString, QString> linuxProfilePaths(const QString& root, const QString& pr
 	adoptFolder(state + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("State")));
 	adoptFolder(cache + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("cache")));
 	adoptFolder(config + QStringLiteral("/illogical-impulse"), QDir(product).filePath(QStringLiteral("illogical-impulse")));
+	linkAppThemes(QDir::fromNativeSeparators(config), QDir::fromNativeSeparators(data));
 
 	if (!configPath.isEmpty()) {
 		const QFileInfo shell(QFileInfo(configPath).absolutePath());
