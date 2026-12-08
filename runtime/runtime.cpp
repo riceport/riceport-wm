@@ -280,7 +280,6 @@ QHash<QString, QString> linuxVariables() {
 		    {QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland")},
 		    {QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("wayland-1")},
 		    {QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE"), QStringLiteral("riceport")},
-		    {QStringLiteral("MSYS"), QStringLiteral("noglob")},
 		};
 		const auto venv = QStringLiteral("/riceport/python-venv");
 		if (QFileInfo::exists(linuxRoot() + venv + QStringLiteral("/bin/activate"))) {
@@ -425,6 +424,17 @@ void resolveCommand(QString& program, QStringList& arguments, const QProcessEnvi
 	program = resolved;
 }
 
+namespace {
+
+QString msysArgument(const QString& argument) {
+	auto escaped = argument;
+	escaped.replace(QStringLiteral("\\"), QStringLiteral("\\\\"));
+	escaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
+	return u'"' + escaped + u'"';
+}
+
+} // namespace
+
 void prepareCommand(QProcess& process, QString& program, QStringList& arguments) {
 	auto env = process.processEnvironment();
 	resolveCommand(program, arguments, env);
@@ -432,6 +442,12 @@ void prepareCommand(QProcess& process, QString& program, QStringList& arguments)
 	const auto inside = [&resolved](const QString& dir) {
 		return resolved.startsWith(QDir::cleanPath(dir) + u'/', Qt::CaseInsensitive);
 	};
+	if (inside(linuxRoot() + QStringLiteral("/usr"))) {
+		QStringList quoted;
+		for (const auto& argument: arguments) quoted.append(msysArgument(argument));
+		process.setNativeArguments(quoted.join(u' '));
+		arguments.clear();
+	}
 	if (!QFileInfo(program).isAbsolute() || inside(linuxRoot()) || inside(QCoreApplication::applicationDirPath())) return;
 	const auto initial = initialEnvironment();
 	for (const auto& name: {QStringLiteral("HOME"), QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("XDG_STATE_HOME"),
@@ -511,6 +527,7 @@ void prepareShellCommand(QProcess& process, const QString& command, const QHash<
 bool spawn(const QProcess& process, bool session) {
 	auto commandLine = quoteArgument(QDir::toNativeSeparators(process.program()));
 	for (const auto& argument: process.arguments()) commandLine += ' ' + quoteArgument(argument);
+	if (!process.nativeArguments().isEmpty()) commandLine += ' ' + process.nativeArguments();
 	std::wstring environment;
 	for (const auto& entry: process.processEnvironment().toStringList()) environment += entry.toStdWString() + L'\0';
 	environment += L'\0';

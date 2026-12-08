@@ -260,6 +260,16 @@ private slots:
 		QCOMPARE(process.processEnvironment().value(QStringLiteral("HOME")), runtime::environmentValue(QStringLiteral("HOME")));
 	}
 
+	void msysProgramsGetTheirArgumentsQuoted() {
+		QProcess process;
+		process.setProcessEnvironment(runtime::linuxEnvironment(runtime::initialEnvironment()));
+		QString program = this->root.filePath(QStringLiteral("usr/bin/curl.exe"));
+		QStringList arguments {QStringLiteral("-w"), QStringLiteral("a\\n%{x}"), QStringLiteral("say \"hi\""), QString()};
+		runtime::prepareCommand(process, program, arguments);
+		QVERIFY(arguments.isEmpty());
+		QCOMPARE(process.nativeArguments(), QStringLiteral("\"-w\" \"a\\\\n%{x}\" \"say \\\"hi\\\"\" \"\""));
+	}
+
 	void cleanupTestCase() {
 		QVERIFY(removeTemporaryTree(this->root));
 		QVERIFY(removeTemporaryTree(this->local));
