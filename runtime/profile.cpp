@@ -128,7 +128,7 @@ void linkAppFolder(const QString& path, const QString& target, const QString& in
 	junction(path, target);
 }
 
-void linkAppThemes(const QString& config, const QString& data) {
+void linkAppThemes(const QString& config, const QString& state, const QString& data) {
 	const auto roaming = QDir::fromNativeSeparators(qEnvironmentVariable("APPDATA"));
 	const auto local = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA"));
 	const auto profile = QDir::fromNativeSeparators(qEnvironmentVariable("USERPROFILE"));
@@ -152,6 +152,10 @@ void linkAppThemes(const QString& config, const QString& data) {
 	              local + QStringLiteral("/warp/Warp"));
 	linkAppFolder(config + QStringLiteral("/cava"), profile + QStringLiteral("/.config/cava"),
 	              profile + QStringLiteral("/.config/cava"));
+	for (const auto* editor: {"Code", "VSCodium"}) {
+		linkAppFolder(profile + QStringLiteral("/.local/state/caelestia"), state + QStringLiteral("/caelestia"),
+		              roaming + u'/' + QString::fromLatin1(editor) + QStringLiteral("/User"));
+	}
 }
 
 QString userDirsFile(const QHash<QString, QString>& dirs) {
@@ -205,7 +209,7 @@ QHash<QString, QString> linuxProfilePaths(const QString& root, const QString& pr
 	adoptFolder(state + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("State")));
 	adoptFolder(cache + QStringLiteral("/quickshell"), QDir(product).filePath(QStringLiteral("cache")));
 	adoptFolder(config + QStringLiteral("/illogical-impulse"), QDir(product).filePath(QStringLiteral("illogical-impulse")));
-	linkAppThemes(QDir::fromNativeSeparators(config), QDir::fromNativeSeparators(data));
+	linkAppThemes(QDir::fromNativeSeparators(config), QDir::fromNativeSeparators(state), QDir::fromNativeSeparators(data));
 
 	if (!configPath.isEmpty()) {
 		const QFileInfo shell(QFileInfo(configPath).absolutePath());
