@@ -56,6 +56,41 @@ namespace qs::windows {
 namespace {
 Q_LOGGING_CATEGORY(logTracker, "quickshell.windows.tracker", QtWarningMsg);
 
+std::wstring ownDirectory() {
+	std::wstring path(MAX_PATH, L'\0');
+	for (;;) {
+		const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+		if (length == 0) return {};
+		if (length < path.size()) {
+			path.resize(length);
+			break;
+		}
+		path.resize(path.size() * 2);
+	}
+	return path.substr(0, path.find_last_of(L"\\/") + 1);
+}
+
+bool isRiceportToolWindow(HWND hwnd) {
+	static const auto directory = ownDirectory();
+	static std::unordered_map<DWORD, bool> known;
+	DWORD pid = 0;
+	GetWindowThreadProcessId(hwnd, &pid);
+	if (pid == 0 || directory.empty()) return false;
+	if (auto found = known.find(pid); found != known.end()) return found->second;
+	if (known.size() >= 256) known.clear();
+	auto* process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (process == nullptr) return known[pid] = false;
+	std::wstring path(MAX_PATH, L'\0');
+	auto length = static_cast<DWORD>(path.size());
+	const auto ok = QueryFullProcessImageNameW(process, 0, path.data(), &length);
+	CloseHandle(process);
+	if (!ok) return known[pid] = false;
+	path.resize(length);
+	return known[pid] = path.size() > directory.size()
+	                 && _wcsnicmp(path.c_str(), directory.c_str(), directory.size()) == 0
+	                 && path.find_first_of(L"\\/", directory.size()) == std::wstring::npos;
+}
+
 constexpr auto EVENT_WINDOW_CLASS = L"QuickshellWindowTrackerEvents";
 constexpr UINT WM_QS_WINEVENTS = WM_APP + 1;
 constexpr int MOVING_FLUSH_MS = 50;
@@ -1199,7 +1234,8 @@ void WindowTracker::updateActive() {
 	}
 
 	auto* window = this->byHwnd.value(foreground);
-	if (window == nullptr && isOwnProcessWindow(foreground) && !this->isEligible(foreground)) {
+	if (window == nullptr && (isOwnProcessWindow(foreground) || isRiceportToolWindow(foreground))
+	    && !this->isEligible(foreground)) {
 		if (this->mActive != nullptr && !isShown(this->mActive->hwnd())) this->setActive(nullptr);
 		return;
 	}
