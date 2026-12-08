@@ -280,6 +280,7 @@ QHash<QString, QString> linuxVariables() {
 		    {QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland")},
 		    {QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("wayland-1")},
 		    {QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE"), QStringLiteral("riceport")},
+		    {QStringLiteral("MSYS"), QStringLiteral("noglob")},
 		};
 		const auto venv = QStringLiteral("/riceport/python-venv");
 		if (QFileInfo::exists(linuxRoot() + venv + QStringLiteral("/bin/activate"))) {
