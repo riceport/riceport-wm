@@ -388,6 +388,8 @@ struct Mirror {
 	Thumbnail source;
 	ComPtr<IDCompositionVisual> container;
 	ComPtr<IDCompositionRectangleClip> clip;
+	// Follows its window's tile fade, so the blur loses the window as the window itself fades out.
+	ComPtr<IDCompositionEffectGroup> fade;
 };
 
 struct Tile: AnimatedFrame {
@@ -631,6 +633,8 @@ private:
 	bool addBlur(Tile& tile, HWND window);
 	Mirror* mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created);
 	bool animateMirror(Mirror& mirror, const Tile& source);
+	bool fadeMirror(Mirror& mirror, const Tile& source);
+	void fadeMirrors();
 	void syncMirrors(Tile& tile);
 	void pruneMirrors();
 	void underlayMirror(Tile& owner, HWND window, const Underlay& under);
@@ -1124,6 +1128,33 @@ bool Scene::animateMirror(Mirror& mirror, const Tile& source) {
 	    && this->animate(from.height(), to.height(), start, [&mirror](auto value) { return mirror.clip->SetBottom(value); });
 }
 
+// The same opacity animation the source tile's fade got in update(): same values, start time and curve.
+bool Scene::fadeMirror(Mirror& mirror, const Tile& source) {
+	if (mirror.container == nullptr) return false;
+	if (mirror.fade == nullptr
+	    && (FAILED(this->device->CreateEffectGroup(mirror.fade.GetAddressOf()))
+	        || FAILED(mirror.container->SetEffect(mirror.fade.Get()))))
+	{
+		mirror.fade.Reset();
+		return false;
+	}
+	qCDebug(logDwindleScene) << "  mirror of" << mirror.window << "fades" << source.opacityFrom << "->"
+	                         << source.opacityTarget << "start" << source.opacityStart;
+	if (source.opacityStart == 0) return SUCCEEDED(mirror.fade->SetOpacity(source.opacityTarget));
+	return this->animate(source.opacityFrom, source.opacityTarget, source.opacityStart, [&mirror](auto value) {
+		return mirror.fade->SetOpacity(value);
+	});
+}
+
+void Scene::fadeMirrors() {
+	for (auto& [owner, tile]: this->tiles) {
+		for (auto& mirror: tile->mirrors) {
+			auto source = this->tiles.find(mirror->window);
+			if (source != this->tiles.end()) this->fadeMirror(*mirror, *source->second);
+		}
+	}
+}
+
 // A mirror only belongs in a blur while its window is still below the blurred tile: drop the
 // ones of windows raised above it or gone, or they stay behind as frozen copies.
 void Scene::pruneMirrors() {
@@ -1163,13 +1194,19 @@ void Scene::syncMirrors(Tile& tile) {
 	bool created = false;
 	for (auto& [hwnd, other]: this->tiles) {
 		if (other.get() == &tile || other->blurVisual == nullptr || other->order <= tile.order) continue;
-		if (auto* mirror = this->mirrorIn(*other, window, tile, created)) this->animateMirror(*mirror, tile);
+		if (auto* mirror = this->mirrorIn(*other, window, tile, created)) {
+			this->animateMirror(*mirror, tile);
+			if (created) this->fadeMirror(*mirror, tile);
+		}
 	}
 	if (tile.blurVisual == nullptr) return;
 	for (auto& [hwnd, other]: this->tiles) {
 		if (other.get() == &tile || other->order >= tile.order || other->target.isEmpty()) continue;
 		auto* mirror = this->mirrorIn(tile, hwnd, *other, created);
-		if (mirror != nullptr && created) this->animateMirror(*mirror, *other);
+		if (mirror != nullptr && created) {
+			this->animateMirror(*mirror, *other);
+			this->fadeMirror(*mirror, *other);
+		}
 		qCDebug(logDwindleScene) << "  mirror of" << hwnd << "in blur of" << window
 		                         << (mirror ? (created ? "created" : "kept") : "failed");
 	}
@@ -1806,6 +1843,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		tile->opacityTarget = target;
 		tile->opacityStart = start;
 	}
+	this->fadeMirrors();
 	if (diagnosticsEnabled()) {
 		for (const auto& placement: plan) {
 			auto& tile = *this->tiles.at(placement.window);
