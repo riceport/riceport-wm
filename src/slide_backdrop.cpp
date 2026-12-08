@@ -75,8 +75,10 @@ struct SlideBackdrop::Impl {
 		ComPtr<IDCompositionRectangleClip> clip;
 		ComPtr<IDCompositionVisual2> inner;
 		ComPtr<IDCompositionGaussianBlurEffect> blur;
+		ComPtr<IDCompositionEffectGroup> fade;
 		std::vector<Copy> copies;
 		QRect rect;
+		float opacity = 1.0f;
 		bool shown = false;
 	};
 	std::map<HWND, Blurred> blurred;
@@ -117,6 +119,9 @@ struct SlideBackdrop::Impl {
 		               && SUCCEEDED(entry.clip->SetLeft(0.0f)) && SUCCEEDED(entry.clip->SetTop(0.0f))
 		               && SUCCEEDED(entry.clip->SetRight(0.0f)) && SUCCEEDED(entry.clip->SetBottom(0.0f))
 		               && SUCCEEDED(entry.container->SetClip(entry.clip.Get()))
+		               && SUCCEEDED(this->device->CreateEffectGroup(entry.fade.GetAddressOf()))
+		               && SUCCEEDED(entry.fade->SetOpacity(1.0f))
+		               && SUCCEEDED(entry.container->SetEffect(entry.fade.Get()))
 		               && SUCCEEDED(this->device->CreateVisual(entry.inner.GetAddressOf()))
 		               && SUCCEEDED(device3->CreateGaussianBlurEffect(entry.blur.GetAddressOf()))
 		               && SUCCEEDED(entry.blur->SetStandardDeviation(BlurDeviation))
@@ -254,7 +259,11 @@ void SlideBackdrop::setBlurs(const std::vector<Blur>& blurs) {
 	}
 	for (const auto& blur: blurs) {
 		auto* entry = impl.blurredFor(this->host, blur.window);
-		if (entry == nullptr || (entry->shown && entry->rect == blur.rect)) continue;
+		if (entry == nullptr || (entry->shown && entry->rect == blur.rect && entry->opacity == blur.opacity)) continue;
+		if (entry->opacity != blur.opacity) {
+			entry->fade->SetOpacity(blur.opacity);
+			entry->opacity = blur.opacity;
+		}
 		entry->clip->SetLeft(static_cast<float>(blur.rect.left()));
 		entry->clip->SetTop(static_cast<float>(blur.rect.top()));
 		entry->clip->SetRight(static_cast<float>(blur.rect.left() + blur.rect.width()));

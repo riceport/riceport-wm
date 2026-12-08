@@ -26,6 +26,7 @@
 #include <qtimer.h>
 
 #include "dwindle_scene_geometry.hpp"
+#include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
 #include "panel_stack.hpp"
@@ -1063,7 +1064,9 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 }
 
 bool Scene::addBlur(Tile& tile, HWND window) {
-	if (GetPropW(window, L"qs.blur") == nullptr || this->backdropWindow == nullptr) return false;
+	// Windows whose blur another layer draws at rest (special windows over their xray patch) keep it here.
+	const auto blurred = GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window);
+	if (!blurred || this->backdropWindow == nullptr) return false;
 	ComPtr<IDCompositionDevice3> device3;
 	if (FAILED(this->desktopDevice.As(&device3))
 	    || !this->addSource(tile.blurSource, this->backdropWindow, this->backdropCrop)

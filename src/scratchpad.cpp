@@ -19,6 +19,7 @@
 #include "thumbnail_alpha.hpp"
 #include "dispatcher.hpp"
 #include "dwindle_scene.hpp"
+#include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "lua_config.hpp"
 #include "panel_stack.hpp"
@@ -464,10 +465,7 @@ bool Scratchpad::handle(ScratchpadEvent event) {
 		this->showXrayPatch();
 		this->order();
 		break;
-	case ScratchpadPhase::Leaving:
-		this->hideXrayPatch();
-		this->leave();
-		break;
+	case ScratchpadPhase::Leaving: this->leave(); break;
 	case ScratchpadPhase::Hidden: this->finishHide(); break;
 	}
 	return true;
@@ -498,6 +496,7 @@ void Scratchpad::enter() {
 	this->shownAt = GetTickCount64();
 	auto* focus = this->focusCandidate();
 	this->showDim();
+	this->showXrayPatch();
 	this->slide(true);
 	if (focus != nullptr) forceForegroundWindow(focus);
 	if (TilingManager::active() == nullptr) this->handle(ScratchpadEvent::Settled);
@@ -592,6 +591,7 @@ void Scratchpad::showXrayPatch() {
 	if (!this->xrayPatch.ready() && !this->xrayPatch.create(monitor, SlideBackdrop::wallpaperSources(monitor), false))
 		return;
 	this->followXrayPatch();
+	this->markXrayBlurred();
 	ShowWindow(this->xrayPatch.window(), SW_SHOWNOACTIVATE);
 	if (!this->xrayTimer.isActive()) {
 		this->xrayTimer.setInterval(16);
@@ -600,8 +600,31 @@ void Scratchpad::showXrayPatch() {
 	}
 }
 
+void Scratchpad::markXrayBlurred() {
+	QSet<HWND> blurred;
+	auto* tracker = WindowTracker::instance();
+	for (const auto& entry: this->entries) {
+		if (IsWindow(entry.hwnd) && HyprBlur::wanted(tracker->windowFor(entry.hwnd))) blurred.insert(entry.hwnd);
+	}
+	QSet<HWND> previous;
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		previous = std::exchange(this->xrayBlurred, blurred);
+	}
+	auto* blur = HyprBlur::instance();
+	for (auto* hwnd: previous)
+		if (!blurred.contains(hwnd)) blur->setDrawnElsewhere(hwnd, false);
+	for (auto* hwnd: blurred) blur->setDrawnElsewhere(hwnd, true);
+}
+
 void Scratchpad::hideXrayPatch() {
 	this->xrayTimer.stop();
+	QSet<HWND> previous;
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		previous = std::exchange(this->xrayBlurred, {});
+	}
+	for (auto* hwnd: previous) HyprBlur::instance()->setDrawnElsewhere(hwnd, false);
 	if (!this->xrayPatch.ready()) return;
 	this->xrayPatch.setBlurs({});
 	this->xrayPatch.hide();
@@ -610,11 +633,18 @@ void Scratchpad::hideXrayPatch() {
 }
 
 void Scratchpad::followXrayPatch() {
-	if (!this->xrayPatch.ready()) return;
+	// While the special slides, layoutCover() places the patches on the moving copies instead.
+	if (!this->xrayPatch.ready() || this->phase != ScratchpadPhase::Shown) return;
+	this->markXrayBlurred();
+	QSet<HWND> blurred;
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		blurred = this->xrayBlurred;
+	}
 	const auto origin = monitorRects(this->mMonitor).monitor.topLeft();
 	std::vector<SlideBackdrop::Blur> blurs;
 	for (const auto& entry: this->entries) {
-		if (!IsWindowVisible(entry.hwnd) || IsIconic(entry.hwnd) || GetPropW(entry.hwnd, L"qs.blur") == nullptr) continue;
+		if (!IsWindowVisible(entry.hwnd) || IsIconic(entry.hwnd) || !blurred.contains(entry.hwnd)) continue;
 		RECT bounds {};
 		if (FAILED(DwmGetWindowAttribute(entry.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) continue;
 		blurs.push_back({.window = entry.hwnd,
@@ -876,7 +906,19 @@ void Scratchpad::placeCover() {
 	if (this->cover != nullptr) PanelStack::instance()->applyLayers(this->layerChain());
 }
 
-void Scratchpad::layoutCover(QPointF offset, float alpha) { layoutThumbs(this->coverThumbs, this->coverOrigin, offset, alpha); }
+void Scratchpad::layoutCover(QPointF offset, float alpha) {
+	layoutThumbs(this->coverThumbs, this->coverOrigin, offset, alpha);
+	if (!this->xrayPatch.ready()) return;
+	// The blurred wallpaper under each sliding copy, fading in and out with it.
+	const auto origin = monitorRects(this->mMonitor).monitor.topLeft();
+	const QPoint shift(static_cast<int>(std::lround(offset.x())), static_cast<int>(std::lround(offset.y())));
+	std::vector<SlideBackdrop::Blur> blurs;
+	for (const auto& thumb: this->coverThumbs) {
+		if (!this->xrayBlurred.contains(thumb.hwnd)) continue;
+		blurs.push_back({.window = thumb.hwnd, .rect = thumb.frame.translated(-origin).translated(shift), .opacity = alpha});
+	}
+	this->xrayPatch.setBlurs(blurs);
+}
 
 HyprWorkspaceMotion Scratchpad::specialMotion(bool in, double& ms, HyprBezier& curve) const {
 	const auto& tree = LuaConfig::instance()->animations();
@@ -1079,6 +1121,7 @@ void Scratchpad::closeCover() {
 }
 
 void Scratchpad::finishHide() {
+	this->hideXrayPatch();
 	this->slideGeneration++;
 	this->rememberFloating();
 	this->closeCover();

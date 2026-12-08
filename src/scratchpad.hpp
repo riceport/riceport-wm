@@ -146,9 +146,13 @@ private:
 	// draws behind them takes in the wallpaper, not the windows of the workspace below.
 	SlideBackdrop xrayPatch;
 	QTimer xrayTimer;
+	// The special windows given a patch (their blur is drawn by it, not by DWM). Read by the slide
+	// thread, so under slideMutex.
+	QSet<HWND> xrayBlurred;
 	void showXrayPatch();
 	void hideXrayPatch();
 	void followXrayPatch();
+	void markXrayBlurred();
 	QSet<HWND> lifted;
 	int orderRetries = 0;
 	struct CoverThumb {

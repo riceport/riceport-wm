@@ -51,6 +51,18 @@ bool HyprBlur::behind(TrackedWindow* window) {
 	return !hyprRuleEnabled(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("no_blur")));
 }
 
+bool HyprBlur::wanted(TrackedWindow* window) {
+	return window != nullptr && hypr::optionValue(QStringLiteral("decoration:blur:enabled")).toBool()
+	    && !window->fullscreen() && HyprBlur::behind(window);
+}
+
+void HyprBlur::setDrawnElsewhere(HWND hwnd, bool elsewhere) {
+	if (elsewhere == this->elsewhere.contains(hwnd)) return;
+	if (elsewhere) this->elsewhere.insert(hwnd);
+	else this->elsewhere.remove(hwnd);
+	if (auto* tracker = WindowTracker::instance()) this->sync(tracker->windowFor(hwnd));
+}
+
 void HyprBlur::notifyChanged() {
 	if (this->pending) return;
 	this->pending = true;
@@ -85,8 +97,7 @@ void HyprBlur::sync(TrackedWindow* window) {
 	if (window == nullptr) return;
 	auto* hwnd = window->hwnd();
 	if (!IsWindow(hwnd) || (isOwnProcessWindow(hwnd) && !isShellAppWindow(hwnd))) return;
-	const auto enabled = hypr::optionValue(QStringLiteral("decoration:blur:enabled")).toBool();
-	const auto wanted = enabled && !window->fullscreen() && HyprBlur::behind(window);
+	const auto wanted = HyprBlur::wanted(window) && !this->elsewhere.contains(hwnd);
 	const auto marked = GetPropW(hwnd, L"qs.blur") != nullptr;
 	if (wanted == marked) return;
 	if (wanted) {

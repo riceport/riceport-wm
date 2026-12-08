@@ -34,6 +34,7 @@ public:
 	struct Blur {
 		HWND window = nullptr;
 		QRect rect;
+		float opacity = 1.0f;
 	};
 	void setBlurs(const std::vector<Blur>& blurs);
 
