@@ -16,6 +16,7 @@
 #include <qtypes.h>
 
 #include "desktop_slide.hpp"
+#include "thumbnail_alpha.hpp"
 #include "dispatcher.hpp"
 #include "dwindle_scene.hpp"
 #include "hypr_options.hpp"
@@ -867,7 +868,8 @@ void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, QP
 		auto dest = thumb.frame.translated(-origin).translated(shiftX, shift);
 		props.rcDestination =
 		    {dest.left(), dest.top(), dest.left() + dest.width(), dest.top() + dest.height()};
-		props.opacity = static_cast<BYTE>(std::clamp(std::lround(DecorationManager::opacityOf(thumb.hwnd).now() * alpha * 255), 0L, 255L));
+		// The window already carries its layered alpha into the thumbnail.
+		props.opacity = thumbnailOpacity(thumb.hwnd, DecorationManager::opacityOf(thumb.hwnd).now() * alpha, 0);
 		props.fVisible = TRUE;
 		props.fSourceClientAreaOnly = FALSE;
 		DwmUpdateThumbnailProperties(thumb.thumbnail, &props);
