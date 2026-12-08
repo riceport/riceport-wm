@@ -26,6 +26,7 @@
 #include <qtimer.h>
 
 #include "dwindle_scene_geometry.hpp"
+#include "hypr_options.hpp"
 #include "inactive_dim.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -1186,6 +1187,8 @@ void Scene::syncMirrors(Tile& tile) {
 	for (auto& [hwnd, other]: this->tiles)
 		if (other.get() == &tile) window = hwnd;
 	if (window == nullptr) return;
+	// decoration:blur:xray = true: the blur only sees the wallpaper, never the windows behind.
+	if (hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()) return;
 	if (logDwindleScene().isDebugEnabled()) {
 		QStringList tiles;
 		for (auto& [hwnd, other]: this->tiles)
