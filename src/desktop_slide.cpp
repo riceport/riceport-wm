@@ -456,8 +456,10 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->carryPanels();
 	this->layoutThumbs(0);
 	this->layoutSpecial();
-	this->slideBackdrop.show(this->overlay);
+	// The cover first: it already looks like the screen. The backdrop
+	// shown first could get a frame of its own, the wallpaper alone.
 	ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
+	this->slideBackdrop.show(this->overlay);
 	InactiveDim::instance()->stepAside();
 	DwmFlush();
 	if (this->panelsCarried) {
