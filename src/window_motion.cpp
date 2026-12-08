@@ -12,6 +12,7 @@
 #include <qtimer.h>
 
 #include "desktop_slide.hpp"
+#include "thumbnail_alpha.hpp"
 
 namespace qs::windows {
 
@@ -530,7 +531,8 @@ void WindowMotion::layout(Entry& entry, double progress) {
 	};
 	props.rcDestination =
 	    {dest.left(), dest.top(), dest.left() + dest.width(), dest.top() + dest.height()};
-	props.opacity = static_cast<BYTE>(std::clamp(std::lround(opacity), 0L, 255L));
+	// The live window already carries its layered alpha into the thumbnail.
+	props.opacity = thumbnailOpacity(entry.hwnd, opacity / 255.0, 0);
 	props.fVisible = TRUE;
 	props.fSourceClientAreaOnly = FALSE;
 	if (entry.live && !entry.overlay) props.fVisible = FALSE;
@@ -543,7 +545,7 @@ void WindowMotion::layout(Entry& entry, double progress) {
 		auto off = entry.holdOffset;
 		hold.rcSource = {off.x(), off.y(), off.x() + entry.holdSize.width(), off.y() + entry.holdSize.height()};
 		hold.rcDestination = props.rcDestination;
-		hold.opacity = props.opacity;
+		hold.opacity = static_cast<BYTE>(std::clamp(std::lround(opacity), 0L, 255L));
 		if (!entry.waiting && since > 0 && std::abs(frame.width() - entry.to.width()) <= 2
 		    && std::abs(frame.height() - entry.to.height()) <= 2)
 		{
