@@ -456,6 +456,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->carryPanels();
 	this->layoutThumbs(0);
 	this->layoutSpecial();
+	this->slideBackdrop.show(this->overlay);
 	ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
 	InactiveDim::instance()->stepAside();
 	DwmFlush();
@@ -576,7 +577,8 @@ bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& w
 	this->liveMonitor = monitor;
 	this->liveBackdropSources = backdrops;
 	this->liveWarmPending = true;
-	for (auto* source: backdrops) addBackdrop(this->liveOverlay, source, monitor);
+	if (!this->slideBackdrop.create(monitor, backdrops))
+		for (auto* source: backdrops) addBackdrop(this->liveOverlay, source, monitor);
 	return true;
 }
 
@@ -622,6 +624,7 @@ void DesktopSlide::warmLiveThumbs() {
 void DesktopSlide::clearLiveOverlay() {
 	if (this->liveOverlay != nullptr) DestroyWindow(this->liveOverlay);
 	this->liveOverlay = nullptr;
+	this->slideBackdrop.destroy();
 	this->liveMonitor = {};
 	this->liveBackdropSources.clear();
 	this->liveThumbnails.clear();
@@ -1381,9 +1384,16 @@ void DesktopSlide::placeUnderPanels() {
 		SetWindowPos(this->overlay, PanelStack::instance()->cornerStackingAnchor(), 0, 0, 0, 0, flags);
 		qCInfo(logSlide) << "A window was over the cover; raised the cover";
 	}
+	this->slideBackdrop.placeUnder(this->overlay);
 }
 
 void DesktopSlide::prepareBackdrop() {
+	if (this->slideBackdrop.ready()) {
+		// The wallpaper is drawn by the window under the cover: the cover itself stays clear.
+		SetLayeredWindowAttributes(this->overlay, RGB(0, 0, 0), 255, LWA_COLORKEY);
+		InvalidateRect(this->overlay, nullptr, TRUE);
+		return;
+	}
 	auto* screen = GetDC(nullptr);
 	auto width = this->monitor.width();
 	auto height = this->monitor.height();
@@ -1461,6 +1471,7 @@ void DesktopSlide::finish() {
 	}
 	if (this->overlay != nullptr) {
 		ShowWindow(this->overlay, SW_HIDE);
+		this->slideBackdrop.hide();
 		this->overlay = nullptr;
 		InactiveDim::instance()->comeBack();
 		this->overlay = this->liveOverlay;

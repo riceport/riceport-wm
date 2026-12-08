@@ -20,6 +20,7 @@
 
 #include "hypr_animations.hpp"
 #include "inactive_dim.hpp"
+#include "slide_backdrop.hpp"
 
 namespace qs::windows {
 
@@ -124,6 +125,8 @@ private:
 
 	HWND overlay = nullptr;
 	HWND liveOverlay = nullptr;
+	// The wallpaper, right under the cover; while it exists the cover only holds the windows.
+	SlideBackdrop slideBackdrop;
 	QRect liveMonitor;
 	QList<HWND> liveBackdropSources;
 	QHash<HWND, HTHUMBNAIL> liveThumbnails;
