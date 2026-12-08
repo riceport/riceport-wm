@@ -252,6 +252,7 @@ DecorationManager::BorderMode DecorationManager::borderMode() const {
 
 DWORD DecorationManager::cornerPreference() const {
 	if (this->mCorners == QStringLiteral("windows")) return DWMWCP_DEFAULT;
+	if (this->mCornerRadius == 0) return DWMWCP_DONOTROUND;
 	return DWMWCP_ROUND;
 }
 
