@@ -18,7 +18,11 @@ public:
 	SlideBackdrop& operator=(const SlideBackdrop&) = delete;
 
 	// Live copies of `sources` (the wallpaper windows) over `monitor`. False: nothing was made.
-	bool create(const QRect& monitor, const QList<HWND>& sources);
+	// Without `sharp`, only the blurred copies under windows are drawn and the rest stays clear.
+	bool create(const QRect& monitor, const QList<HWND>& sources, bool sharp = true);
+	// The windows that draw the wallpaper over `monitor`, bottom first.
+	[[nodiscard]] static QList<HWND> wallpaperSources(const QRect& monitor);
+	[[nodiscard]] HWND window() const { return this->host; }
 	void destroy();
 	[[nodiscard]] bool ready() const { return this->host != nullptr; }
 	void placeUnder(HWND cover) const;

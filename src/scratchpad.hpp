@@ -25,6 +25,7 @@
 
 #include "inactive_dim.hpp"
 #include "scratchpad_phase.hpp"
+#include "slide_backdrop.hpp"
 
 namespace qs::windows {
 
@@ -141,6 +142,13 @@ private:
 	int dimTarget = 0;
 	QTimer dimTimer;
 	QTimer orderTimer;
+	// decoration:blur:xray: the blurred wallpaper right under the special windows, so the blur DWM
+	// draws behind them takes in the wallpaper, not the windows of the workspace below.
+	SlideBackdrop xrayPatch;
+	QTimer xrayTimer;
+	void showXrayPatch();
+	void hideXrayPatch();
+	void followXrayPatch();
 	QSet<HWND> lifted;
 	int orderRetries = 0;
 	struct CoverThumb {

@@ -460,8 +460,14 @@ bool Scratchpad::handle(ScratchpadEvent event) {
 	switch (to) {
 	case ScratchpadPhase::Preparing: this->prepare(); break;
 	case ScratchpadPhase::Entering: this->enter(); break;
-	case ScratchpadPhase::Shown: this->order(); break;
-	case ScratchpadPhase::Leaving: this->leave(); break;
+	case ScratchpadPhase::Shown:
+		this->showXrayPatch();
+		this->order();
+		break;
+	case ScratchpadPhase::Leaving:
+		this->hideXrayPatch();
+		this->leave();
+		break;
 	case ScratchpadPhase::Hidden: this->finishHide(); break;
 	}
 	return true;
@@ -575,8 +581,47 @@ QList<HWND> Scratchpad::layerChain() const {
 		windows.insert(held ? windows.indexOf(covering) + 1 : 0, host);
 	}
 	if (this->cover != nullptr) windows.prepend(this->cover);
+	if (this->xrayPatch.ready() && IsWindowVisible(this->xrayPatch.window())) windows.append(this->xrayPatch.window());
 	if (this->dim != nullptr && IsWindowVisible(this->dim)) windows.append(this->dim);
 	return windows;
+}
+
+void Scratchpad::showXrayPatch() {
+	if (!hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()) return;
+	const auto monitor = monitorRects(this->mMonitor).monitor;
+	if (!this->xrayPatch.ready() && !this->xrayPatch.create(monitor, SlideBackdrop::wallpaperSources(monitor), false))
+		return;
+	this->followXrayPatch();
+	ShowWindow(this->xrayPatch.window(), SW_SHOWNOACTIVATE);
+	if (!this->xrayTimer.isActive()) {
+		this->xrayTimer.setInterval(16);
+		QObject::connect(&this->xrayTimer, &QTimer::timeout, this, &Scratchpad::followXrayPatch, Qt::UniqueConnection);
+		this->xrayTimer.start();
+	}
+}
+
+void Scratchpad::hideXrayPatch() {
+	this->xrayTimer.stop();
+	if (!this->xrayPatch.ready()) return;
+	this->xrayPatch.setBlurs({});
+	this->xrayPatch.hide();
+	// Rebuilt on the next opening: the monitor or the wallpaper may differ then.
+	this->xrayPatch.destroy();
+}
+
+void Scratchpad::followXrayPatch() {
+	if (!this->xrayPatch.ready()) return;
+	const auto origin = monitorRects(this->mMonitor).monitor.topLeft();
+	std::vector<SlideBackdrop::Blur> blurs;
+	for (const auto& entry: this->entries) {
+		if (!IsWindowVisible(entry.hwnd) || IsIconic(entry.hwnd) || GetPropW(entry.hwnd, L"qs.blur") == nullptr) continue;
+		RECT bounds {};
+		if (FAILED(DwmGetWindowAttribute(entry.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) continue;
+		blurs.push_back({.window = entry.hwnd,
+		                 .rect = QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
+		                             .translated(-origin)});
+	}
+	this->xrayPatch.setBlurs(blurs);
 }
 
 void Scratchpad::order() {

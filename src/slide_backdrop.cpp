@@ -13,6 +13,7 @@
 #include <qloggingcategory.h>
 
 #include "dwindle_scene.hpp"
+#include "util.hpp"
 
 namespace qs::windows {
 
@@ -136,7 +137,19 @@ struct SlideBackdrop::Impl {
 
 SlideBackdrop::~SlideBackdrop() { this->destroy(); }
 
-bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources) {
+QList<HWND> SlideBackdrop::wallpaperSources(const QRect& monitor) {
+	QList<HWND> sources;
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		if (!IsWindowVisible(hwnd) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) continue;
+		DWORD pid = 0;
+		GetWindowThreadProcessId(hwnd, &pid);
+		if (!isRiceportProcess(pid) && hwnd != GetShellWindow()) continue;
+		if (rectOf(hwnd).contains(monitor)) sources.prepend(hwnd);
+	}
+	return sources;
+}
+
+bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources, bool sharp) {
 	this->destroy();
 	if (sources.isEmpty()) return false;
 
@@ -172,7 +185,7 @@ bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources) {
 	         && SUCCEEDED(impl.target->SetRoot(impl.root.Get()));
 	// Bottom first, as the slide's cover stacked them.
 	for (auto* source: sources) {
-		if (!made) break;
+		if (!made || !sharp) break;
 		const auto shown = rectOf(source);
 		DWM_THUMBNAIL_PROPERTIES props {};
 		props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | CompositionThumbnail;
