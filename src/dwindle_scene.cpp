@@ -2503,6 +2503,8 @@ void takeBackKept(HMONITOR monitor) {
 
 float DwindleScene::cornerRadius(HWND window) { return windowRadius(window); }
 
+float DwindleScene::cornerRadiusOf(HWND hwnd) { return windowRadius(hwnd); }
+
 bool DwindleScene::enabled() {
 	static const auto enabled = !qEnvironmentVariableIsSet("II_DWINDLE_SCENE") || qEnvironmentVariableIntValue("II_DWINDLE_SCENE") != 0;
 	return enabled;

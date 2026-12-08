@@ -1135,6 +1135,19 @@ void DesktopSlide::layoutThumbs(double camera) {
 			if (opacity >= 0) thumb.opacity = opacity;
 		}
 	}
+	if (this->slideBackdrop.ready()) {
+		// The wallpaper stays put while the windows slide: only each blur's clip follows its window.
+		std::vector<SlideBackdrop::Blur> blurs;
+		for (const auto& thumb: this->thumbs) {
+			if (thumb.desktop < 0 || thumb.window == nullptr || thumb.fullscreen) continue;
+			if (GetPropW(thumb.window, L"qs.blur") == nullptr) continue;
+			const auto shift = this->leftOf(thumb.desktop, camera);
+			if (!shift.has_value()) continue;
+			const auto rect = thumb.rect.translated(static_cast<int>(std::lround(*shift)), 0);
+			if (rect.intersects(viewport)) blurs.push_back({.window = thumb.window, .rect = rect});
+		}
+		this->slideBackdrop.setBlurs(blurs);
+	}
 }
 
 void DesktopSlide::previewFocus(qsizetype to) {
@@ -1472,6 +1485,7 @@ void DesktopSlide::finish() {
 	if (this->overlay != nullptr) {
 		ShowWindow(this->overlay, SW_HIDE);
 		this->slideBackdrop.hide();
+		this->slideBackdrop.setBlurs({});
 		this->overlay = nullptr;
 		InactiveDim::instance()->comeBack();
 		this->overlay = this->liveOverlay;

@@ -1,5 +1,8 @@
 #include "slide_backdrop.hpp"
 
+#include <algorithm>
+#include <map>
+#include <mutex>
 #include <vector>
 
 #include <d3d11.h>
@@ -8,6 +11,8 @@
 #include <wrl/client.h>
 
 #include <qloggingcategory.h>
+
+#include "dwindle_scene.hpp"
 
 namespace qs::windows {
 
@@ -21,6 +26,8 @@ constexpr auto HostClass = L"Riceport.SlideBackdrop";
 constexpr WORD SharedThumbnailOrdinal = 147;
 constexpr DWORD SharedThumbnailKind = 2;
 constexpr DWORD CompositionThumbnail = 0x04000000;
+// The scene's blur (dwindle_scene.cpp addBlur): same deviation, same border mode.
+constexpr float BlurDeviation = 12.0f;
 using CreateThumbnailVisual = HRESULT(WINAPI*)(HWND, HWND, DWORD, DWM_THUMBNAIL_PROPERTIES*, void*, void**, HTHUMBNAIL*);
 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -58,6 +65,73 @@ struct SlideBackdrop::Impl {
 		HTHUMBNAIL handle = nullptr;
 	};
 	std::vector<Copy> copies;
+
+	std::mutex mutex;
+	QRect monitor;
+	QList<HWND> sources;
+	struct Blurred {
+		ComPtr<IDCompositionVisual2> container;
+		ComPtr<IDCompositionRectangleClip> clip;
+		ComPtr<IDCompositionVisual2> inner;
+		ComPtr<IDCompositionGaussianBlurEffect> blur;
+		std::vector<Copy> copies;
+		QRect rect;
+		bool shown = false;
+	};
+	std::map<HWND, Blurred> blurred;
+
+	bool copySources(HWND host, IDCompositionVisual2* parent, std::vector<Copy>& into) const {
+		for (auto* source: this->sources) {
+			const auto shown = rectOf(source);
+			DWM_THUMBNAIL_PROPERTIES props {};
+			props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | CompositionThumbnail;
+			props.fVisible = TRUE;
+			props.opacity = 255;
+			props.rcSource = {0, 0, shown.width(), shown.height()};
+			props.rcDestination = {0, 0, shown.width(), shown.height()};
+			Copy copy;
+			const auto made = SUCCEEDED(createThumbnail(host, source, this->device.Get(), &props, copy.visual.GetAddressOf(), &copy.handle))
+			               && copy.visual != nullptr
+			               && SUCCEEDED(copy.visual->SetOffsetX(static_cast<float>(shown.x() - this->monitor.x())))
+			               && SUCCEEDED(copy.visual->SetOffsetY(static_cast<float>(shown.y() - this->monitor.y())))
+			               && SUCCEEDED(parent->AddVisual(copy.visual.Get(), FALSE, nullptr));
+			if (copy.handle != nullptr || copy.visual != nullptr) into.push_back(std::move(copy));
+			if (!made) return false;
+		}
+		return true;
+	}
+
+	Blurred* blurredFor(HWND host, HWND window) {
+		if (auto found = this->blurred.find(window); found != this->blurred.end()) return &found->second;
+		ComPtr<IDCompositionDevice3> device3;
+		Blurred entry;
+		const auto radius = DwindleScene::cornerRadiusOf(window);
+		const auto made = SUCCEEDED(this->device.As(&device3))
+		               && SUCCEEDED(this->device->CreateVisual(entry.container.GetAddressOf()))
+		               && SUCCEEDED(this->device->CreateRectangleClip(entry.clip.GetAddressOf()))
+		               && SUCCEEDED(entry.clip->SetTopLeftRadiusX(radius)) && SUCCEEDED(entry.clip->SetTopLeftRadiusY(radius))
+		               && SUCCEEDED(entry.clip->SetTopRightRadiusX(radius)) && SUCCEEDED(entry.clip->SetTopRightRadiusY(radius))
+		               && SUCCEEDED(entry.clip->SetBottomLeftRadiusX(radius)) && SUCCEEDED(entry.clip->SetBottomLeftRadiusY(radius))
+		               && SUCCEEDED(entry.clip->SetBottomRightRadiusX(radius)) && SUCCEEDED(entry.clip->SetBottomRightRadiusY(radius))
+		               && SUCCEEDED(entry.clip->SetLeft(0.0f)) && SUCCEEDED(entry.clip->SetTop(0.0f))
+		               && SUCCEEDED(entry.clip->SetRight(0.0f)) && SUCCEEDED(entry.clip->SetBottom(0.0f))
+		               && SUCCEEDED(entry.container->SetClip(entry.clip.Get()))
+		               && SUCCEEDED(this->device->CreateVisual(entry.inner.GetAddressOf()))
+		               && SUCCEEDED(device3->CreateGaussianBlurEffect(entry.blur.GetAddressOf()))
+		               && SUCCEEDED(entry.blur->SetStandardDeviation(BlurDeviation))
+		               && SUCCEEDED(entry.blur->SetBorderMode(D2D1_BORDER_MODE_HARD))
+		               && SUCCEEDED(entry.inner->SetEffect(entry.blur.Get()))
+		               && this->copySources(host, entry.inner.Get(), entry.copies)
+		               && SUCCEEDED(entry.container->AddVisual(entry.inner.Get(), FALSE, nullptr))
+		               && SUCCEEDED(this->root->AddVisual(entry.container.Get(), FALSE, nullptr));
+		if (!made) {
+			for (auto& copy: entry.copies)
+				if (copy.handle != nullptr) DwmUnregisterThumbnail(copy.handle);
+			qCWarning(logSlideBackdrop) << "No blur under" << window << "during the slide";
+			return nullptr;
+		}
+		return &this->blurred.emplace(window, std::move(entry)).first->second;
+	}
 };
 
 SlideBackdrop::~SlideBackdrop() { this->destroy(); }
@@ -85,6 +159,8 @@ bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources) {
 
 	this->impl = new Impl();
 	auto& impl = *this->impl;
+	impl.monitor = monitor;
+	impl.sources = sources;
 	ComPtr<ID3D11Device> d3d;
 	ComPtr<IDXGIDevice> dxgi;
 	auto made = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -125,6 +201,9 @@ void SlideBackdrop::destroy() {
 	if (this->impl != nullptr) {
 		for (auto& copy: this->impl->copies)
 			if (copy.handle != nullptr) DwmUnregisterThumbnail(copy.handle);
+		for (auto& [window, entry]: this->impl->blurred)
+			for (auto& copy: entry.copies)
+				if (copy.handle != nullptr) DwmUnregisterThumbnail(copy.handle);
 		delete this->impl;
 		this->impl = nullptr;
 	}
@@ -142,6 +221,36 @@ void SlideBackdrop::show(HWND cover) const {
 	this->placeUnder(cover);
 	ShowWindow(this->host, SW_SHOWNOACTIVATE);
 	this->placeUnder(cover);
+}
+
+void SlideBackdrop::setBlurs(const std::vector<Blur>& blurs) {
+	if (this->impl == nullptr || this->host == nullptr) return;
+	auto& impl = *this->impl;
+	auto lock = std::lock_guard(impl.mutex);
+	bool changed = false;
+	for (auto& [window, entry]: impl.blurred) {
+		const auto wanted = std::ranges::any_of(blurs, [window](const Blur& blur) { return blur.window == window; });
+		if (wanted || !entry.shown) continue;
+		entry.clip->SetRight(0.0f);
+		entry.clip->SetBottom(0.0f);
+		entry.clip->SetLeft(0.0f);
+		entry.clip->SetTop(0.0f);
+		entry.shown = false;
+		entry.rect = {};
+		changed = true;
+	}
+	for (const auto& blur: blurs) {
+		auto* entry = impl.blurredFor(this->host, blur.window);
+		if (entry == nullptr || (entry->shown && entry->rect == blur.rect)) continue;
+		entry->clip->SetLeft(static_cast<float>(blur.rect.left()));
+		entry->clip->SetTop(static_cast<float>(blur.rect.top()));
+		entry->clip->SetRight(static_cast<float>(blur.rect.left() + blur.rect.width()));
+		entry->clip->SetBottom(static_cast<float>(blur.rect.top() + blur.rect.height()));
+		entry->rect = blur.rect;
+		entry->shown = true;
+		changed = true;
+	}
+	if (changed) impl.device->Commit();
 }
 
 void SlideBackdrop::hide() const {

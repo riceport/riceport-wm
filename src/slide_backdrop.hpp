@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include <qlist.h>
 #include <qrect.h>
 #include <qt_windows.h>
@@ -22,6 +24,14 @@ public:
 	void placeUnder(HWND cover) const;
 	void show(HWND cover) const;
 	void hide() const;
+
+	// A blurred copy of the wallpaper under each of these windows, clipped to its shape at `rect`
+	// (in the cover's coordinates); windows left out lose theirs. Callable from the slide's thread.
+	struct Blur {
+		HWND window = nullptr;
+		QRect rect;
+	};
+	void setBlurs(const std::vector<Blur>& blurs);
 
 private:
 	struct Impl;
