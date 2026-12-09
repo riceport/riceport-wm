@@ -538,18 +538,22 @@ bool spawn(const QProcess& process, bool session) {
 	const auto directory = QDir::toNativeSeparators(process.workingDirectory()).toStdWString();
 
 	SECURITY_ATTRIBUTES inheritable {sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-	HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
-	                         OPEN_EXISTING, 0, nullptr);
+	const auto openNul = [&inheritable] {
+		return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+		                   OPEN_EXISTING, 0, nullptr);
+	};
+	HANDLE standard[3] = {openNul(), openNul(), openNul()};
+	const auto haveNul = std::ranges::none_of(standard, [](HANDLE h) { return h == INVALID_HANDLE_VALUE; });
 	std::vector<char> attributeBuffer;
 	LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
-	if (nul != INVALID_HANDLE_VALUE) {
+	if (haveNul) {
 		SIZE_T size = 0;
 		InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
 		attributeBuffer.resize(size);
 		attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBuffer.data());
 		if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size)) {
 			attributes = nullptr;
-		} else if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &nul, sizeof(nul),
+		} else if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, standard, sizeof(standard),
 		                                      nullptr, nullptr))
 		{
 			DeleteProcThreadAttributeList(attributes);
@@ -561,9 +565,9 @@ bool spawn(const QProcess& process, bool session) {
 	startup.StartupInfo.cb = attributes ? sizeof(startup) : sizeof(STARTUPINFOW);
 	if (attributes) {
 		startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-		startup.StartupInfo.hStdInput = nul;
-		startup.StartupInfo.hStdOutput = nul;
-		startup.StartupInfo.hStdError = nul;
+		startup.StartupInfo.hStdInput = standard[0];
+		startup.StartupInfo.hStdOutput = standard[1];
+		startup.StartupInfo.hStdError = standard[2];
 		startup.lpAttributeList = attributes;
 	}
 	PROCESS_INFORMATION info {};
@@ -573,7 +577,9 @@ bool spawn(const QProcess& process, bool session) {
 	                                    environment.data(), directory.empty() ? nullptr : directory.c_str(),
 	                                    &startup.StartupInfo, &info);
 	if (attributes) DeleteProcThreadAttributeList(attributes);
-	if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+	for (auto* handle: standard) {
+		if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+	}
 	if (!created) return false;
 	if (auto* job = session ? sessionJob() : nullptr) AssignProcessToJobObject(job, info.hProcess);
 	ResumeThread(info.hThread);
