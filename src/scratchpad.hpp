@@ -39,6 +39,7 @@ public:
 	Q_DISABLE_COPY_MOVE(Scratchpad);
 
 	[[nodiscard]] bool shown() const { return this->phase != ScratchpadPhase::Hidden; }
+	[[nodiscard]] bool announced() const { return this->shown() && this->phase != ScratchpadPhase::Leaving; }
 	[[nodiscard]] bool moving() const {
 		return this->shown() && this->phase != ScratchpadPhase::Shown;
 	}
@@ -69,6 +70,7 @@ public:
 
 signals:
 	void shownChanged();
+	void announcedChanged();
 	void membershipChanged();
 
 private:

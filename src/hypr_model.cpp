@@ -163,10 +163,10 @@ HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish
 		this->publishEvent("scratchpad", "");
 		this->syncVisibleWorkspaces(true);
 	});
-	QObject::connect(scratchpad, &Scratchpad::shownChanged, this, [this, scratchpad] {
+	QObject::connect(scratchpad, &Scratchpad::announcedChanged, this, [this, scratchpad] {
 		this->syncVisibleWorkspaces(true);
 		const auto name = this->monitorName(this->mFocusedMonitor);
-		if (scratchpad->shown()) {
+		if (scratchpad->announced()) {
 			const auto special = QByteArray("special:") + scratchpad->activeName().toUtf8();
 			this->publishEvent("activespecial", special + "," + name);
 			this->publishEvent("activespecialv2", special + "," + special + "," + name);
@@ -367,7 +367,7 @@ QJsonObject HyprModel::monitor(QScreen* screen) const {
 		};
 	}
 	auto* scratchpad = Scratchpad::instance();
-	const auto special = scratchpad->shown() && scratchpad->monitor() == monitorForScreen(screen);
+	const auto special = scratchpad->announced() && scratchpad->monitor() == monitorForScreen(screen);
 	const auto active = this->focusedWorkspace();
 	return {
 	    {"id", static_cast<int>(QGuiApplication::screens().indexOf(screen))},
@@ -516,7 +516,7 @@ void HyprModel::syncVisibleWorkspaces(bool announce) {
 		const auto id = this->workspaceOf(window);
 		if ((id >= 1 && id <= this->names.size()) || id <= SPECIAL_ID) now.insert(id);
 	}
-	if (auto* scratchpad = Scratchpad::instance(); scratchpad->shown()) now.insert(scratchpad->idFor(scratchpad->activeName()));
+	if (auto* scratchpad = Scratchpad::instance(); scratchpad->announced()) now.insert(scratchpad->idFor(scratchpad->activeName()));
 	if (now == this->visible) return;
 	const auto before = std::exchange(this->visible, now);
 	if (!announce) return;

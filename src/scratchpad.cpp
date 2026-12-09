@@ -454,6 +454,7 @@ bool Scratchpad::handle(ScratchpadEvent event) {
 	auto from = this->phase;
 	auto to = nextPhase(from, event);
 	if (to == from) return false;
+	const auto wasAnnounced = this->announced();
 	this->phase = to;
 	qCDebug(logScratchpad) << "Special goes from" << static_cast<int>(from) << "to"
 	                       << static_cast<int>(to);
@@ -468,6 +469,7 @@ bool Scratchpad::handle(ScratchpadEvent event) {
 	case ScratchpadPhase::Leaving: this->leave(); break;
 	case ScratchpadPhase::Hidden: this->finishHide(); break;
 	}
+	if (this->announced() != wasAnnounced) emit this->announcedChanged();
 	return true;
 }
 
