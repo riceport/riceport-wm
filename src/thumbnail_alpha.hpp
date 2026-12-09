@@ -16,11 +16,8 @@ inline BYTE layeredWindowAlpha(HWND hwnd) {
 	return alpha;
 }
 
-// DWM already applies a layered window's alpha to its thumbnails
-// (CSecondaryWindowRepresentation::UpdateAlpha), so a thumbnail shown at `wanted` opacity only
-// needs the part the window does not carry yet.
 inline BYTE thumbnailOpacity(HWND hwnd, double wanted, long minimum = 26) {
-	const auto carried = layeredWindowAlpha(hwnd);
+	const auto carried = GetPropW(hwnd, L"qs.blur") != nullptr ? layeredWindowAlpha(hwnd) : BYTE {255};
 	const double target = std::clamp(wanted, 0.0, 1.0) * 255.0;
 	const double extra = carried == 0 ? target : target * 255.0 / carried;
 	return static_cast<BYTE>(std::clamp(std::lround(extra), minimum, 255L));
