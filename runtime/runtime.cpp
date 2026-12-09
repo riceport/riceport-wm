@@ -297,6 +297,7 @@ QHash<QString, QString> linuxVariables() {
 QStringList linuxPathDirectories() {
 	return {
 	    nativeRoot(QStringLiteral("/riceport/bin")),
+	    nativeRoot(QStringLiteral("/usr/local/bin")),
 	    nativeRoot(QStringLiteral("/usr/bin")),
 	    nativeRoot(QStringLiteral("/ucrt64/bin")),
 	    QDir::toNativeSeparators(QCoreApplication::applicationDirPath()),
