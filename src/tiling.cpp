@@ -120,8 +120,6 @@ constexpr int COVER_FADE_SETTLE_MS = 12;
 constexpr int FLOATING_TOLERANCE = 5;
 constexpr int NOTICE_MINIMUM = 40;
 constexpr int NOTICE_SETTLE_MS = 150;
-constexpr double FLOATING_WIDTH = 0.6;
-constexpr double FLOATING_HEIGHT = 0.65;
 constexpr double FLOATING_MAXIMUM = 0.9;
 constexpr int DWINDLE_FIRST_OPENING_INTERVAL_MS = 72;
 constexpr int DWINDLE_OPENING_INTERVAL_MS = 28;
@@ -1568,7 +1566,7 @@ TilingManager::State TilingManager::stateOf(const Managed& m) const {
 	if (Scratchpad::stashes(window)) return State::Hidden;
 	if (Scratchpad::holds(window)) {
 		if (m.stuck() || m.override == Override::Float) return State::Out;
-		if (m.override != Override::Tile && (m.autoFloat || this->floatsByRule(m))) return State::Out;
+		if (m.override != Override::Tile && this->floatsByRule(m)) return State::Out;
 		if (window->minimized() || !Scratchpad::instance()->shown()) return State::Hidden;
 		return State::Tiled;
 	}
@@ -1576,7 +1574,7 @@ TilingManager::State TilingManager::stateOf(const Managed& m) const {
 	if (!QGuiApplication::screens().contains(window->screen())) return State::Out;
 	if (m.stuck()) return State::Out;
 	if (m.override == Override::Float) return State::Out;
-	if (m.override != Override::Tile && (m.autoFloat || this->floatsByRule(m))) return State::Out;
+	if (m.override != Override::Tile && this->floatsByRule(m)) return State::Out;
 
 	if (window->minimized()) return State::Hidden;
 	if (window->maximized() && !m.maximizedTile) return State::Suspended;
@@ -3425,12 +3423,10 @@ void TilingManager::restoreFloating(Managed& m, bool besideTile) {
 		if (!parkedAt.isNull()) frame = frameFor(hwnd, raw);
 		const auto area = this->floatArea(m.window, frame);
 		const auto dpr = m.window->screen() != nullptr ? m.window->screen()->devicePixelRatio() : 1.0;
-		const auto fallback = m.autoFloat
-		    ? QSize(qRound(area.width() * FLOATING_WIDTH), qRound(area.height() * FLOATING_HEIGHT))
-		    : QSize(toPhysical(640, dpr), toPhysical(400, dpr));
+		const auto fallback = QSize(toPhysical(640, dpr), toPhysical(400, dpr));
 		const auto remembered = floatSizeOf(hwnd);
 		const auto size = remembered.isEmpty() ? fallback : frameFor(hwnd, QRect(raw.topLeft(), remembered)).size();
-		const auto goal = tiling::floatingToggleFrame(m.autoFloat ? area : frame, size, area, dpr);
+		const auto goal = tiling::floatingToggleFrame(frame, size, area, dpr);
 		this->placeFloat(m.window, goal);
 		return;
 	}
@@ -4055,13 +4051,9 @@ void TilingManager::giveUp(Managed& m, const QRect& frame) {
 
 	if (exceedsTile(frame, m.target) || !m.target.contains(frame.center())) {
 		qCInfo(logTiling) << "Window" << m.window->addressHex() << m.window->appId()
-		                  << "doesn't take its tile" << m.target << "(is" << frame << "); it floats.";
-		m.autoFloat = true;
-		m.override = Override::None;
-		this->markWindow(m.window);
-	} else {
-		m.accepted = frame;
+		                  << "doesn't take its tile" << m.target << "(is" << frame << ")";
 	}
+	m.accepted = frame;
 }
 
 void TilingManager::tuckUnderNeighbours(const Managed& m, const QRect& frame) {
@@ -4143,11 +4135,9 @@ void TilingManager::onDeadline() {
 			continue;
 
 		qCInfo(logTiling) << "Window" << window->addressHex() << window->appId()
-		                  << "ignores being moved to" << m.target << "(is" << frame << "); it floats.";
+		                  << "ignores being moved to" << m.target << "(is" << frame << ")";
 		m.verifying = false;
-		m.autoFloat = true;
-		m.override = Override::None;
-		this->markWindow(window);
+		m.accepted = frame;
 	}
 
 	this->armDeadline();
@@ -5465,7 +5455,6 @@ bool TilingManager::setFloating(TrackedWindow* window, bool floating, bool toggl
 	}
 
 	m.override = floating ? Override::Float : Override::Tile;
-	if (!floating) m.autoFloat = false;
 	if (!floating && !Scratchpad::holds(window) && this->desktops->isWindowPinned(window->hwnd())) {
 		this->desktops->pinWindow(window->hwnd(), false);
 		elevated::setWindowPos(window->hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,

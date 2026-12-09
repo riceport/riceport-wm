@@ -232,7 +232,6 @@ private:
 		Override override = Override::None;
 		bool elevated = false;
 		[[nodiscard]] bool stuck() const;
-		bool autoFloat = false;
 		QRect target;
 		QRect stripTile;
 		QRect openingFrame;
