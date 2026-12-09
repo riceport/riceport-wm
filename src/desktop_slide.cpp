@@ -1,4 +1,5 @@
 #include "desktop_slide.hpp"
+#include "elevated_helper/client.hpp"
 #include "thumbnail_alpha.hpp"
 #include "state_link.hpp"
 #include <algorithm>
@@ -139,6 +140,34 @@ QList<HWND> topLevelWindows() {
 	    reinterpret_cast<LPARAM>(&list)
 	);
 	return list;
+}
+
+std::vector<HWND> gLoweredFloats; // NOLINT
+
+constexpr UINT FLOAT_ORDER_FLAGS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+
+void lowerFloats(const QSet<HWND>& pinned) {
+	if (!gLoweredFloats.empty()) return;
+	for (auto* hwnd: topLevelWindows()) {
+		if (topmost(hwnd) && floatsAboveTiles(hwnd) && !pinned.contains(hwnd)) gLoweredFloats.push_back(hwnd);
+	}
+	for (auto it = gLoweredFloats.rbegin(); it != gLoweredFloats.rend(); ++it) {
+		elevated::setWindowPos(*it, HWND_NOTOPMOST, 0, 0, 0, 0, FLOAT_ORDER_FLAGS);
+	}
+}
+
+void raiseFloats() {
+	if (gLoweredFloats.empty()) return;
+	const auto panels = PanelStack::instance()->aboveWindowHandles();
+	HWND under = nullptr;
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		if (panels.contains(hwnd) && topmost(hwnd)) under = hwnd;
+	}
+	for (auto it = gLoweredFloats.rbegin(); it != gLoweredFloats.rend(); ++it) {
+		if (IsWindow(*it) == FALSE || !floatsAboveTiles(*it)) continue;
+		elevated::setWindowPos(*it, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0, FLOAT_ORDER_FLAGS);
+	}
+	gLoweredFloats.clear();
 }
 
 bool ownWindow(HWND hwnd) {
@@ -438,6 +467,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->travel = this->monitor.width() + static_cast<int>(std::lround(hypr::optionValue(QStringLiteral("general:gaps_workspaces")).toDouble() * dpr));
 
 	this->findPinned();
+	lowerFloats(this->pinned);
 	if (!this->hurried) this->captureDialogs(from);
 	this->prepareBackdrop();
 	PanelStack::instance()->setCoverActive(true);
@@ -1486,6 +1516,7 @@ void DesktopSlide::finish() {
 		PanelStack::instance()->setCoverOverPanels(false);
 		this->panelsCarried = false;
 	}
+	raiseFloats();
 	if (this->overlay != nullptr) {
 		ShowWindow(this->overlay, SW_HIDE);
 		this->slideBackdrop.hide();

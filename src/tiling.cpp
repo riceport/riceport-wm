@@ -38,6 +38,7 @@
 #include <qtimer.h>
 #include <qtypes.h>
 
+#include "desktop_slide.hpp"
 #include "dwindle_scene.hpp"
 #include "focus_on_activate.hpp"
 #include "panel_stack.hpp"
@@ -3300,6 +3301,7 @@ void TilingManager::collectLayers(
 }
 
 void TilingManager::syncFloatTopmost() {
+	if (DesktopSlide::instance()->busy()) return;
 	auto* under = lowestTopPanel();
 	const auto special = Scratchpad::instance()->shown();
 	for (const auto& [window, m]: this->managed) {
