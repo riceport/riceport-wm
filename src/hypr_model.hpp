@@ -53,6 +53,9 @@ public:
 	[[nodiscard]] QScreen* focusedMonitor() const { return this->mFocusedMonitor; }
 	[[nodiscard]] qint32 workspaceOf(TrackedWindow* window) const;
 	[[nodiscard]] QString workspaceName(qint32 id) const;
+	[[nodiscard]] QString workspaceAddress(qint32 id) const;
+	[[nodiscard]] QJsonObject workspaceRef(qint32 id) const;
+	void publishFocusedMonitor();
 
 private:
 	void watch(TrackedWindow* window);

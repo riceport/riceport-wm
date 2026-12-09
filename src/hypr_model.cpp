@@ -168,9 +168,8 @@ HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish
 		const auto name = this->monitorName(this->mFocusedMonitor);
 		if (scratchpad->shown()) {
 			const auto special = QByteArray("special:") + scratchpad->activeName().toUtf8();
-			const auto id = QByteArray::number(scratchpad->idFor(scratchpad->activeName()));
 			this->publishEvent("activespecial", special + "," + name);
-			this->publishEvent("activespecialv2", id + "," + special + "," + name);
+			this->publishEvent("activespecialv2", special + "," + special + "," + name);
 		} else {
 			this->publishEvent("activespecial", "," + name);
 			this->publishEvent("activespecialv2", ",," + name);
@@ -254,6 +253,21 @@ QString HyprModel::workspaceName(qint32 id) const {
 	return this->names.at(id - 1);
 }
 
+// Hyprland 0.57 names workspaces by address: the number for numbered ones, "special:<name>" for special ones.
+QString HyprModel::workspaceAddress(qint32 id) const {
+	if (id <= SPECIAL_ID) return this->workspaceName(id);
+	return id >= 1 ? QString::number(id) : QString();
+}
+
+// The {address, id, type, name} object Hyprland 0.57 nests in clients and monitors; "id" only for numbered workspaces.
+QJsonObject HyprModel::workspaceRef(qint32 id) const {
+	const auto address = this->workspaceAddress(id);
+	if (address.isEmpty()) return {{"address", QString()}, {"type", QString()}, {"name", QString()}};
+	QJsonObject ref {{"address", address}, {"type", id <= SPECIAL_ID ? "special" : "normal"}, {"name", this->workspaceName(id)}};
+	if (id >= 1) ref.insert("id", id);
+	return ref;
+}
+
 QByteArray HyprModel::monitorName(QScreen* screen) const { return riceport::outputs::name(screen).toUtf8(); }
 
 QJsonObject HyprModel::client(TrackedWindow* window) const {
@@ -274,7 +288,7 @@ QJsonObject HyprModel::client(TrackedWindow* window) const {
 	    {"size", pair(rect.width(), rect.height())},
 	    {"overviewAt", overview.isEmpty() ? QJsonArray() : pair(overview.x(), overview.y())},
 	    {"overviewSize", overview.isEmpty() ? QJsonArray() : pair(overview.width(), overview.height())},
-	    {"workspace", QJsonObject {{"id", id}, {"name", this->workspaceName(id)}}},
+	    {"workspace", this->workspaceRef(id)},
 	    {"floating", floating},
 	    {"pseudo", false},
 	    {"monitor", monitorIndex},
@@ -314,8 +328,9 @@ QJsonObject HyprModel::workspace(qint32 id) const {
 		fullscreen = fullscreen || window->fullscreen();
 		if (last == nullptr) last = window;
 	}
-	return {
-	    {"id", id},
+	QJsonObject object {
+	    {"address", this->workspaceAddress(id)},
+	    {"type", id <= SPECIAL_ID ? "special" : "normal"},
 	    {"name", this->workspaceName(id)},
 	    {"monitor", riceport::outputs::name(monitor)},
 	    {"monitorID", monitor == nullptr ? -1 : static_cast<int>(QGuiApplication::screens().indexOf(monitor))},
@@ -325,6 +340,8 @@ QJsonObject HyprModel::workspace(qint32 id) const {
 	    {"lastwindowtitle", last == nullptr ? QString() : last->title()},
 	    {"ispersistent", false},
 	};
+	if (id >= 1) object.insert("id", id);
+	return object;
 }
 
 QJsonArray HyprModel::workspaces() const {
@@ -364,10 +381,8 @@ QJsonObject HyprModel::monitor(QScreen* screen) const {
 	    {"refreshRate", screen->refreshRate()},
 	    {"x", geometry.x()},
 	    {"y", geometry.y()},
-	    {"activeWorkspace", QJsonObject {{"id", active}, {"name", this->workspaceName(active)}}},
-	    {"specialWorkspace",
-	     special ? QJsonObject {{"id", scratchpad->idFor(scratchpad->activeName())}, {"name", QStringLiteral("special:") + scratchpad->activeName()}}
-	             : QJsonObject {{"id", 0}, {"name", QString()}}},
+	    {"activeWorkspace", this->workspaceRef(active)},
+	    {"specialWorkspace", this->workspaceRef(special ? scratchpad->idFor(scratchpad->activeName()) : 0)},
 	    {"reserved", reserved},
 	    {"scale", dpr},
 	    {"transform", 0},
@@ -400,9 +415,9 @@ void HyprModel::watch(TrackedWindow* window) {
 		const auto current = this->workspaceOf(window);
 		if (this->lastWorkspace.value(window) == current) return;
 		this->lastWorkspace.insert(window, current);
-		const auto name = this->workspaceName(current).toUtf8();
-		this->publishEvent("movewindowv2", hex(window) + "," + QByteArray::number(current) + "," + name);
-		this->publishEvent("movewindow", hex(window) + "," + name);
+		const auto address = this->workspaceAddress(current).toUtf8();
+		this->publishEvent("movewindowv2", hex(window) + "," + address + "," + this->workspaceName(current).toUtf8());
+		this->publishEvent("movewindow", hex(window) + "," + address);
 		this->syncVisibleWorkspaces(true);
 	});
 	QObject::connect(window, &TrackedWindow::fullscreenChanged, this, [this, window] {
@@ -423,7 +438,7 @@ void HyprModel::onWindowAdded(TrackedWindow* window) {
 	this->syncVisibleWorkspaces(true);
 	this->publishEvent(
 	    "openwindow",
-	    hex(window) + "," + this->workspaceName(id).toUtf8() + "," + window->appId().toUtf8() + "," + window->title().toUtf8()
+	    hex(window) + "," + this->workspaceAddress(id).toUtf8() + "," + window->appId().toUtf8() + "," + window->title().toUtf8()
 	);
 }
 
@@ -458,10 +473,10 @@ void HyprModel::onCurrentDesktopChanged() {
 	if (id < 1 || id == this->lastFocusedWorkspace) return;
 	this->lastFocusedWorkspace = id;
 	this->promiseFocus(id);
-	const auto name = this->workspaceName(id).toUtf8();
-	this->publishEvent("workspacev2", QByteArray::number(id) + "," + name);
-	this->publishEvent("workspace", name);
-	if (this->mFocusedMonitor != nullptr) this->publishEvent("focusedmon", this->monitorName(this->mFocusedMonitor) + "," + name);
+	const auto address = this->workspaceAddress(id).toUtf8();
+	this->publishEvent("workspacev2", address + "," + this->workspaceName(id).toUtf8());
+	this->publishEvent("workspace", address);
+	if (this->mFocusedMonitor != nullptr) this->publishFocusedMonitor();
 }
 
 // Hyprland's changeWorkspace focuses the destination's window before it posts "workspace", in the same call.
@@ -507,15 +522,16 @@ void HyprModel::syncVisibleWorkspaces(bool announce) {
 	if (!announce) return;
 	for (auto id: before) {
 		if (now.contains(id)) continue;
-		const auto name = this->workspaceName(id).isEmpty() ? QByteArray::number(id) : this->workspaceName(id).toUtf8();
-		this->publishEvent("destroyworkspacev2", QByteArray::number(id) + "," + name);
-		this->publishEvent("destroyworkspace", name);
+		const auto address = this->workspaceAddress(id).isEmpty() ? QByteArray::number(id) : this->workspaceAddress(id).toUtf8();
+		const auto name = this->workspaceName(id).isEmpty() ? address : this->workspaceName(id).toUtf8();
+		this->publishEvent("destroyworkspacev2", address + "," + name);
+		this->publishEvent("destroyworkspace", address);
 	}
 	for (auto id: now) {
 		if (before.contains(id)) continue;
-		const auto name = this->workspaceName(id).toUtf8();
-		this->publishEvent("createworkspacev2", QByteArray::number(id) + "," + name);
-		this->publishEvent("createworkspace", name);
+		const auto address = this->workspaceAddress(id).toUtf8();
+		this->publishEvent("createworkspacev2", address + "," + this->workspaceName(id).toUtf8());
+		this->publishEvent("createworkspace", address);
 	}
 }
 
@@ -554,7 +570,13 @@ void HyprModel::setFocusedMonitor(QScreen* screen) {
 	const auto first = this->mFocusedMonitor == nullptr;
 	this->mFocusedMonitor = screen;
 	if (first) return;
-	this->publishEvent("focusedmon", this->monitorName(screen) + "," + this->workspaceName(this->focusedWorkspace()).toUtf8());
+	this->publishFocusedMonitor();
+}
+
+void HyprModel::publishFocusedMonitor() {
+	const auto data = this->monitorName(this->mFocusedMonitor) + "," + this->workspaceAddress(this->focusedWorkspace()).toUtf8();
+	this->publishEvent("focusedmon", data);
+	this->publishEvent("focusedmonv2", data);
 }
 
 void HyprModel::emitTitles() {
