@@ -230,6 +230,27 @@ void serveHyprlandSockets(Hub& hub) {
 	hub.serveAlso(pipe("/.socket.sock"), pipe("/.socket2.sock"));
 }
 
+// A compositor leaves its Wayland socket in XDG_RUNTIME_DIR for as long as the session lives, and session
+// scripts (Serpantinum's serpantinumd) test it with [ -S ] to know the session is still there. MSYS reads a
+// system file holding Cygwin's AF_LOCAL marker as a socket.
+void announceWaylandSocket(QCoreApplication& app) {
+	const auto display = runtime::environmentValue(QStringLiteral("WAYLAND_DISPLAY"));
+	const auto runtimeDir = runtime::environmentValue(QStringLiteral("XDG_RUNTIME_DIR"));
+	if (display.isEmpty() || runtimeDir.isEmpty()) return;
+	const auto path = QDir::toNativeSeparators(runtimeDir + u'/' + display).toStdWString();
+	SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+	const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_SYSTEM, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return;
+	const char marker[] = "!<socket >0 s 00000000-00000000-00000000-00000000";
+	DWORD written = 0;
+	WriteFile(file, marker, sizeof(marker) - 1, &written, nullptr);
+	CloseHandle(file);
+	QObject::connect(&app, &QCoreApplication::aboutToQuit, [path] {
+		SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+		DeleteFileW(path.c_str());
+	});
+}
+
 std::string answerHyprland(qs::windows::HyprModel* model, const std::string& text, const Hub::Forward& forward) {
 	std::string result;
 	for (const auto& command: qs::windows::HyprModel::split(QString::fromStdString(text))) {
@@ -296,6 +317,7 @@ int runWindowManager(Hub& hub, const std::wstring& shellCommandLine, bool sessio
 	});
 	serveHyprlandSockets(hub);
 	if (session) {
+		announceWaylandSocket(app);
 		qs::windows::LuaConfig::instance()->setStartsShell(true);
 		link->loadHyprlandConfig();
 		// What GNOME's thumbnailer is on Linux: keeps the pictures' thumbnails ready for the dots.
