@@ -1,6 +1,7 @@
 #include "runtime.hpp"
 
 #include <algorithm>
+#include <vector>
 
 #include <qbytearray.h>
 #include <qcoreapplication.h>
@@ -535,15 +536,44 @@ bool spawn(const QProcess& process, bool session) {
 	auto command = commandLine.toStdWString();
 	const auto directory = QDir::toNativeSeparators(process.workingDirectory()).toStdWString();
 
-	STARTUPINFOW startup {};
-	startup.cb = sizeof(startup);
-	PROCESS_INFORMATION info {};
-	const auto flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
-	if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, flags, environment.data(),
-	                    directory.empty() ? nullptr : directory.c_str(), &startup, &info))
-	{
-		return false;
+	SECURITY_ATTRIBUTES inheritable {sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+	HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+	                         OPEN_EXISTING, 0, nullptr);
+	std::vector<char> attributeBuffer;
+	LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
+	if (nul != INVALID_HANDLE_VALUE) {
+		SIZE_T size = 0;
+		InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+		attributeBuffer.resize(size);
+		attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBuffer.data());
+		if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size)) {
+			attributes = nullptr;
+		} else if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &nul, sizeof(nul),
+		                                      nullptr, nullptr))
+		{
+			DeleteProcThreadAttributeList(attributes);
+			attributes = nullptr;
+		}
 	}
+
+	STARTUPINFOEXW startup {};
+	startup.StartupInfo.cb = attributes ? sizeof(startup) : sizeof(STARTUPINFOW);
+	if (attributes) {
+		startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+		startup.StartupInfo.hStdInput = nul;
+		startup.StartupInfo.hStdOutput = nul;
+		startup.StartupInfo.hStdError = nul;
+		startup.lpAttributeList = attributes;
+	}
+	PROCESS_INFORMATION info {};
+	auto flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
+	if (attributes) flags |= EXTENDED_STARTUPINFO_PRESENT;
+	const auto created = CreateProcessW(nullptr, command.data(), nullptr, nullptr, attributes ? TRUE : FALSE, flags,
+	                                    environment.data(), directory.empty() ? nullptr : directory.c_str(),
+	                                    &startup.StartupInfo, &info);
+	if (attributes) DeleteProcThreadAttributeList(attributes);
+	if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+	if (!created) return false;
 	if (auto* job = session ? sessionJob() : nullptr) AssignProcessToJobObject(job, info.hProcess);
 	ResumeThread(info.hThread);
 	CloseHandle(info.hThread);
