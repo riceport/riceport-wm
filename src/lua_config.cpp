@@ -269,11 +269,15 @@ bool LuaConfig::load() {
 	qCInfo(logLua).nospace() << "Loaded " << path << ": " << this->mBinds.size() << " binds, "
 	                         << this->mEnvironment.size() << " env, " << this->mErrors.size() << " errors";
 	if (this->bindsChanged) this->bindsChanged();
-	DwindleScene::followAnimations(this->mAnimations);
-	followFadeAnimations(this->mAnimations);
+	this->refreshAnimations();
 	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
 	HyprBlur::instance()->notifyChanged();
 	return true;
+}
+
+void LuaConfig::refreshAnimations() const {
+	DwindleScene::followAnimations(this->mAnimations);
+	followFadeAnimations(this->mAnimations);
 }
 
 void LuaConfig::actAsHyprland() const {

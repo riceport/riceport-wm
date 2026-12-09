@@ -174,8 +174,18 @@ void HyprAnimationTree::addBezier(const QString& name, QPointF p1, QPointF p2) {
 
 void HyprAnimationTree::addSpring(const QString& name, const HyprSpring& spring) { this->springs.insert(name, spring); }
 
+namespace {
+bool gAllEnabled = true; // NOLINT
+}
+
+void HyprAnimationTree::setAllEnabled(bool enabled) { gAllEnabled = enabled; }
+
+bool HyprAnimationTree::allEnabled() { return gAllEnabled; }
+
 HyprAnimation HyprAnimationTree::animation(const QString& leaf) const {
-	return this->nodes.contains(leaf) ? this->nodes.value(leaf).values : this->nodes.value(QStringLiteral("global")).values;
+	auto values = this->nodes.contains(leaf) ? this->nodes.value(leaf).values : this->nodes.value(QStringLiteral("global")).values;
+	if (!gAllEnabled) values.enabled = false;
+	return values;
 }
 
 const HyprBezier& HyprAnimationTree::bezier(const QString& name) const {

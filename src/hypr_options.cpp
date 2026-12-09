@@ -1,5 +1,7 @@
 #include "hypr_options.hpp"
+#include "hypr_animations.hpp"
 #include "hypr_blur.hpp"
+#include "lua_config.hpp"
 
 #include <functional>
 #include <utility>
@@ -85,7 +87,11 @@ QHash<QString, Option>& options() {
 		add("decoration:blur:input_methods", Kind::Bool, false, blur);
 		add("decoration:blur:input_methods_ignorealpha", Kind::Float, 0.2, blur);
 		add("decoration:shadow:enabled", Kind::Bool, true);
-		add("animations:enabled", Kind::Bool, true, [t](const QVariant& v) { t->setAnimateMoves(v.toBool()); }, [t] { return QVariant(t->animateMoves()); });
+		add("animations:enabled", Kind::Bool, true, [t](const QVariant& v) {
+			HyprAnimationTree::setAllEnabled(v.toBool());
+			if (auto* lua = LuaConfig::instance()) lua->refreshAnimations();
+			t->setAnimateMoves(v.toBool());
+		}, [t] { return QVariant(t->animateMoves()); });
 		add("dwindle:preserve_split", Kind::Bool, false, [t](const QVariant& v) { t->setPreserveSplit(v.toBool()); }, [t] { return QVariant(t->preserveSplit()); });
 		add("dwindle:smart_split", Kind::Bool, false, [t](const QVariant& v) { t->setSmartSplit(v.toBool()); }, [t] { return QVariant(t->smartSplit()); });
 		add("dwindle:force_split", Kind::Int, 0, [t](const QVariant& v) { t->setForceSplit(v.toInt()); }, [t] { return QVariant(t->forceSplit()); });

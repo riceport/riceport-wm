@@ -75,6 +75,10 @@ public:
 	[[nodiscard]] float progress(const QString& leaf, double elapsedMs) const;
 	[[nodiscard]] QStringList leaves() const;
 
+	// Hyprland's animations:enabled: when off, every leaf reads as disabled.
+	static void setAllEnabled(bool enabled);
+	[[nodiscard]] static bool allEnabled();
+
 	[[nodiscard]] static QString styleError(const QString& leaf, const QString& style);
 	[[nodiscard]] static HyprSpringStep advanceSpring(HyprSpringStep step, const HyprSpring& spring, double seconds);
 

@@ -50,6 +50,8 @@ public:
 	bool load();
 	void start();
 	void reload();
+	// Re-reads cached animation timings (scene, fades) after animations:enabled changes.
+	void refreshAnimations() const;
 	QByteArray evaluate(const QString& code);
 
 	[[nodiscard]] bool loaded() const { return this->state != nullptr; }
