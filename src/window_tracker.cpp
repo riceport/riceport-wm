@@ -194,6 +194,29 @@ void releaseStaleEarlyParks() {
 	for (const auto& [hwnd, rect]: stale) putBack(hwnd, rect);
 }
 std::atomic<HWND> gEventTarget = nullptr;     // NOLINT
+std::unordered_map<HWND, bool> gOnScreen; // NOLINT
+
+bool onScreen(HWND hwnd) {
+	RECT rect {};
+	if (GetWindowRect(hwnd, &rect) == FALSE) return false;
+	const auto left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+	const auto top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+	const RECT screen {
+	    left,
+	    top,
+	    left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+	    top + GetSystemMetrics(SM_CYVIRTUALSCREEN)
+	};
+	RECT overlap {};
+	return IntersectRect(&overlap, &rect, &screen) != FALSE;
+}
+
+void announceWhenOnScreen(HWND hwnd) {
+	const auto now = onScreen(hwnd);
+	auto [entry, inserted] = gOnScreen.try_emplace(hwnd, false);
+	if (now && !entry->second) NotifyWinEvent(EVENT_OBJECT_STATECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF);
+	entry->second = now;
+}
 
 bool onlyForTracked(DWORD event) {
 	switch (event) {
@@ -989,6 +1012,7 @@ void WindowTracker::onEvent(DWORD event, HWND hwnd, DWORD time) {
 		break;
 	case EVENT_OBJECT_LOCATIONCHANGE:
 		if (!tracked) return;
+		announceWhenOnScreen(hwnd);
 		this->dirty[hwnd].state = true;
 
 		if (this->moving.contains(hwnd)) {
@@ -998,6 +1022,7 @@ void WindowTracker::onEvent(DWORD event, HWND hwnd, DWORD time) {
 		break;
 	case EVENT_OBJECT_DESTROY:
 	case EVENT_OBJECT_HIDE:
+		if (event == EVENT_OBJECT_DESTROY) gOnScreen.erase(hwnd);
 		if (!tracked) return;
 		this->dirty[hwnd].eligibility = true;
 		break;
