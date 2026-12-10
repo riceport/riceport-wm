@@ -424,6 +424,18 @@ struct Mirror {
 	ComPtr<IDCompositionRectangleClip> clip;
 	// Follows its window's tile fade, so the blur loses the window as the window itself fades out.
 	ComPtr<IDCompositionEffectGroup> fade;
+	// The picture its window's tile is stretching, in place of the live copy: that one shows the real window,
+	// already as big as it will end, and the blur would not match what is seen around it.
+	ComPtr<IDCompositionVisual> picture;
+	ComPtr<IDCompositionSurface> pictureSurface;
+	ComPtr<IDCompositionScaleTransform> pictureScale;
+	ComPtr<IDCompositionEffectGroup> pictureFade;
+	float pictureAlpha = -1.0f;
+	SIZE pictureSize {};
+	QRectF pictureFrom;
+	QRect pictureTarget;
+	qint64 pictureStart = -1;
+	bool picturing = false;
 };
 
 struct Tile: AnimatedFrame {
@@ -792,6 +804,8 @@ private:
 	bool fadeMirror(Mirror& mirror, const Tile& source);
 	void fadeMirrors();
 	void syncMirrors(Tile& tile);
+	bool syncPicture(Mirror& mirror, const Tile& source);
+	bool syncPictures();
 	void syncLeavingMirrors();
 	void pruneMirrors();
 	void underlayMirror(Tile& owner, HWND window, const Underlay& under);
@@ -1410,6 +1424,83 @@ void Scene::pruneMirrors() {
 			it = mirrors.erase(it);
 		}
 	}
+}
+
+bool Scene::syncPicture(Mirror& mirror, const Tile& source) {
+	if (mirror.clip == nullptr) return false;
+	const auto wanted = source.captured != nullptr && source.visibleContent == source.captured.Get()
+	                 && source.capturedSurface != nullptr && source.capturedSize.cx > 0 && source.capturedSize.cy > 0;
+	if (!wanted) {
+		if (!mirror.picturing) return false;
+		mirror.container->RemoveVisual(mirror.picture.Get());
+		mirror.container->AddVisual(mirror.source.visual.Get(), FALSE, nullptr);
+		mirror.picturing = false;
+		return true;
+	}
+	auto changed = false;
+	if (mirror.picture == nullptr) {
+		ComPtr<IDCompositionVisual> picture;
+		if (FAILED(this->device->CreateVisual(picture.GetAddressOf()))
+		    || FAILED(this->device->CreateScaleTransform(mirror.pictureScale.ReleaseAndGetAddressOf()))
+		    || FAILED(picture->SetTransform(mirror.pictureScale.Get()))
+		    || FAILED(this->device->CreateEffectGroup(mirror.pictureFade.ReleaseAndGetAddressOf()))
+		    || FAILED(picture->SetEffect(mirror.pictureFade.Get())))
+			return false;
+		mirror.picture = std::move(picture);
+	}
+	if (mirror.pictureSurface != source.capturedSurface) {
+		if (FAILED(mirror.picture->SetContent(source.capturedSurface.Get()))) return false;
+		mirror.pictureSurface = source.capturedSurface;
+		changed = true;
+	}
+	const auto alpha = source.capturedAlpha < 0.0f ? 1.0f : source.capturedAlpha;
+	if (mirror.pictureAlpha != alpha && SUCCEEDED(mirror.pictureFade->SetOpacity(alpha))) {
+		mirror.pictureAlpha = alpha;
+		changed = true;
+	}
+	const auto& size = source.capturedSize;
+	if (source.start != 0
+	    && (mirror.pictureStart != source.start || mirror.pictureSize.cx != size.cx || mirror.pictureSize.cy != size.cy
+	        || mirror.pictureFrom != source.from || mirror.pictureTarget != source.target))
+	{
+		// The same stretch as the tile's own, value by value: stretchCaptured().
+		const auto width = static_cast<float>(size.cx);
+		const auto height = static_cast<float>(size.cy);
+		if (!this->animate(static_cast<float>(source.from.width()) / width, static_cast<float>(source.target.width()) / width,
+		                   source.start, [&mirror](auto value) { return mirror.pictureScale->SetScaleX(value); },
+		                   source.motion.seconds, source.motion.curve)
+		    || !this->animate(static_cast<float>(source.from.height()) / height, static_cast<float>(source.target.height()) / height,
+		                      source.start, [&mirror](auto value) { return mirror.pictureScale->SetScaleY(value); },
+		                      source.motion.seconds, source.motion.curve))
+			return changed;
+		mirror.pictureStart = source.start;
+		mirror.pictureSize = size;
+		mirror.pictureFrom = source.from;
+		mirror.pictureTarget = source.target;
+		changed = true;
+	}
+	if (!mirror.picturing) {
+		if (FAILED(mirror.container->AddVisual(mirror.picture.Get(), FALSE, nullptr))) return changed;
+		mirror.container->RemoveVisual(mirror.source.visual.Get());
+		mirror.picturing = true;
+		changed = true;
+		qCDebug(logDwindleScene) << "Blur mirror of" << mirror.window << "shows the picture of its tile" << size.cx << "x" << size.cy;
+	}
+	return changed;
+}
+
+// Every blur, right before a commit: what it shows of a window changes in the same frame as the window's own tile.
+bool Scene::syncPictures() {
+	auto changed = false;
+	const auto sync = [this, &changed](Tile& owner) {
+		for (auto& mirror: owner.mirrors) {
+			const auto source = this->tiles.find(mirror->window);
+			if (source != this->tiles.end()) changed |= this->syncPicture(*mirror, *source->second);
+		}
+	};
+	for (auto& [hwnd, tile]: this->tiles) sync(*tile);
+	for (auto& closing: this->closingTiles) sync(*closing.tile);
+	return changed;
 }
 
 // Blurred tiles above `tile` show a mirror of it moving with it; a blurred `tile` gets mirrors of
@@ -2604,6 +2695,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	const auto uncovering = !continuing && (leavingFullscreen != nullptr || (instant && fadeAround != nullptr));
 	this->copyFloating(start, fadeAround, uncovering);
 	if (!this->fadePanels(fullscreen != nullptr, start, instant && !continuing)) return false;
+	this->syncPictures();
 	if (!succeeded(this->device->Commit(), "Commit")) return false;
 	if (fresh && instant && !continuing && this->focused != nullptr && this->focused == fadeAround)
 		return this->holdNow();
@@ -3172,6 +3264,7 @@ void Scene::refresh() {
 			changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
 			                                     && fills(tile->retainedSize));
 	}
+	changed |= this->syncPictures();
 	if (changed && FAILED(this->device->Commit())) {
 		this->hide();
 		return;
