@@ -1269,6 +1269,13 @@ bool TilingManager::start() {
 		DwindleScene::onOcclusion([this](HWND hwnd) { return this->stageOccluding(hwnd); });
 		DwindleScene::onRelease([this](const QList<HWND>& windows) { this->releaseStaged(windows); });
 		DwindleScene::onHidden([this](HMONITOR monitor) { this->clearDwindleRoute(monitor); });
+		DwindleScene::onPlacementOpen([this](HMONITOR monitor) {
+			for (auto& [key, layout]: this->layouts) {
+				if (layout->screen != nullptr && monitorForScreen(layout->screen) == monitor
+				    && this->sceneShows(layout.get(), this->desktops->currentIndex()))
+					this->markLayout(layout.get());
+			}
+		});
 	}
 
 	this->tracker = WindowTracker::instance();
@@ -2417,6 +2424,10 @@ void TilingManager::apply(Layout* layout) {
 		qCDebug(logTiling) << "Apply" << window->hwnd() << "tile" << tile << "frame" << this->managedFrame(m) << "target"
 		                   << m.target << "scene" << scenePlacement << "held" << m.contractionHeld() << "staged" << m.staged()
 		                   << "toggled" << toggled << "dropped" << m.dropped << "rearrange" << animateRearrangement;
+		if (scenePlacement && DwindleScene::waitsForPicture(monitor, window->hwnd())) {
+			qCDebug(logTiling) << "Apply waits for the first picture of" << window->hwnd();
+			continue;
+		}
 		if (scenePlacement) m.fullscreenToggled = false;
 		if (scenePlacement && (animateRearrangement || m.contractionHeld() || toggled) && this->holdContraction(m, tile))
 			continue;
@@ -2461,6 +2472,10 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 		const auto goal = this->floatGoal(*m, layout);
 		if (m->floatOpening && presenting) {
 			m->floatPending = false;
+			continue;
+		}
+		if (presenting && DwindleScene::waitsForPicture(monitorForScreen(layout->screen), hwnd)) {
+			qCDebug(logTiling) << "Float waits for the first picture of" << hwnd;
 			continue;
 		}
 		if (std::exchange(m->floatOpening, false)) {

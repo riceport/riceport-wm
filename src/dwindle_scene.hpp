@@ -53,6 +53,9 @@ public:
 	static void onOcclusion(std::function<bool(HWND)> stage);
 	static void onRelease(std::function<void(const QList<HWND>&)> release);
 	static void onHidden(std::function<void(HMONITOR)> hidden);
+	// A window that joins a stretching scene keeps its old frame until its capture has a first picture.
+	static bool waitsForPicture(HMONITOR monitor, HWND window);
+	static void onPlacementOpen(std::function<void(HMONITOR)> open);
 	static void setDuringDrag(bool during);
 	static void dismissAll();
 	static void dismissFor(HWND window);

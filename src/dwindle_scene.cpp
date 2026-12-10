@@ -81,6 +81,14 @@ std::function<void(HMONITOR)>& hiddenCallback() {
 	static auto* callback = new std::function<void(HMONITOR)>();
 	return *callback;
 }
+
+std::function<void(HMONITOR)>& placementOpener() {
+	static auto* callback = new std::function<void(HMONITOR)>();
+	return *callback;
+}
+
+// How long a window may wait for its first captured picture before it is placed anyway.
+constexpr qint64 FirstPictureWaitMs = 80;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
 constexpr WORD SharedThumbnailOrdinal = 147;
 constexpr DWORD SharedThumbnailKind = 2;
@@ -424,6 +432,9 @@ struct Tile: AnimatedFrame {
 	ComPtr<IDCompositionVisual> hiddenSource;
 	// The window's own pictures while it animates, each scaled by the size it came with.
 	std::unique_ptr<LiveCapture> capture;
+	// The real window keeps its old frame until the capture's first picture, which is then a whole one.
+	bool holdsPlacement = false;
+	qint64 captureStarted = 0;
 	ComPtr<IDCompositionVisual> captured;
 	ComPtr<IDCompositionSurface> capturedSurface;
 	SIZE capturedSize {};
@@ -622,6 +633,11 @@ public:
 		return this->visible() && !this->released && !this->finishing;
 	}
 	[[nodiscard]] bool matches(const QList<DwindleTile>& plan) const;
+	[[nodiscard]] bool waitsForPicture(HWND window) const {
+		if (!this->ownsPlacement()) return false;
+		const auto found = this->tiles.find(window);
+		return found != this->tiles.end() && found->second->holdsPlacement;
+	}
 	[[nodiscard]] QRect frameForDrag(HWND window) const;
 	[[nodiscard]] HWND hostWindow() const { return this->host; }
 	[[nodiscard]] HWND focusedWindow() const { return this->focused; }
@@ -669,6 +685,7 @@ private:
 	bool takeCapture(Tile& tile, HWND window);
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
 	bool stretchCaptured(Tile& tile);
+	void openPlacements(qint64 now, bool all);
 	void retainMoving(Tile& tile, HWND window, const QRect& target, qint64 now, QImage& screen);
 	bool goLiveWhenRepainted(Tile& tile, HWND window);
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
@@ -1436,6 +1453,27 @@ void Scene::startCapture(Tile& tile, HWND window) {
 	if (!DwindleScene::stretchesContent() || tile.capture != nullptr) return;
 	tile.capture = LiveCapture::start(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()}, {});
 	qCDebug(logDwindleScene) << "Dwindle capture" << window << (tile.capture != nullptr ? "started" : "unavailable");
+	if (tile.capture == nullptr) return;
+	tile.holdsPlacement = true;
+	tile.captureStarted = counter();
+}
+
+void Scene::openPlacements(qint64 now, bool all) {
+	auto opened = false;
+	for (auto& [hwnd, tile]: this->tiles) {
+		if (!tile->holdsPlacement) continue;
+		const auto pictured = tile->capturedSize.cx > 0;
+		const auto waited = (now - tile->captureStarted) * 1000 / frequency();
+		if (!all && !pictured && waited < FirstPictureWaitMs) continue;
+		tile->holdsPlacement = false;
+		opened = true;
+		qCDebug(logDwindleScene) << "Dwindle placement opens" << hwnd
+		                         << (pictured ? "after its first picture" : "without a picture") << "at" << waited << "ms";
+	}
+	if (!opened) return;
+	QTimer::singleShot(0, QCoreApplication::instance(), [monitor = this->monitor] {
+		if (placementOpener()) placementOpener()(monitor);
+	});
 }
 
 bool Scene::stretchCaptured(Tile& tile) {
@@ -2539,6 +2577,8 @@ void Scene::refresh() {
 		return;
 	}
 	const auto now = counter();
+	// Also here, so the wait has its limit even on ticks that end early.
+	this->openPlacements(now, false);
 	if (diagnosticsEnabled()) this->inspectParticipants(now);
 	if (this->released && !this->occludingTiles().isEmpty()) {
 		this->hide();
@@ -2667,11 +2707,16 @@ void Scene::refresh() {
 			changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
 			                                     && fills(tile->retainedSize));
 	}
-	if (changed && FAILED(this->device->Commit())) this->hide();
+	if (changed && FAILED(this->device->Commit())) {
+		this->hide();
+		return;
+	}
+	this->openPlacements(now, false);
 }
 
 void Scene::release() {
 	if (this->released) return;
+	this->openPlacements(counter(), true);
 	this->released = true;
 	for (auto& [hwnd, tile]: this->tiles) tile->hiddenSource.Reset();
 	this->occlusionStarted = 0;
@@ -3164,6 +3209,15 @@ void DwindleScene::onRelease(std::function<void(const QList<HWND>&)> release) {
 
 void DwindleScene::onHidden(std::function<void(HMONITOR)> hidden) {
 	hiddenCallback() = std::move(hidden);
+}
+
+bool DwindleScene::waitsForPicture(HMONITOR monitor, HWND window) {
+	auto found = scenes().find(monitor);
+	return found != scenes().end() && found->second != nullptr && found->second->waitsForPicture(window);
+}
+
+void DwindleScene::onPlacementOpen(std::function<void(HMONITOR)> open) {
+	placementOpener() = std::move(open);
 }
 
 HWND DwindleScene::coverUnder(HWND window) {
