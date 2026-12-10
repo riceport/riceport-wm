@@ -257,10 +257,16 @@ QImage captureWindowForClose(HWND window, const QSize& expectedSize) {
 	return future.get();
 }
 
-bool isUncovered(HWND window, const QRect& bounds, HWND host) {
+bool clickThroughOverlay(HWND window) {
+	const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+	return (style & WS_EX_TRANSPARENT) != 0 && (style & WS_EX_LAYERED) != 0;
+}
+
+bool isUncovered(HWND window, const QRect& bounds, HWND host, bool overlaysCount = true) {
 	DWORD affinity = 0;
 	if (GetWindowDisplayAffinity(window, &affinity) && affinity != WDA_NONE) return false;
 	for (auto* above = GetWindow(window, GW_HWNDPREV); above != nullptr; above = GetWindow(above, GW_HWNDPREV)) {
+		if (!overlaysCount && clickThroughOverlay(above)) continue;
 		if (above != host && IsWindowVisible(above) && !IsIconic(above)
 		    && !cloaked(above) && frame(above).intersects(bounds))
 			return false;
@@ -416,6 +422,7 @@ struct Tile: AnimatedFrame {
 	qint64 closeSourceUntil = 0;
 	ComPtr<IDCompositionVisual> hiddenSource;
 	ComPtr<IDCompositionVisual> retained;
+	ComPtr<IDCompositionScaleTransform> retainedScale;
 	QSize retainedSize;
 	float retainedLevel = 0.0f;
 	float radius = 0;
@@ -644,6 +651,8 @@ private:
 	bool resizeLiveClip(Tile& tile);
 	bool alignLiveReflow(Tile& tile);
 	bool stretchLive(Tile& tile);
+	bool stretchRetained(Tile& tile);
+	bool goLiveWhenRepainted(Tile& tile, HWND window);
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
 	            std::optional<float> cornerRadius);
 	bool pop(Tile& tile, const QRect& target, qint64 now, bool closing, float initialOpacity);
@@ -1389,6 +1398,33 @@ bool Scene::stretchLive(Tile& tile) {
 	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleY(value); });
 }
 
+bool Scene::stretchRetained(Tile& tile) {
+	if (tile.retained == nullptr || tile.retainedSize.isEmpty() || tile.start == 0) return true;
+	if (tile.retainedScale == nullptr
+	    && (FAILED(this->device->CreateScaleTransform(tile.retainedScale.GetAddressOf()))
+	        || FAILED(tile.retained->SetTransform(tile.retainedScale.Get()))))
+		return false;
+	const auto width = static_cast<float>(tile.retainedSize.width());
+	const auto height = static_cast<float>(tile.retainedSize.height());
+	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
+	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleX(value); })
+	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
+	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleY(value); });
+}
+
+bool Scene::goLiveWhenRepainted(Tile& tile, HWND window) {
+	if (tile.retained == nullptr || tile.visibleContent != tile.retained.Get()) return false;
+	const auto actual = frame(window).size();
+	if (actual.isEmpty() || tile.source.sourceCrop.size() != actual) return false;
+	if (!this->setTileContent(tile, tile.liveFrame.Get())) return false;
+	qCDebug(logDwindleScene) << "Dwindle stretch goes live" << window << actual << "after"
+	                         << (counter() - tile.start) * 1000 / frequency() << "ms";
+	tile.retained.Reset();
+	tile.retainedScale.Reset();
+	tile.retainedSize = {};
+	return true;
+}
+
 bool Scene::alignLiveReflow(Tile& tile) {
 	if (DwindleScene::stretchesContent() || !tile.closingReflow || tile.liveSize.isEmpty()) return true;
 	const auto target = QRectF(tile.target);
@@ -1408,11 +1444,18 @@ bool Scene::alignLiveReflow(Tile& tile) {
 }
 
 void Scene::retain(Tile& tile, const DwindleTile& placement, const QImage& before, bool dimmed) {
-	if (DwindleScene::stretchesContent() || before.isNull() || placement.previous.isEmpty()
+	if (before.isNull() || placement.previous.isEmpty()
 	    || placement.previous.size() == placement.target.size()
 	    || !this->work.contains(placement.previous) || frame(placement.window) != placement.previous
-	    || !isUncovered(placement.window, placement.previous, this->host))
+	    || !isUncovered(placement.window, placement.previous, this->host, !DwindleScene::stretchesContent())) {
+		if (DwindleScene::stretchesContent())
+			qCDebug(logDwindleScene) << "Dwindle stretch without last frame" << placement.window
+			                         << "picture" << !before.isNull() << "previous" << placement.previous
+			                         << "frame" << frame(placement.window) << "target" << placement.target;
 		return;
+	}
+	if (DwindleScene::stretchesContent())
+		qCDebug(logDwindleScene) << "Dwindle stretch keeps last frame" << placement.window << placement.previous;
 
 	const auto old = placement.previous.translated(-this->work.topLeft());
 	const auto surface = this->upload(before.copy(old));
@@ -1495,7 +1538,11 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	tile.from = origin;
 	tile.target = target;
 	tile.start = now;
-	if (tile.retainedSize.width() >= origin.width() - 1
+	if (DwindleScene::stretchesContent()) {
+		if (tile.retained != nullptr && !tile.waitingForSize && tile.closeSourceUntil == 0
+		    && (!this->stretchRetained(tile) || !this->setTileContent(tile, tile.retained.Get())))
+			return false;
+	} else if (tile.retainedSize.width() >= origin.width() - 1
 	    && tile.retainedSize.height() >= origin.height() - 1
 	    && (tile.target.width() < origin.width() - 1 || tile.target.height() < origin.height() - 1))
 		this->retainedVisible(tile, true);
@@ -2469,8 +2516,10 @@ void Scene::refresh() {
 				changed = true;
 			}
 		}
-		changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
-		                                     && fills(tile->retainedSize));
+		if (DwindleScene::stretchesContent()) changed |= this->goLiveWhenRepainted(*tile, hwnd);
+		else
+			changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
+			                                     && fills(tile->retainedSize));
 	}
 	if (changed && FAILED(this->device->Commit())) this->hide();
 }
