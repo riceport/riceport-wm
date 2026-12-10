@@ -26,6 +26,7 @@
 #include <qtimer.h>
 
 #include "dwindle_scene_geometry.hpp"
+#include "blur_layer.hpp"
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
@@ -730,7 +731,8 @@ public:
 HWND backdropFor(const QRect& work, HWND host, HWND skip) {
 	HWND found = nullptr;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-		if (hwnd == host || hwnd == skip || !IsWindowVisible(hwnd) || cloaked(hwnd) || !frame(hwnd).contains(work))
+		if (hwnd == host || hwnd == skip || !IsWindowVisible(hwnd) || cloaked(hwnd) || !frame(hwnd).contains(work)
+		    || BlurLayer::isLayerWindow(hwnd))
 			continue;
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);

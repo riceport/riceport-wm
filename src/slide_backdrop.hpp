@@ -19,7 +19,8 @@ public:
 
 	// Live copies of `sources` (the wallpaper windows) over `monitor`. False: nothing was made.
 	// Without `sharp`, only the blurred copies under windows are drawn and the rest stays clear.
-	bool create(const QRect& monitor, const QList<HWND>& sources, bool sharp = true);
+	// Without `topmost`, the window sits in the normal band (the blur layer, right above the wallpaper).
+	bool create(const QRect& monitor, const QList<HWND>& sources, bool sharp = true, bool topmost = true);
 	// The windows that draw the wallpaper over `monitor`, bottom first.
 	[[nodiscard]] static QList<HWND> wallpaperSources(const QRect& monitor);
 	[[nodiscard]] HWND window() const { return this->host; }

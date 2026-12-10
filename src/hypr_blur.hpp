@@ -22,7 +22,8 @@ public:
 	[[nodiscard]] static bool wanted(TrackedWindow* window);
 	// Something else draws this window's blur (the special workspace's xray patch): DWM's is taken off.
 	void setDrawnElsewhere(HWND hwnd, bool elsewhere);
-	[[nodiscard]] bool drawnElsewhere(HWND hwnd) const { return this->elsewhere.contains(hwnd); }
+	// Also true for windows whose blur at rest is drawn by the blur layer.
+	[[nodiscard]] bool drawnElsewhere(HWND hwnd) const;
 
 	void notifyChanged();
 	void sync(TrackedWindow* window);

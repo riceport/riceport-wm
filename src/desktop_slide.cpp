@@ -1,4 +1,7 @@
 #include "desktop_slide.hpp"
+
+#include "blur_layer.hpp"
+#include "hypr_blur.hpp"
 #include "elevated_helper/client.hpp"
 #include "thumbnail_alpha.hpp"
 #include "state_link.hpp"
@@ -245,7 +248,7 @@ QList<HWND> backdropSources(const QRect& monitor, const QList<HWND>& windows, HW
 	QList<HWND> sources;
 	for (auto i = windows.size() - 1; i >= 0; i--) {
 		auto* hwnd = windows[i];
-		if (hwnd == overlay || topmost(hwnd)) continue;
+		if (hwnd == overlay || topmost(hwnd) || BlurLayer::isLayerWindow(hwnd)) continue;
 		if (!ownWindow(hwnd) && hwnd != GetShellWindow()) continue;
 		if (rectOf(hwnd).contains(monitor)) sources.append(hwnd);
 	}
@@ -1174,7 +1177,7 @@ void DesktopSlide::layoutThumbs(double camera) {
 		std::vector<SlideBackdrop::Blur> blurs;
 		for (const auto& thumb: this->thumbs) {
 			if (thumb.desktop < 0 || thumb.window == nullptr || thumb.fullscreen) continue;
-			if (GetPropW(thumb.window, L"qs.blur") == nullptr) continue;
+			if (GetPropW(thumb.window, L"qs.blur") == nullptr && !HyprBlur::instance()->drawnElsewhere(thumb.window)) continue;
 			const auto shift = this->leftOf(thumb.desktop, camera);
 			if (!shift.has_value()) continue;
 			const auto rect = thumb.rect.translated(static_cast<int>(std::lround(*shift)), 0);

@@ -12,6 +12,7 @@
 
 #include <qloggingcategory.h>
 
+#include "blur_layer.hpp"
 #include "dwindle_scene.hpp"
 #include "util.hpp"
 
@@ -146,6 +147,7 @@ QList<HWND> SlideBackdrop::wallpaperSources(const QRect& monitor) {
 	QList<HWND> sources;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (!IsWindowVisible(hwnd) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) continue;
+		if (BlurLayer::isLayerWindow(hwnd)) continue;
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);
 		if (!isRiceportProcess(pid) && hwnd != GetShellWindow()) continue;
@@ -154,7 +156,7 @@ QList<HWND> SlideBackdrop::wallpaperSources(const QRect& monitor) {
 	return sources;
 }
 
-bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources, bool sharp) {
+bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources, bool sharp, bool topmost) {
 	this->destroy();
 	if (sources.isEmpty()) return false;
 
@@ -169,9 +171,13 @@ bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources, boo
 		registered = RegisterClassExW(&cls) != 0;
 	}
 	this->host = CreateWindowExW(
-	    WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT, HostClass, L"",
+	    WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+	        | (topmost ? WS_EX_TOPMOST : WS_EX_LAYERED),
+	    HostClass, L"",
 	    WS_POPUP, monitor.x(), monitor.y(), monitor.width(), monitor.height(), nullptr, nullptr, instance, nullptr);
 	if (this->host == nullptr) return false;
+	// Over the wallpaper all the time: a layered window lets clicks through to the desktop.
+	if (!topmost) SetLayeredWindowAttributes(this->host, 0, 255, LWA_ALPHA);
 	BOOL disableTransitions = TRUE;
 	DwmSetWindowAttribute(this->host, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions, sizeof(disableTransitions));
 

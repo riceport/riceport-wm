@@ -132,6 +132,7 @@ if (WIN32)
         src/hypr_options.cpp
         src/hypr_blur.cpp
         src/slide_backdrop.cpp
+        src/blur_layer.cpp
         src/hypr_binds.cpp
         src/lua_config.cpp
         src/bind_table.cpp

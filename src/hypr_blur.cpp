@@ -5,6 +5,7 @@
 #include <qstring.h>
 #include <qtimer.h>
 
+#include "blur_layer.hpp"
 #include "hypr_options.hpp"
 #include "hypr_window_rules.hpp"
 #include "lua_config.hpp"
@@ -56,6 +57,12 @@ bool HyprBlur::wanted(TrackedWindow* window) {
 	    && !window->fullscreen() && HyprBlur::behind(window);
 }
 
+bool HyprBlur::drawnElsewhere(HWND hwnd) const {
+	if (this->elsewhere.contains(hwnd)) return true;
+	auto* tracker = WindowTracker::instance();
+	return tracker != nullptr && BlurLayer::draws(tracker->windowFor(hwnd));
+}
+
 void HyprBlur::setDrawnElsewhere(HWND hwnd, bool elsewhere) {
 	if (elsewhere == this->elsewhere.contains(hwnd)) return;
 	if (elsewhere) this->elsewhere.insert(hwnd);
@@ -85,6 +92,7 @@ void HyprBlur::follow() {
 	};
 	QObject::connect(tracker, &WindowTracker::windowAdded, this, watch);
 	for (auto* window: tracker->windows()) watch(window);
+	BlurLayer::instance();
 }
 
 void HyprBlur::syncAll() {
@@ -97,7 +105,7 @@ void HyprBlur::sync(TrackedWindow* window) {
 	if (window == nullptr) return;
 	auto* hwnd = window->hwnd();
 	if (!IsWindow(hwnd) || (isOwnProcessWindow(hwnd) && !isShellAppWindow(hwnd))) return;
-	const auto wanted = HyprBlur::wanted(window) && !this->elsewhere.contains(hwnd);
+	const auto wanted = HyprBlur::wanted(window) && !this->elsewhere.contains(hwnd) && !BlurLayer::draws(window);
 	const auto marked = GetPropW(hwnd, L"qs.blur") != nullptr;
 	if (wanted == marked) return;
 	if (wanted) {
