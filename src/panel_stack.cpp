@@ -80,6 +80,11 @@ bool onlyBelow(HWND hwnd, Pred allowed) {
 
 bool aboveWindows(const PanelStack::Panel& panel) { return panel.layer > PanelStack::Layer::Bottom; }
 
+// The layer a fullscreen window hides, as in Hyprland.
+bool hiddenByFullscreen(const PanelStack::Panel& panel) {
+	return panel.layer == PanelStack::Layer::Top && !panel.embedded;
+}
+
 } // namespace
 
 PanelStack* PanelStack::instance() {
@@ -136,9 +141,13 @@ void PanelStack::stack(qint64 id) {
 				SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
 			auto* cover = DwindleScene::coverUnder(fullscreen);
 			auto* under = cover != nullptr && GetWindow(fullscreen, GW_HWNDNEXT) == cover ? cover : fullscreen;
-			if ((GetWindowLongPtrW(fullscreen, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0
-			    && GetWindow(under, GW_HWNDNEXT) != hwnd)
+			// The other panels may already be between the two: that is in place too, or they would take turns.
+			auto* below = GetWindow(under, GW_HWNDNEXT);
+			while (below != nullptr && below != hwnd && this->isAbovePanel(below)) below = GetWindow(below, GW_HWNDNEXT);
+			if ((GetWindowLongPtrW(fullscreen, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 && below != hwnd) {
 				SetWindowPos(hwnd, under, 0, 0, 0, 0, flags);
+				qCDebug(logLayers) << "Panel" << hwnd << "goes under the fullscreen window" << fullscreen;
+			}
 			return;
 		}
 		auto delayingBar = this->barLeavingScreen(panel);
@@ -246,11 +255,11 @@ bool PanelStack::shellFullscreen(HWND hwnd) const {
 }
 
 bool PanelStack::barLeavingScreen(const Panel& panel) const {
-	return panel.bar && this->mFullscreenBarTransition.contains(MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL));
+	return hiddenByFullscreen(panel) && this->mFullscreenBarTransition.contains(MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL));
 }
 
 HWND PanelStack::managedFullscreenForBar(const Panel& panel) const {
-	if (!panel.bar) return nullptr;
+	if (!hiddenByFullscreen(panel)) return nullptr;
 	return this->mManagedFullscreen.value(MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL));
 }
 
@@ -259,7 +268,7 @@ bool PanelStack::holdingFullscreenBar(HWND hwnd) const {
 }
 
 bool PanelStack::dwindleBarAbove(const Panel& panel) const {
-	return panel.bar && this->dwindleBarMonitors.contains(MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL));
+	return hiddenByFullscreen(panel) && this->dwindleBarMonitors.contains(MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL));
 }
 
 void PanelStack::setFullscreenAppActive(bool active) {
@@ -297,15 +306,21 @@ bool PanelStack::isAbovePanel(HWND hwnd) const {
 	});
 }
 
-HWND PanelStack::fullscreenBarHandle(HMONITOR monitor) const {
+QList<HWND> PanelStack::panelsOverFullscreen(HMONITOR monitor) const {
+	QSet<HWND> panels;
 	for (const auto& panel: this->members()) {
 		auto* hwnd = panel.hwnd;
-		if (hwnd != nullptr && IsWindowVisible(hwnd)
+		if (hwnd != nullptr && IsWindowVisible(hwnd) && topmost(hwnd)
 		    && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == monitor
 		    && this->managedFullscreenForBar(panel) != nullptr)
-			return hwnd;
+			panels.insert(hwnd);
 	}
-	return nullptr;
+	QList<HWND> list;
+	if (panels.isEmpty()) return list;
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		if (panels.contains(hwnd)) list.prepend(hwnd);
+	}
+	return list;
 }
 
 void PanelStack::prepareFullscreenBarHandoff(HMONITOR monitor) { this->mFullscreenBarHandoffs.insert(monitor); }
@@ -324,7 +339,7 @@ void PanelStack::setDwindleBarAbove(HMONITOR monitor, bool above) {
 	for (auto id: QList(this->order)) {
 		auto found = this->info.find(id);
 		if (found == this->info.end()) continue;
-		if (found->bar && found->hwnd != nullptr
+		if (hiddenByFullscreen(*found) && found->hwnd != nullptr
 		    && MonitorFromWindow(found->hwnd, MONITOR_DEFAULTTONULL) == monitor)
 			this->requestLayer(id);
 	}

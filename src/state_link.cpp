@@ -70,7 +70,6 @@ PanelStack::Panel panelFrom(const QCborMap& command) {
 	    .id = command.value(QStringLiteral("id")).toInteger(),
 	    .hwnd = reinterpret_cast<HWND>(static_cast<quintptr>(command.value(QStringLiteral("h")).toInteger())), // NOLINT
 	    .layer = static_cast<PanelStack::Layer>(command.value(QStringLiteral("layer")).toInteger()),
-	    .bar = command.value(QStringLiteral("bar")).toBool(),
 	    .embedded = command.value(QStringLiteral("emb")).toBool(),
 	};
 }

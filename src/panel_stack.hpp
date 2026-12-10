@@ -24,7 +24,6 @@ public:
 		qint64 id = 0;
 		HWND hwnd = nullptr;
 		Layer layer = Layer::Top;
-		bool bar = false;
 		bool embedded = false;
 	};
 
@@ -46,7 +45,9 @@ public:
 	// A panel of a layer above the windows, wherever it is stacked now: a fullscreen window sends a bar below
 	// itself, out of the topmost band, where one as big as the screen passes for the wallpaper.
 	[[nodiscard]] bool isAbovePanel(HWND hwnd) const;
-	[[nodiscard]] HWND fullscreenBarHandle(HMONITOR monitor) const;
+	// The top layer's panels still over a managed window that goes fullscreen, from the lowest to the highest:
+	// as in Hyprland they fade out over it, whatever each dot calls them.
+	[[nodiscard]] QList<HWND> panelsOverFullscreen(HMONITOR monitor) const;
 	void prepareFullscreenBarHandoff(HMONITOR monitor);
 	void finishFullscreenBarHandoff(HMONITOR monitor, bool presenting);
 	void setDwindleBarAbove(HMONITOR monitor, bool above);

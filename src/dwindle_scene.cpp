@@ -741,7 +741,8 @@ private:
 	bool hideFloatsUnderReal(qint64 now);
 	void dropFloating();
 	[[nodiscard]] bool staysAbove(HWND hwnd) const;
-	bool updateFullscreenBar(HWND window, qint64 now, bool instant);
+	bool fadePanels(bool fullscreen, qint64 now, bool instant);
+	void dropPanels();
 	void publishDragScene() const;
 	bool makeTileColor();
 	bool addDiagnosticMarker(Tile& tile);
@@ -849,8 +850,9 @@ private:
 		float radius = 0.0f;
 	};
 	std::unique_ptr<HoldBlur> holdBlur;
-	std::unique_ptr<Thumbnail> fullscreenBar;
-	ComPtr<IDCompositionEffectGroup> fullscreenBarFade;
+	std::vector<std::unique_ptr<Thumbnail>> panelCopies;
+	ComPtr<IDCompositionVisual> panelGroup;
+	ComPtr<IDCompositionEffectGroup> panelFade;
 	std::map<HWND, std::unique_ptr<Underlay>> underlay;
 	std::map<HWND, std::unique_ptr<FloatingCopy>> floats;
 	ComPtr<IDCompositionVisual> dimVisual;
@@ -2303,31 +2305,50 @@ QRect Scene::frameForDrag(HWND window) const {
 	return found->second->shownAt(counter()).toRect();
 }
 
-bool Scene::updateFullscreenBar(HWND window, qint64 now, bool instant) {
-	if (this->fullscreenBar != nullptr) {
-		if (FAILED(this->root->RemoveVisual(this->fullscreenBar->visual.Get()))) return false;
-	}
-	if (window == nullptr) {
-		this->fullscreenBar.reset();
-		this->fullscreenBarFade.Reset();
+// As in Hyprland, the panels stay over the window that goes fullscreen while they fade, with the dot's fadeLayers,
+// and go on with whatever animation of their own they have: these are live copies, the real ones go down behind.
+bool Scene::fadePanels(bool fullscreen, qint64 now, bool instant) {
+	if (this->panelGroup != nullptr && FAILED(this->root->RemoveVisual(this->panelGroup.Get()))) return false;
+	if (!fullscreen) {
+		this->dropPanels();
 		return true;
 	}
-	if (this->fullscreenBar == nullptr) {
-		const auto bounds = frame(window);
-		const auto shown = bounds.intersected(this->work);
-		if (shown.isEmpty()) return true;
-		auto bar = std::make_unique<Thumbnail>();
-		if (!this->addSource(*bar, window, shown.translated(-bounds.topLeft()))) return true;
-		if (FAILED(bar->visual->SetOffsetX(static_cast<float>(shown.x() - this->work.x())))
-		    || FAILED(bar->visual->SetOffsetY(static_cast<float>(shown.y() - this->work.y())))
-		    || FAILED(this->device->CreateEffectGroup(this->fullscreenBarFade.ReleaseAndGetAddressOf()))
-		    || !this->animate(instant ? 0.0f : 1.0f, 0.0f, now,
-		                      [this](auto value) { return this->fullscreenBarFade->SetOpacity(value); })
-		    || FAILED(bar->visual->SetEffect(this->fullscreenBarFade.Get())))
+	if (this->panelGroup == nullptr) {
+		const auto& fading = dwindle::animations().fadeLayers;
+		if (instant || fading.seconds <= 0) return true;
+		const auto windows = PanelStack::instance()->panelsOverFullscreen(MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL));
+		if (windows.isEmpty()) return true;
+		if (FAILED(this->device->CreateVisual(this->panelGroup.GetAddressOf()))
+		    || FAILED(this->device->CreateEffectGroup(this->panelFade.ReleaseAndGetAddressOf()))
+		    || !this->animate(1.0f, 0.0f, now, [this](auto value) { return this->panelFade->SetOpacity(value); },
+		                      fading.seconds, fading.curve)
+		    || FAILED(this->panelGroup->SetEffect(this->panelFade.Get())))
+		{
+			this->dropPanels();
 			return false;
-		this->fullscreenBar = std::move(bar);
+		}
+		for (auto* window: windows) {
+			const auto bounds = frame(window);
+			const auto shown = bounds.intersected(this->work);
+			if (shown.isEmpty()) continue;
+			auto panel = std::make_unique<Thumbnail>();
+			if (!this->addSource(*panel, window, shown.translated(-bounds.topLeft()))
+			    || FAILED(panel->visual->SetOffsetX(static_cast<float>(shown.x() - this->work.x())))
+			    || FAILED(panel->visual->SetOffsetY(static_cast<float>(shown.y() - this->work.y())))
+			    || FAILED(this->panelGroup->AddVisual(panel->visual.Get(), FALSE, nullptr)))
+				continue;
+			this->panelCopies.push_back(std::move(panel));
+		}
+		qCDebug(logDwindleScene) << "Fading" << this->panelCopies.size() << "of" << windows.size()
+		                         << "panels over the fullscreen window in" << fading.seconds << "s";
 	}
-	return SUCCEEDED(this->root->AddVisual(this->fullscreenBar->visual.Get(), FALSE, nullptr));
+	return SUCCEEDED(this->root->AddVisual(this->panelGroup.Get(), FALSE, nullptr));
+}
+
+void Scene::dropPanels() {
+	this->panelGroup.Reset();
+	this->panelFade.Reset();
+	this->panelCopies.clear();
 }
 
 bool Scene::matches(const QList<DwindleTile>& plan) const {
@@ -2515,10 +2536,6 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			return false;
 		}
 	}
-	auto* bar = fullscreen != nullptr
-	          ? PanelStack::instance()->fullscreenBarHandle(MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL))
-	          : nullptr;
-	if (!this->updateFullscreenBar(bar, start, instant && !continuing)) return false;
 	auto* front = fullscreen != nullptr ? fullscreen
 	              : this->focused != nullptr ? this->focused : leavingFullscreen;
 	if (front == nullptr) front = this->activeTile();
@@ -2562,6 +2579,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	}
 	const auto uncovering = !continuing && (leavingFullscreen != nullptr || (instant && fadeAround != nullptr));
 	this->copyFloating(start, fadeAround, uncovering);
+	if (!this->fadePanels(fullscreen != nullptr, start, instant && !continuing)) return false;
 	if (!succeeded(this->device->Commit(), "Commit")) return false;
 	if (fresh && instant && !continuing && this->focused != nullptr && this->focused == fadeAround)
 		return this->holdNow();
@@ -2574,7 +2592,8 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	this->hurrying = false;
 	this->idle.start(static_cast<int>((plan.isEmpty() ? std::max(dwindle::animations().popOut.seconds, dwindle::animations().fadeOut.seconds)
 	                                                   : std::max({dwindle::animations().move.seconds, dwindle::animations().popIn.seconds, dwindle::animations().fadeIn.seconds,
-	                                                               this->closingTiles.empty() ? 0.0 : dwindle::animations().fadeOut.seconds}))
+	                                                               this->closingTiles.empty() ? 0.0 : dwindle::animations().fadeOut.seconds,
+	                                                               this->panelGroup == nullptr ? 0.0 : dwindle::animations().fadeLayers.seconds}))
 	                                  * 1000)
 	                 + SettleMs);
 	this->sample.start();
@@ -3267,8 +3286,7 @@ void Scene::hide() {
 		this->backdrop.handle = nullptr;
 	}
 	this->backdrop.visual.Reset();
-	this->fullscreenBar.reset();
-	this->fullscreenBarFade.Reset();
+	this->dropPanels();
 	this->underlay.clear();
 	this->floats.clear();
 	this->dimVisual.Reset();
@@ -3374,6 +3392,7 @@ void DwindleScene::followAnimations(const HyprAnimationTree& tree) {
 	current.popOutStyle = tree.animation(QStringLiteral("windowsOut")).style;
 	current.fadeIn = timing(QStringLiteral("fadeIn"));
 	current.fadeOut = timing(QStringLiteral("fadeOut"));
+	current.fadeLayers = timing(QStringLiteral("fadeLayersIn"));
 	const QRectF unit(0, 0, 1000, 1000);
 	const auto shape = [&tree, &unit](const QString& leaf, bool close, double& x, double& y, bool& byPercent) {
 		const auto style = tree.animation(leaf).style;

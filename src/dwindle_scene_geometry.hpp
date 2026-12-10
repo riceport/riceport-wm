@@ -34,6 +34,8 @@ struct Animations {
 	Timing popOut {.seconds = 0.2};
 	Timing fadeIn;
 	Timing fadeOut {.seconds = 0.2};
+	// Panels hidden by a fullscreen window: Hyprland uses the timing of fadeLayersIn both ways.
+	Timing fadeLayers;
 	double popInScaleX = 0.8;
 	double popInScaleY = 0.8;
 	double popOutScaleX = 0.9;
