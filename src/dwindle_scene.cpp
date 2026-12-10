@@ -364,10 +364,14 @@ struct AnimatedFrame {
 	QRect target;
 	qint64 start = 0;
 	qint64 popStart = 0;
+	// The timing of this move: windowsMove, or windowsIn until the window has finished opening.
+	dwindle::Timing motion = dwindle::animations().move;
+	qint64 opensUntil = 0;
 
 	[[nodiscard]] QRectF at(qint64 now) const {
+		if (this->motion.seconds <= 0) return this->target;
 		auto elapsed = static_cast<double>(now - this->start) / frequency();
-		return dwindle::interpolate(this->from, this->target, std::clamp(elapsed / dwindle::animations().move.seconds, 0.0, 1.0));
+		return dwindle::interpolate(this->from, this->target, std::clamp(elapsed / this->motion.seconds, 0.0, 1.0), this->motion.curve);
 	}
 
 	[[nodiscard]] QRectF shownAt(qint64 now) const {
@@ -463,11 +467,13 @@ struct Tile: AnimatedFrame {
 	float radius = 0;
 	float radiusFrom = 0;
 	[[nodiscard]] float radiusAt(qint64 now) const {
-		const auto progress = static_cast<double>(now - this->start) / (dwindle::animations().move.seconds * frequency());
-		return std::lerp(this->radiusFrom, this->radius, static_cast<float>(dwindle::ease(progress)));
+		if (this->motion.seconds <= 0) return this->radius;
+		const auto progress = static_cast<double>(now - this->start) / (this->motion.seconds * frequency());
+		return std::lerp(this->radiusFrom, this->radius, static_cast<float>(dwindle::ease(progress, this->motion.curve)));
 	}
 	IDCompositionVisual* visibleContent = nullptr;
 	bool fadingIn = false;
+	qint64 fadeStart = 0;
 	bool closingReflow = false;
 	DwindleFullscreen fullscreen = DwindleFullscreen::None;
 	bool floating = false;
@@ -714,6 +720,7 @@ private:
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
 	            std::optional<float> cornerRadius);
 	bool pop(Tile& tile, const QRect& target, qint64 now, bool closing, float initialOpacity);
+	bool open(Tile& tile, const QRect& target, qint64 now, float initialOpacity, std::optional<float> cornerRadius);
 	bool startCloseVisual(HWND window, std::unique_ptr<Tile> tile, const QRect& bounds,
 	                      qint64 now, float opacity);
 	void closeVisibleTile(HWND window, const Tile& tile);
@@ -1117,7 +1124,7 @@ bool Scene::setNativeSize(Thumbnail& thumb, HWND window) {
 }
 
 bool Scene::animate(float from, float to, qint64 time, auto setter, double duration, const dwindle::Curve& curve) {
-	if (from == to) return SUCCEEDED(setter(to));
+	if (from == to || duration <= 0) return SUCCEEDED(setter(to));
 	ComPtr<IDCompositionAnimation> animation;
 	LARGE_INTEGER begin {};
 	begin.QuadPart = time;
@@ -1280,10 +1287,10 @@ bool Scene::animateMirror(Mirror& mirror, const Tile& source) {
 	const auto to = QRectF(source.target.translated(-this->work.topLeft()));
 	const auto from = source.from.isEmpty() ? to : source.from.translated(-this->work.topLeft());
 	const auto start = source.start;
-	return this->animate(from.x(), to.x(), start, [&mirror](auto value) { return mirror.container->SetOffsetX(value); })
-	    && this->animate(from.y(), to.y(), start, [&mirror](auto value) { return mirror.container->SetOffsetY(value); })
-	    && this->animate(from.width(), to.width(), start, [&mirror](auto value) { return mirror.clip->SetRight(value); })
-	    && this->animate(from.height(), to.height(), start, [&mirror](auto value) { return mirror.clip->SetBottom(value); });
+	return this->animate(from.x(), to.x(), start, [&mirror](auto value) { return mirror.container->SetOffsetX(value); }, source.motion.seconds, source.motion.curve)
+	    && this->animate(from.y(), to.y(), start, [&mirror](auto value) { return mirror.container->SetOffsetY(value); }, source.motion.seconds, source.motion.curve)
+	    && this->animate(from.width(), to.width(), start, [&mirror](auto value) { return mirror.clip->SetRight(value); }, source.motion.seconds, source.motion.curve)
+	    && this->animate(from.height(), to.height(), start, [&mirror](auto value) { return mirror.clip->SetBottom(value); }, source.motion.seconds, source.motion.curve);
 }
 
 // The same opacity animation the source tile's fade got in update(): same values, start time and curve.
@@ -1471,9 +1478,9 @@ bool Scene::stretchLive(Tile& tile) {
 	const auto width = static_cast<float>(tile.liveSize.width());
 	const auto height = static_cast<float>(tile.liveSize.height());
 	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleX(value); })
+	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
 	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleY(value); });
+	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
 }
 
 bool Scene::stretchRetained(Tile& tile) {
@@ -1485,9 +1492,9 @@ bool Scene::stretchRetained(Tile& tile) {
 	const auto width = static_cast<float>(tile.retainedSize.width());
 	const auto height = static_cast<float>(tile.retainedSize.height());
 	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleX(value); })
+	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
 	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleY(value); });
+	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
 }
 
 void Scene::startCapture(Tile& tile, HWND window) {
@@ -1591,9 +1598,9 @@ bool Scene::stretchCaptured(Tile& tile) {
 	const auto width = static_cast<float>(tile.capturedSize.cx);
 	const auto height = static_cast<float>(tile.capturedSize.cy);
 	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleX(value); })
+	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
 	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleY(value); });
+	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
 }
 
 bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
@@ -1760,6 +1767,7 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	tile.start = now;
 	tile.popStart = closing ? 0 : now;
 	tile.fadingIn = !closing && initialOpacity < 1.0f;
+	tile.fadeStart = now;
 	const auto local = target.translated(-this->work.topLeft());
 	const auto radius = static_cast<float>(
 	    std::min({double(tile.radius), target.width() / 2.0, target.height() / 2.0})
@@ -1802,6 +1810,23 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	    && this->stretchLive(tile) && this->stretchCaptured(tile);
 }
 
+// Opens a window as Hyprland does: its box grows from where the style starts it, with its content stretched to
+// it, while the corners keep their radius and the blurred background behind stays where it is.
+bool Scene::open(Tile& tile, const QRect& target, qint64 now, float initialOpacity, std::optional<float> cornerRadius) {
+	const auto& animations = dwindle::animations();
+	const auto start = hyprWindowMotion(animations.popInStyle, {}, QRectF(target), QRectF(this->work), false).from;
+	tile.popStart = 0;
+	tile.motion = animations.popIn;
+	tile.opensUntil = now + static_cast<qint64>(animations.popIn.seconds * frequency());
+	tile.start = 0;
+	tile.radiusFrom = tile.radius;
+	tile.fadingIn = initialOpacity < 1.0f;
+	tile.fadeStart = now;
+	return this->animate(initialOpacity, 1.0f, now, [&tile](auto value) { return tile.fade->SetOpacity(value); },
+	                     animations.fadeIn.seconds, animations.fadeIn.curve)
+	    && this->update(tile, start, target, now, cornerRadius);
+}
+
 bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64 now,
                    std::optional<float> cornerRadius) {
 	if (tile.pop != nullptr
@@ -1810,6 +1835,11 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	        || !this->animate(origin.height() / 2.0f, target.height() / 2.0f, now,
 	                          [&tile](auto value) { return tile.pop->SetCenterY(value); })))
 		return false;
+	const auto opening = now < tile.opensUntil;
+	if (!opening) tile.motion = dwindle::animations().move;
+	const auto move = [this, &tile, now](double from, double to, auto setter) {
+		return this->animate(static_cast<float>(from), static_cast<float>(to), now, setter, tile.motion.seconds, tile.motion.curve);
+	};
 	tile.radiusFrom = cornerRadius == 0.0f ? 0.0f : tile.radiusAt(now);
 	tile.radius = cornerRadius.value_or(tile.radius);
 	if (cornerRadius && tile.radiusFrom != tile.radius)
@@ -1832,9 +1862,10 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	const auto radius = [](float limit, const QRectF& box) {
 		return static_cast<float>(std::min({double(limit), box.width() / 2, box.height() / 2}));
 	};
-	const auto corner = [this, fromRadius = radius(tile.radiusFrom, from),
-	                     toRadius = radius(tile.radius, to), now](auto setter) {
-		return this->animate(fromRadius, toRadius, now, setter);
+	// A window opens from almost nothing with the corners it will have: they do not grow with it.
+	const auto corner = [&move, fromRadius = radius(tile.radiusFrom, opening ? to : from),
+	                     toRadius = radius(tile.radius, to)](auto setter) {
+		return move(fromRadius, toRadius, setter);
 	};
 	const bool animated = this->alignLiveReflow(tile)
 	    && corner([&tile](auto value) { return tile.clip->SetTopLeftRadiusX(value); })
@@ -1846,18 +1877,18 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	    && corner([&tile](auto value) { return tile.clip->SetBottomRightRadiusX(value); })
 	    && corner([&tile](auto value) { return tile.clip->SetBottomRightRadiusY(value); })
 	    && (tile.blurVisual == nullptr
-	        || (this->animate(-from.x(), -to.x(), now, [&tile](auto value) { return tile.blurVisual->SetOffsetX(value); })
-	            && this->animate(-from.y(), -to.y(), now, [&tile](auto value) { return tile.blurVisual->SetOffsetY(value); })))
-	    && this->animate(from.x(), to.x(), now, [&tile](auto value) {
+	        || (move(-from.x(), -to.x(), [&tile](auto value) { return tile.blurVisual->SetOffsetX(value); })
+	            && move(-from.y(), -to.y(), [&tile](auto value) { return tile.blurVisual->SetOffsetY(value); })))
+	    && move(from.x(), to.x(), [&tile](auto value) {
 		    return tile.container->SetOffsetX(value);
 	    })
-	    && this->animate(from.y(), to.y(), now, [&tile](auto value) {
+	    && move(from.y(), to.y(), [&tile](auto value) {
 		    return tile.container->SetOffsetY(value);
 	    })
-	    && this->animate(from.width(), to.width(), now, [&tile](auto value) {
+	    && move(from.width(), to.width(), [&tile](auto value) {
 		    return tile.clip->SetRight(value);
 	    })
-	    && this->animate(from.height(), to.height(), now, [&tile](auto value) {
+	    && move(from.height(), to.height(), [&tile](auto value) {
 		    return tile.clip->SetBottom(value);
 	    });
 	if (animated) this->syncMirrors(tile);
@@ -1971,7 +2002,7 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 	auto opacity = tile.opacityAt(now);
 	if (tile.fadingIn && tile.opacityStart == 0) {
 		const auto& fading = dwindle::animations().fadeIn;
-		const auto progress = static_cast<double>(now - tile.popStart) / (fading.seconds * frequency());
+		const auto progress = static_cast<double>(now - tile.fadeStart) / (fading.seconds * frequency());
 		opacity = static_cast<float>(dwindle::ease(progress, fading.curve));
 	}
 	if (opacity <= 0.0f) {
@@ -2240,7 +2271,10 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			const auto opening = pictured || placement.previous.isEmpty();
 			const auto from = opening && !pictured && layoutWork.contains(placement.openingFrame)
 			                ? placement.openingFrame : placement.target;
-			scheduled = this->pop(tile, from, start, false, opening ? 0.0f : 1.0f);
+			if (DwindleScene::stretchesContent() && from == placement.target)
+				scheduled = this->open(tile, from, start, opening ? 0.0f : 1.0f, placement.cornerRadius);
+			else
+				scheduled = this->pop(tile, from, start, false, opening ? 0.0f : 1.0f);
 			if (scheduled && from != placement.target) {
 				scheduled = this->update(tile, QRectF(from), placement.target, start, placement.cornerRadius);
 				qCDebug(logDwindleScene) << "Dwindle opening" << placement.window << from
@@ -3076,6 +3110,7 @@ void DwindleScene::followAnimations(const HyprAnimationTree& tree) {
 	auto& current = dwindle::animations();
 	current.move = timing(QStringLiteral("windowsMove"));
 	current.popIn = timing(QStringLiteral("windowsIn"));
+	current.popInStyle = tree.animation(QStringLiteral("windowsIn")).style;
 	current.popOut = timing(QStringLiteral("windowsOut"));
 	current.fadeIn = timing(QStringLiteral("fadeIn"));
 	current.fadeOut = timing(QStringLiteral("fadeOut"));

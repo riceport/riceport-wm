@@ -8,6 +8,7 @@
 
 #include <qlist.h>
 #include <qrect.h>
+#include <qstring.h>
 
 namespace qs::windows::dwindle {
 
@@ -38,6 +39,7 @@ struct Animations {
 	double popOutScaleX = 0.9;
 	double popOutScaleY = 0.9;
 	bool popInByPercent = true;
+	QString popInStyle;
 	bool popOutByPercent = true;
 };
 
@@ -145,8 +147,8 @@ inline double curveValue(const QList<CurveSegment>& segments, double time) {
 	return active->value + s * (active->linear + s * (active->quadratic + s * active->cubic));
 }
 
-inline QRectF interpolate(const QRectF& from, const QRectF& to, double t) {
-	const auto weight = ease(t);
+inline QRectF interpolate(const QRectF& from, const QRectF& to, double t, const Curve& curve = animations().move.curve) {
+	const auto weight = ease(t, curve);
 	return {
 	    std::lerp(from.x(), to.x(), weight),
 	    std::lerp(from.y(), to.y(), weight),
