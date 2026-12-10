@@ -327,6 +327,13 @@ bool PanelStack::isAbovePanel(HWND hwnd) const {
 	});
 }
 
+bool PanelStack::isWallpaper(HWND hwnd) const {
+	if (hwnd == nullptr) return false;
+	return hwnd == GetShellWindow() || std::ranges::any_of(this->info, [hwnd](const Panel& panel) {
+		return panel.hwnd == hwnd && !panel.embedded && !aboveWindows(panel);
+	});
+}
+
 QList<HWND> PanelStack::panelsOverFullscreen(HMONITOR monitor) const {
 	QSet<HWND> panels;
 	for (const auto& panel: this->members()) {

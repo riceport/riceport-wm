@@ -148,10 +148,7 @@ QList<HWND> SlideBackdrop::wallpaperSources(const QRect& monitor) {
 	QList<HWND> sources;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (!IsWindowVisible(hwnd) || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) continue;
-		if (BlurLayer::isLayerWindow(hwnd) || PanelStack::instance()->isAbovePanel(hwnd)) continue;
-		DWORD pid = 0;
-		GetWindowThreadProcessId(hwnd, &pid);
-		if (!isRiceportProcess(pid) && hwnd != GetShellWindow()) continue;
+		if (!PanelStack::instance()->isWallpaper(hwnd)) continue;
 		if (rectOf(hwnd).contains(monitor)) sources.prepend(hwnd);
 	}
 	return sources;

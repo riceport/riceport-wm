@@ -45,6 +45,9 @@ public:
 	// A panel of a layer above the windows, wherever it is stacked now: a fullscreen window sends a bar below
 	// itself, out of the topmost band, where one as big as the screen passes for the wallpaper.
 	[[nodiscard]] bool isAbovePanel(HWND hwnd) const;
+	// What lies behind every window: the desktop itself or a panel of a layer below the windows. Being ours and as
+	// big as the screen is not enough: so are the bar, the scene and the window that draws a drag.
+	[[nodiscard]] bool isWallpaper(HWND hwnd) const;
 	// The top layer's panels still over a managed window that goes fullscreen, from the lowest to the highest:
 	// as in Hyprland they fade out over it, whatever each dot calls them.
 	[[nodiscard]] QList<HWND> panelsOverFullscreen(HMONITOR monitor) const;

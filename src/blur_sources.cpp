@@ -66,7 +66,7 @@ QList<Behind> behind(HWND window, const QList<HWND>& skip, const QRect& area, bo
 		if (hwnd != shell && !everything) {
 			DWORD pid = 0;
 			GetWindowThreadProcessId(hwnd, &pid);
-			const auto wallpaper = !topmost(hwnd) && rect.contains(monitor) && !PanelStack::instance()->isAbovePanel(hwnd);
+			const auto wallpaper = rect.contains(monitor) && PanelStack::instance()->isWallpaper(hwnd);
 			if (isRiceportProcess(pid) && !BlurLayer::isLayerWindow(hwnd) && !wallpaper) continue;
 		}
 		found.prepend({.hwnd = hwnd, .rect = rect, .opacity = layeredWindowAlpha(hwnd)});
