@@ -96,11 +96,12 @@ private:
 	void rememberFloating();
 	void placeFloating();
 	[[nodiscard]] bool floats(const Entry& entry) const;
-	bool handle(ScratchpadEvent event);
+	// `why` goes to the log when the special closes.
+	bool handle(ScratchpadEvent event, const QString& why = {});
 	void prepare();
 	void enter();
 	void leave();
-	void hideNow();
+	void hideNow(const QString& why);
 	void slide(bool in);
 	void closeCover();
 	void placeCover();

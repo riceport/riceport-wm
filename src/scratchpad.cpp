@@ -270,16 +270,17 @@ Scratchpad::Scratchpad(QObject* parent): QObject(parent) {
 		});
 	QObject::connect(VirtualDesktops::instance(), &VirtualDesktops::currentChanged, this, [this]() {
 		auto* desktops = VirtualDesktops::instance();
-		if (this->shown() && desktops->currentIndex() != this->openedDesktop) this->hideNow();
+		if (this->shown() && desktops->currentIndex() != this->openedDesktop)
+			this->hideNow(QStringLiteral("the desktop changed"));
 	});
 	QObject::connect(VirtualDesktops::instance(), &VirtualDesktops::shownChanged, this, [this]() {
 		if (this->shown() && VirtualDesktops::instance()->shownIndex() != this->openedDesktop)
-			this->hideNow();
+			this->hideNow(QStringLiteral("another desktop is shown"));
 	});
 }
 
-void Scratchpad::hideNow() {
-	this->handle(ScratchpadEvent::HideNow);
+void Scratchpad::hideNow(const QString& why) {
+	this->handle(ScratchpadEvent::HideNow, why);
 }
 
 bool Scratchpad::contains(const TrackedWindow* window) const {
@@ -397,13 +398,13 @@ void Scratchpad::toggle(const QString& name) {
 	const auto key = normalName(name);
 	if (this->shown() && key != this->mActive) {
 		this->startOutgoing();
-		this->hideNow();
+		this->hideNow(QStringLiteral("another special opens"));
 		this->activate(key);
 		this->handle(ScratchpadEvent::Show);
 		return;
 	}
 	if (!this->shown()) this->activate(key);
-	this->handle(toggleEvent(this->phase));
+	this->handle(toggleEvent(this->phase), QStringLiteral("a bind or an order toggled it"));
 }
 
 void Scratchpad::open(const QString& name) {
@@ -432,7 +433,7 @@ void Scratchpad::add(TrackedWindow* window, bool follow, const QString& name) {
 			this->activate(key);
 		} else if (follow) {
 			this->startOutgoing();
-			this->hideNow();
+			this->hideNow(QStringLiteral("a window goes to another special"));
 			this->activate(key);
 		} else {
 			if (this->nameOf(window).isEmpty()) this->stash(window, key);
@@ -481,7 +482,7 @@ void Scratchpad::remove(TrackedWindow* window) {
 	this->removeStashed(window, true);
 }
 
-bool Scratchpad::handle(ScratchpadEvent event) {
+bool Scratchpad::handle(ScratchpadEvent event, const QString& why) {
 	auto from = this->phase;
 	auto to = nextPhase(from, event);
 	if (to == from) return false;
@@ -489,6 +490,7 @@ bool Scratchpad::handle(ScratchpadEvent event) {
 	this->phase = to;
 	qCDebug(logScratchpad) << "Special goes from" << static_cast<int>(from) << "to"
 	                       << static_cast<int>(to);
+	if (wasAnnounced && !this->announced()) qCDebug(logScratchpad) << "Special" << this->mActive << "closes:" << why;
 
 	switch (to) {
 	case ScratchpadPhase::Preparing: this->prepare(); break;
@@ -1544,7 +1546,7 @@ LRESULT CALLBACK Scratchpad::dimProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
 	case WM_MBUTTONDOWN:
 		QMetaObject::invokeMethod(
 		    Scratchpad::instance(),
-		    [] { Scratchpad::instance()->handle(ScratchpadEvent::Hide); },
+		    [] { Scratchpad::instance()->handle(ScratchpadEvent::Hide, QStringLiteral("a click outside its windows")); },
 		    Qt::QueuedConnection
 		);
 		return 0;
@@ -1571,7 +1573,7 @@ void Scratchpad::onWindowRemoved(TrackedWindow* window) {
 	}
 	this->prune();
 	if (this->shown() && this->entries.isEmpty()) {
-		this->handle(ScratchpadEvent::Hide);
+		this->handle(ScratchpadEvent::Hide, QStringLiteral("its last window closed"));
 		return;
 	}
 	this->relayout();
@@ -1593,7 +1595,16 @@ void Scratchpad::onActiveWindowChanged() {
 	if ((GetWindowLongPtrW(active->hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0
 	    && VirtualDesktops::instance()->isWindowPinned(active->hwnd()))
 		return;
-	this->handle(ScratchpadEvent::Hide);
+	POINT cursor {};
+	GetCursorPos(&cursor);
+	this->handle(
+	    ScratchpadEvent::Hide,
+	    QStringLiteral("the focus went to %1 %2, cursor at %3,%4")
+	        .arg(reinterpret_cast<quintptr>(active->hwnd()), 0, 16)
+	        .arg(active->appId())
+	        .arg(cursor.x)
+	        .arg(cursor.y)
+	);
 }
 
 void Scratchpad::releaseAll() {

@@ -227,11 +227,13 @@ QString FocusShadow::workspaceOf(const TrackedWindow* window) const {
 
 FocusFacts FocusShadow::liveFacts(const TrackedWindow* window) const {
 	auto* tiling = TilingManager::active();
+	auto* scratchpad = Scratchpad::instance();
 	return {
 	    .exists = true,
 	    .mapped = IsIconic(window->hwnd()) == FALSE && IsWindowVisible(window->hwnd()) != FALSE,
 	    .floating = tiling == nullptr || !tiling->isTiled(const_cast<TrackedWindow*>(window)), // NOLINT
 	    .pinned = window->desktop() < 0 && !Scratchpad::holds(window),
+	    .besideSpecial = scratchpad->shown() && MonitorFromWindow(window->hwnd(), MONITOR_DEFAULTTONEAREST) != scratchpad->monitor(),
 	    .workspace = this->workspaceOf(window),
 	};
 }
@@ -250,7 +252,8 @@ QString FocusShadow::activeWorkspace() const {
 
 QString FocusShadow::activeSpecial() const {
 	auto* scratchpad = Scratchpad::instance();
-	return scratchpad->shown() ? QStringLiteral("special:") + scratchpad->activeName() : QString();
+	// On its way out it no longer counts, as in Hyprland.
+	return scratchpad->announced() ? QStringLiteral("special:") + scratchpad->activeName() : QString();
 }
 
 FocusId FocusShadow::fullscreenOn(const QString& workspace) const {
@@ -814,7 +817,17 @@ bool FocusShadow::foreignForeground() {
 	return true;
 }
 
+bool FocusShadow::boxHolds(const TrackedWindow* window, QPoint point) {
+	if (Scratchpad::stashes(window) || (Scratchpad::holds(window) && !Scratchpad::instance()->announced())) return false;
+	if (auto* tiling = TilingManager::active()) {
+		const auto goal = tiling->goalFrame(window->hwnd());
+		if (!goal.isEmpty()) return goal.contains(point);
+	}
+	return window->rect().contains(point);
+}
+
 FocusId FocusShadow::hovered(POINT point) const {
+	const QPoint at(point.x, point.y);
 	auto* tracker = WindowTracker::instance();
 	auto* top = root(WindowFromPoint(point));
 	if (top == nullptr) return 0;
@@ -822,14 +835,18 @@ FocusId FocusShadow::hovered(POINT point) const {
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && hwnd != top; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		auto* window = tracker->windowFor(hwnd);
 		if (window == nullptr || IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE || cloaked(hwnd)) continue;
-		if (window->rect().contains(QPoint(point.x, point.y))) return toId(hwnd);
+		if (boxHolds(window, at)) return toId(hwnd);
 	}
-	if (auto* window = tracker->windowFor(top)) return toId(window->hwnd());
-	if (!ownWindow(top)) return 0;
+	if (auto* window = tracker->windowFor(top)) {
+		// Still where it was, on its way to another place in the layout: what counts is the tile that takes over.
+		if (boxHolds(window, at) || !window->rect().contains(at)) return toId(top);
+	} else if (!ownWindow(top)) {
+		return 0;
+	}
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		auto* window = tracker->windowFor(hwnd);
 		if (window == nullptr || IsWindowVisible(hwnd) == FALSE || IsIconic(hwnd) != FALSE || cloaked(hwnd)) continue;
-		if (window->rect().contains(QPoint(point.x, point.y))) return toId(hwnd);
+		if (boxHolds(window, at)) return toId(hwnd);
 	}
 	return 0;
 }

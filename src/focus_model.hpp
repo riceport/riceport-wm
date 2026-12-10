@@ -32,6 +32,7 @@ struct FocusFacts {
 	bool pinned = false;
 	bool layer = false;
 	LayerInput layerInput = LayerInput::None;
+	bool besideSpecial = false; // on another monitor than the open special
 	QString workspace;
 	bool noFocus = false;
 	bool noInitialFocus = false;
@@ -117,6 +118,8 @@ public:
 	[[nodiscard]] QList<FocusEffect> takeEffects();
 
 private:
+	// The window the pointer can reach: with a special open, not the ones behind it.
+	[[nodiscard]] FocusId reachable(FocusId underCursor) const;
 	void fullFocus(FocusId id);
 	void rawFocus(FocusId id);
 	void clear();

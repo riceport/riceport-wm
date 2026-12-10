@@ -64,6 +64,15 @@ void FocusModel::clear() {
 	this->push(FocusEffect::Kind::Clear);
 }
 
+FocusId FocusModel::reachable(FocusId underCursor) const {
+	if (underCursor == 0 || this->mOptions.specialFallthrough) return underCursor;
+	const auto shown = this->world.activeSpecial();
+	if (shown.isEmpty()) return underCursor;
+	const auto facts = this->world.facts(underCursor);
+	const auto behind = facts.exists && !facts.layer && !facts.pinned && !facts.besideSpecial && facts.workspace != shown;
+	return behind ? 0 : underCursor;
+}
+
 void FocusModel::rawFocus(FocusId id) {
 	if (id != 0 && id == this->mFocused && this->mFocusedLayer == 0) return;
 	if (this->world.exclusiveLayerOpen()) return;
@@ -152,6 +161,8 @@ void FocusModel::unmapped(FocusId id, FocusId underCursor, FocusId layoutCandida
 	this->forget(id);
 	if (!wasFocused) return;
 	this->mFocused = 0;
+	// A special left without windows is about to close: what is behind it can take the focus.
+	if (!this->world.workspaceEmpty(this->world.activeSpecial())) underCursor = this->reachable(underCursor);
 
 	auto candidate = this->mOptions.focusOnClose == 1 ? underCursor : layoutCandidate;
 	if (candidate == id) candidate = 0;
@@ -179,7 +190,7 @@ void FocusModel::pointerMoved(const PointerFacts& pointer) {
 	else this->mMouseDelta = 0;
 	this->mLastMotion = pointer.timeMs;
 
-	const auto hovered = pointer.hovered;
+	const auto hovered = this->reachable(pointer.hovered);
 	if (hovered == 0) return;
 	const auto facts = this->world.facts(hovered);
 	if (!facts.exists || !facts.mapped) return;
@@ -229,6 +240,7 @@ void FocusModel::workspaceShown(const QString& workspace, FocusId underCursor) {
 }
 
 void FocusModel::specialToggled(bool open, FocusId underCursor) {
+	underCursor = this->reachable(underCursor);
 	const auto workspace = open ? this->world.activeSpecial() : this->world.activeWorkspace();
 	const auto candidate = this->lastFocusedOn(workspace);
 	if (candidate != 0) this->fullFocus(candidate);
@@ -271,6 +283,7 @@ void FocusModel::foregroundTaken(FocusId id) {
 void FocusModel::layerClosed(FocusId layer, FocusId underCursor) {
 	if (this->mFocusedLayer != layer) return;
 	this->mFocusedLayer = 0;
+	underCursor = this->reachable(underCursor);
 	if (underCursor != 0 && underCursor != layer) {
 		const auto previous = this->mFocused;
 		this->mFocused = 0;

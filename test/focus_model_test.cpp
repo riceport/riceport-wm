@@ -302,6 +302,71 @@ private slots:
 		QVERIFY(!has(model.takeEffects(), Kind::CloseSpecial));
 	}
 
+	void pointerDoesNotReachBehindTheSpecial() {
+		const auto name = QStringLiteral("special:special");
+		World world;
+		FocusModel model(world);
+		world.add(1);
+		model.mapped(1);
+		world.add(8, name);
+		world.add(9, name);
+		world.special = name;
+		model.mapped(8);
+		model.mapped(9);
+		model.takeEffects();
+
+		model.pointerMoved(motion(1, 10'000));
+		model.pointerMoved(motion(1, 10'016));
+		QCOMPARE(model.focused(), FocusId(9));
+		QVERIFY(model.takeEffects().isEmpty());
+
+		model.pointerMoved(motion(8, 10'032));
+		model.pointerMoved(motion(8, 10'048));
+		QCOMPARE(model.focused(), FocusId(8));
+
+		// Pinned windows and the ones on another monitor can still take it.
+		for (const auto fact: {&FocusFacts::pinned, &FocusFacts::besideSpecial}) {
+			world.windows[1].*fact = true;
+			model.pointerMoved(motion(8, 10'064));
+			model.pointerMoved(motion(1, 10'080));
+			QCOMPARE(model.focused(), FocusId(1));
+			world.windows[1].*fact = false;
+			model.pointerMoved(motion(8, 10'096));
+			QCOMPARE(model.focused(), FocusId(8));
+		}
+
+		// Nor with the focus lost, nor opening the special with the pointer over a window behind.
+		model.specialToggled(true, 1);
+		QVERIFY(model.focused() != FocusId(1));
+
+		model.setOptions({.specialFallthrough = true});
+		model.pointerMoved(motion(1, 10'112));
+		QCOMPARE(model.focused(), FocusId(1));
+	}
+
+	void closingInTheSpecialDoesNotFocusBehindIt() {
+		const auto name = QStringLiteral("special:special");
+		World world;
+		FocusModel model(world);
+		world.add(1);
+		model.mapped(1);
+		world.add(8, name);
+		world.add(9, name);
+		world.special = name;
+		model.mapped(8);
+		model.mapped(9);
+		model.setOptions({.focusOnClose = 1});
+		world.windows[9].mapped = false;
+		model.unmapped(9, 1, 8);
+		QVERIFY(model.focused() != FocusId(1));
+
+		// The last one gone, the special closes and the window behind gets the focus.
+		model.focusWindow(8);
+		world.windows[8].mapped = false;
+		model.unmapped(8, 1, 0);
+		QCOMPARE(model.focused(), FocusId(1));
+	}
+
 	void activationOnlyMarksUrgentUnlessAllowed() {
 		World world;
 		FocusModel model(world);

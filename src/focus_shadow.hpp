@@ -63,6 +63,9 @@ private:
 	void onPointer();
 	void focusWithoutRaise(HWND target);
 	[[nodiscard]] FocusId hovered(POINT point) const;
+	// Whether the window's box holds the point. A tile's box is its place in the layout, as in Hyprland:
+	// while the tiles animate the real window may be parked off screen.
+	[[nodiscard]] static bool boxHolds(const TrackedWindow* window, QPoint point);
 	[[nodiscard]] HWND hoveredOn(POINT point, qsizetype desktop) const;
 	[[nodiscard]] static bool foreignForeground();
 	void rememberTiling();
