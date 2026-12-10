@@ -69,6 +69,9 @@ constexpr LRESULT STARTED_TILED_MOVE = 4;
 constexpr LRESULT STARTED_CENTER = 8;
 // The window is already raised, as high as it goes: right under the shell's panels.
 constexpr LRESULT STARTED_RAISED = 1 << 6;
+// How long the copy waits at most for the scene after a drop.
+constexpr int UNSTAGE_LIMIT_MS = 200;
+constexpr int UNSTAGE_EVERY_MS = 4;
 constexpr double CENTER_MS = 300;
 constexpr DWORD CENTER_STEP_MS = 7;
 
@@ -737,6 +740,9 @@ SuperDragManager* SuperDragManager::instance() {
 }
 
 SuperDragManager::SuperDragManager(QObject* parent): QObject(parent) {
+	this->unstageTimer.setInterval(UNSTAGE_EVERY_MS);
+	this->unstageTimer.setTimerType(Qt::PreciseTimer);
+	QObject::connect(&this->unstageTimer, &QTimer::timeout, this, &SuperDragManager::unstage);
 	QTimer::singleShot(0, this, [this] {
 		auto* tracker = WindowTracker::instance();
 		QObject::connect(tracker, &WindowTracker::moveSizeStarted, this, [this](TrackedWindow* window) {
@@ -1152,7 +1158,10 @@ SuperDragManager::messageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 	case WM_SD_STARTED: return SuperDragManager::instance()->onStarted(target, lParam);
 	case WM_SD_TILED_RESIZE: SuperDragManager::instance()->onTiledResize(); return 0;
 	case WM_SD_ENDED: SuperDragManager::instance()->onEnded(target, lParam); return 0;
-	case WM_SD_STAGE: return drag_stage::begin(target) ? 1 : 0;
+	case WM_SD_STAGE:
+		if (drag_stage::begin(target)) return 1;
+		TilingManager::raiseForDrag(target);
+		return 0;
 	case WM_SD_UNSTAGE: drag_stage::end(target); return 0;
 	case WM_SD_HOVER:
 		gHoverPending.store(false);
@@ -1221,6 +1230,9 @@ LRESULT SuperDragManager::onStarted(HWND hwnd, LPARAM flags) {
 	auto* tracker = WindowTracker::instance();
 	this->guiDrag.hwnd = hwnd;
 	this->nativeDrag = nullptr;
+	this->unstageTimer.stop();
+	// As in Hyprland, the grabbed window takes the focus, and the pointer moves it to no other until it is let go.
+	if (GetForegroundWindow() != hwnd && tracker->windowFor(hwnd) != nullptr) forceForegroundWindow(hwnd);
 
 	if ((flags & FLAG_RESIZE) != 0) {
 		auto* window = tracker->windowFor(hwnd);
@@ -1239,7 +1251,8 @@ LRESULT SuperDragManager::onStarted(HWND hwnd, LPARAM flags) {
 	tracker->noteMoveSize(hwnd, true);
 	this->guiDrag.notified = true;
 	auto center = tiled && (flags & FLAG_RESIZE) == 0 && tiling->dragCenterWindow();
-	tiling->raiseForDrag(hwnd);
+	// A moved one goes up once the stage that draws it is there to cover it.
+	if ((flags & FLAG_RESIZE) != 0) TilingManager::raiseForDrag(hwnd);
 	return STARTED_WATCHED | STARTED_RAISED | (tiled ? STARTED_TILED_MOVE : 0) | (center ? STARTED_CENTER : 0);
 }
 
@@ -1259,10 +1272,31 @@ void SuperDragManager::onEnded(HWND hwnd, LPARAM delta) {
 	qCDebug(logSuperDrag) << "Drag ended for" << hwnd << "gui drag" << this->guiDrag.hwnd << "staging"
 	                      << (hwnd != nullptr && drag_stage::staging(hwnd));
 	if (hwnd != nullptr && drag_stage::staging(hwnd)) {
+		auto* tiling = TilingManager::active();
+		auto* window = WindowTracker::instance()->windowFor(hwnd);
+		if (tiling != nullptr && window != nullptr && tiling->isTiled(window)) {
+			// Back in the tiling: the copy stays until the scene that takes it to its tile covers the real window.
+			this->unstaging = hwnd;
+			this->unstageUntil = GetTickCount64() + UNSTAGE_LIMIT_MS;
+			this->unstageTimer.start();
+			return;
+		}
 		// The real window is in place: its own blur goes there before the copy goes away.
 		BlurLayer::instance()->settleNow();
 		drag_stage::end(hwnd);
 	}
+}
+
+void SuperDragManager::unstage() {
+	auto* host = DwindleScene::hostOver(this->unstaging);
+	auto covered = false;
+	for (auto* below = host; below != nullptr && !covered; below = GetWindow(below, GW_HWNDNEXT)) covered = below == this->unstaging;
+	const auto late = GetTickCount64() >= this->unstageUntil;
+	if (!covered && !late) return;
+	this->unstageTimer.stop();
+	qCDebug(logSuperDrag) << "Scene takes over" << this->unstaging << "covered" << covered;
+	if (!covered) BlurLayer::instance()->settleNow();
+	drag_stage::end(this->unstaging);
 }
 
 void SuperDragManager::finishGuiDrag(const POINT* delta) {

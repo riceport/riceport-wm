@@ -12,6 +12,9 @@ bool begin(HWND window);
 // Any thread: where the real window would be now (its window rect).
 void move(HWND window, const RECT& rect);
 [[nodiscard]] bool staging(HWND window);
+// Any thread, without waiting: the window being staged, from the moment it starts being built, and what draws it.
+[[nodiscard]] HWND stagedWindow();
+[[nodiscard]] HWND host();
 // GUI thread, once the real window is in its place.
 void end(HWND window);
 

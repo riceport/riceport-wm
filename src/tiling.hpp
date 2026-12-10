@@ -165,7 +165,7 @@ public:
 	bool beginEdgeDrag(TrackedWindow* window, bool left, bool top);
 	void haltMotion(HWND hwnd, bool resize);
 	// Over every other window but never over the shell's panels, which a floating window goes under.
-	static void raiseForDrag(HWND hwnd);
+	static void raiseForDrag(HWND hwnd, HWND under = nullptr);
 	void edgeDrag(const QPoint& delta);
 	void endEdgeDrag();
 

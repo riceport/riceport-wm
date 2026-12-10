@@ -7,6 +7,7 @@
 
 #include <qobject.h>
 #include <qtclasshelpermacros.h>
+#include <qtimer.h>
 #include <qtmetamacros.h>
 
 namespace qs::windows {
@@ -31,6 +32,8 @@ public:
 
 	static bool onMouseHook(WPARAM message, const MSLLHOOKSTRUCT* info);
 	static void onHookStopped();
+	// A Super drag is holding a window.
+	[[nodiscard]] bool dragging() const { return this->guiDrag.hwnd != nullptr; }
 
 signals:
 	void enabledChanged();
@@ -52,6 +55,7 @@ private:
 	LRESULT onStarted(HWND hwnd, LPARAM flags);
 	void onTiledResize();
 	void onEnded(HWND hwnd, LPARAM delta);
+	void unstage();
 	static bool onWheel(WPARAM message, const MSLLHOOKSTRUCT* info);
 	void finishGuiDrag(const POINT* delta);
 
@@ -66,6 +70,9 @@ private:
 	bool mFocusFollowsMouse = false;
 	std::function<void(int, WheelBind)> workspaceWheel;
 	GuiDrag guiDrag;
+	QTimer unstageTimer;
+	HWND unstaging = nullptr;
+	ULONGLONG unstageUntil = 0;
 
 	void onNativeDragStarted(HWND hwnd);
 	void onNativeDragEnded(HWND hwnd);

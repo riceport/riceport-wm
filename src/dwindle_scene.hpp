@@ -81,6 +81,8 @@ public:
 	static HWND hostOver(HWND window);
 	// The scene's own window on a monitor while it shows.
 	static HWND hostOn(HMONITOR monitor);
+	// Stops drawing a window, taken by a drag, and goes on with the others.
+	static void letGo(HWND window);
 	static void setDuringDrag(bool during);
 	static void dismissAll();
 	static void dismissFor(HWND window);

@@ -1,4 +1,6 @@
 #include "dwindle_scene.hpp"
+
+#include "drag_stage.hpp"
 #include "hypr_animation_styles.hpp"
 #include "elevated_helper/client.hpp"
 
@@ -882,6 +884,7 @@ private:
 
 public:
 	void finish(bool hurry = false);
+	void letGo(HWND window);
 };
 
 HWND backdropFor(const QRect& work, HWND host, HWND skip) {
@@ -2740,7 +2743,7 @@ QList<HWND> Scene::floatingWindows(HWND cover) const {
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && hwnd != this->backdropWindow;
 	     hwnd = GetWindow(hwnd, GW_HWNDNEXT))
 	{
-		if (hwnd == this->host || isOwnProcessWindow(hwnd) || peeksEarly(hwnd)) continue;
+		if (hwnd == this->host || isOwnProcessWindow(hwnd) || peeksEarly(hwnd) || hwnd == drag_stage::stagedWindow()) continue;
 		const auto tile = this->tiles.find(hwnd);
 		if (tile != this->tiles.end() && !tile->second->floating && hwnd != cover) continue;
 		if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd) || cloaked(hwnd)) continue;
@@ -2755,6 +2758,20 @@ QList<HWND> Scene::floatingWindows(HWND cover) const {
 		if (frame(hwnd).intersects(this->visibleWork)) windows.prepend(hwnd);
 	}
 	return windows;
+}
+
+void Scene::letGo(HWND window) {
+	const auto found = this->tiles.find(window);
+	if (found == this->tiles.end()) return;
+	if (this->tiles.size() == 1) {
+		this->hide();
+		return;
+	}
+	this->root->RemoveVisual(found->second->container.Get());
+	this->tiles.erase(found);
+	this->pruneMirrors();
+	this->device->Commit();
+	qCDebug(logDwindleScene) << "Let go of" << window << "with" << this->tiles.size() << "left";
 }
 
 bool Scene::followFloating(HWND window, FloatingCopy& copy) {
@@ -2908,7 +2925,7 @@ bool Scene::raise() {
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;
 		if (this->tiles.contains(hwnd)) underTile = true;
-		if (panels.contains(hwnd) || PanelStack::instance()->isCornerWindow(hwnd)
+		if (panels.contains(hwnd) || PanelStack::instance()->isCornerWindow(hwnd) || hwnd == drag_stage::host()
 		    || (!underTile && this->staysAbove(hwnd)))
 			above = hwnd;
 	}
@@ -3073,6 +3090,7 @@ void Scene::refresh() {
 	const auto foreground = GetForegroundWindow();
 	const auto intersecting = this->visibleWork.intersects(frame(foreground));
 	if (foreground != nullptr && intersecting && !peeksEarly(foreground) && !this->tiles.contains(foreground)
+	    && foreground != drag_stage::stagedWindow()
 	    && !this->floats.contains(foreground))
 	{
 		if (foreground != this->stranger) {
@@ -3786,6 +3804,11 @@ bool DwindleScene::hasOpenings() {
 HWND DwindleScene::hostOn(HMONITOR monitor) {
 	auto found = scenes().find(monitor);
 	return found != scenes().end() && found->second != nullptr && found->second->visible() ? found->second->hostWindow() : nullptr;
+}
+
+void DwindleScene::letGo(HWND window) {
+	for (const auto& [monitor, scene]: scenes())
+		if (scene != nullptr && scene->shows(window)) scene->letGo(window);
 }
 
 HWND DwindleScene::hostOver(HWND window) {

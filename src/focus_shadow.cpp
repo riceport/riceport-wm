@@ -1,5 +1,7 @@
 #include "focus_shadow.hpp"
 
+#include "super_drag.hpp"
+
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -872,7 +874,7 @@ void FocusShadow::onPointer() {
 	this->model.pointerMoved({
 	    .hovered = this->hovered(point),
 	    .buttonsHeld = false,
-	    .dragging = false,
+	    .dragging = SuperDragManager::instance()->dragging(),
 	    .distance = distance,
 	    .timeMs = static_cast<qint64>(GetTickCount64()),
 	});

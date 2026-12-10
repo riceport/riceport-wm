@@ -1,5 +1,6 @@
 #include "drag_stage.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "hypr_blur.hpp"
 #include "panel_stack.hpp"
 #include "thumbnail_alpha.hpp"
+#include "tiling.hpp"
 #include "window_tracker.hpp"
 
 namespace qs::windows::drag_stage {
@@ -49,6 +51,8 @@ struct Stage {
 	QRect frame;
 	QRect hidden;
 	bool blurred = false;
+	// Kept right under the shell's panels, with the real window right under it.
+	bool overAll = false;
 
 	ComPtr<IDCompositionDesktopDevice> device;
 	ComPtr<IDCompositionTarget> target;
@@ -77,6 +81,8 @@ Stage* gStage = nullptr; // NOLINT
 // Building waits on other windows (stacking over another app's window), and the GUI thread then
 // takes sent messages: a second drag's request can arrive in the middle and must not lock again.
 bool gBuilding = false; // NOLINT
+std::atomic<HWND> gWindow = nullptr; // NOLINT
+std::atomic<HWND> gHost = nullptr; // NOLINT
 
 // The whole window, invisible resize border included, shifted so that its frame falls in the clip. DWM may
 // size the thumbnail as the frame alone, yet it counts from the border all the same.
@@ -129,21 +135,28 @@ void lookBehind(Stage& stage, bool force) {
 	qCDebug(logDragStage) << "Behind" << stage.window << windows;
 }
 
-// Right over the window, in its band: under the bar like the window itself. Whoever raises the
-// window afterwards (the drag's own raise lands late) puts it over the stage, so this runs again.
+// Right under the shell's panels, and the window right under it: an order to raise the window that lands late lands
+// there too. Activating it can still take it over everything, so this runs again with every move.
 void stack(Stage& stage, UINT extra) {
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-	// A window goes under the shell's panels, and activating it in the middle of the drag takes it over them.
-	HWND panel = nullptr;
-	for (auto* below = blur::topmost(stage.window) ? GetWindow(stage.window, GW_HWNDNEXT) : nullptr;
-	     below != nullptr && blur::topmost(below); below = GetWindow(below, GW_HWNDNEXT))
-	{
-		if (stage.panels.contains(below)) panel = below;
-	}
-	if (panel != nullptr) {
-		SetWindowPos(stage.host, panel, 0, 0, 0, 0, flags | extra);
-		elevated::setWindowPos(stage.window, stage.host, 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS);
-		qCDebug(logDragStage) << "Back under the panels" << stage.window << "below" << panel;
+	if (stage.overAll) {
+		HWND lowestPanel = nullptr;
+		auto hostSeen = false;
+		auto hostOverPanel = false;
+		auto windowOver = false;
+		for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && blur::topmost(hwnd); hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+			if (hwnd == stage.host) hostSeen = true;
+			else if (hwnd == stage.window) windowOver = !hostSeen;
+			else if (stage.panels.contains(hwnd)) {
+				lowestPanel = hwnd;
+				hostOverPanel = hostOverPanel || hostSeen;
+			}
+		}
+		const auto moved = !hostSeen || hostOverPanel;
+		if (moved) SetWindowPos(stage.host, lowestPanel != nullptr ? lowestPanel : HWND_TOPMOST, 0, 0, 0, 0, flags | extra);
+		if (windowOver) elevated::setWindowPos(stage.window, stage.host, 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS);
+		if (moved || windowOver)
+			qCDebug(logDragStage) << "Order of" << stage.window << "fixed: stage" << moved << "window over it" << windowOver;
 		return;
 	}
 	auto* above = GetWindow(stage.window, GW_HWNDPREV);
@@ -170,6 +183,8 @@ void release(Stage& stage) {
 	stage.copy = {};
 	if (stage.target != nullptr) stage.target->SetRoot(nullptr);
 	if (stage.device != nullptr) stage.device->Commit();
+	gHost.store(nullptr);
+	gWindow.store(nullptr);
 	if (stage.host != nullptr) DestroyWindow(stage.host);
 	stage.host = nullptr;
 }
@@ -186,6 +201,7 @@ bool build(Stage& stage) {
 	auto* tracked = tracker != nullptr ? tracker->windowFor(window) : nullptr;
 	stage.blurred = HyprBlur::wanted(tracked);
 	stage.alpha = layeredWindowAlpha(window);
+	stage.overAll = TilingManager::active() != nullptr;
 
 	static auto registered = false; // NOLINT
 	auto* instance = GetModuleHandleW(nullptr);
@@ -199,10 +215,11 @@ bool build(Stage& stage) {
 	}
 	const auto& m = stage.monitor;
 	stage.host = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
-	                                 | WS_EX_LAYERED | (blur::topmost(window) ? WS_EX_TOPMOST : 0),
+	                                 | WS_EX_LAYERED | (stage.overAll || blur::topmost(window) ? WS_EX_TOPMOST : 0),
 	                             STAGE_CLASS, L"", WS_POPUP, m.x(), m.y(), m.width(), m.height(), nullptr, nullptr, instance,
 	                             nullptr);
 	if (stage.host == nullptr) return false;
+	gHost.store(stage.host);
 	SetLayeredWindowAttributes(stage.host, 0, 255, LWA_ALPHA);
 	BOOL disableTransitions = TRUE;
 	DwmSetWindowAttribute(stage.host, DWMWA_TRANSITIONS_FORCEDISABLED, &disableTransitions, sizeof(disableTransitions));
@@ -279,6 +296,7 @@ bool begin(HWND window) {
 	}
 	auto* stage = new Stage();
 	stage->window = window;
+	gWindow.store(window);
 	if (!build(*stage)) {
 		qCWarning(logDragStage) << "Could not stage" << window << "for its drag; it moves for real";
 		release(*stage);
@@ -286,6 +304,9 @@ bool begin(HWND window) {
 		return false;
 	}
 	gStage = stage;
+	// The scene may still be moving it as a tile: it goes on with the others.
+	DwindleScene::letGo(window);
+	if (stage->overAll) TilingManager::raiseForDrag(window, stage->host);
 	qCDebug(logDragStage) << "Staged" << window << "in"
 	                      << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
 	                      << "ms, behind" << stage->behind.size() << "windows";
@@ -305,6 +326,10 @@ bool staging(HWND window) {
 	auto lock = std::lock_guard(gMutex);
 	return gStage != nullptr && gStage->window == window;
 }
+
+HWND stagedWindow() { return gWindow.load(); }
+
+HWND host() { return gHost.load(); }
 
 void end(HWND window) {
 	if (gBuilding) return;

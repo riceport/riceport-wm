@@ -826,6 +826,19 @@ void TilingManager::haltMotion(HWND hwnd, bool resize) {
 	}
 
 	const auto frame = DwindleScene::frameForDrag(hwnd);
+	for (auto& [window, m]: this->managed) {
+		if (window->hwnd() != hwnd || resize || frame.isEmpty() || m.layout == nullptr || IsHungAppWindow(hwnd)) continue;
+		// Grabbed while it moves or grows as a tile: it goes on with the size it was taking, as in Hyprland, held by
+		// the same spot. The size of that very frame would be one its app has drawn nothing for. The scene lets go of
+		// it once the drag draws it.
+		const auto size = this->tileRect(m.layout, window).size();
+		if (size.isEmpty()) break;
+		const auto point = cursorPos();
+		const auto across = qBound(0.0, static_cast<double>(point.x() - frame.left()) / frame.width(), 1.0);
+		const auto down = qBound(0.0, static_cast<double>(point.y() - frame.top()) / frame.height(), 1.0);
+		setFrame(hwnd, QRect(point - QPoint(qRound(across * size.width()), qRound(down * size.height())), size), false, nullptr, true);
+		return;
+	}
 	if (!frame.isEmpty()) {
 		DwindleScene::dismissAll();
 		if (!resize && IsWindow(hwnd) && !IsHungAppWindow(hwnd))
@@ -3496,10 +3509,16 @@ void TilingManager::collectLayers(
 	}
 }
 
-void TilingManager::raiseForDrag(HWND hwnd) {
+void TilingManager::raiseForDrag(HWND hwnd, HWND under) {
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
 	const auto topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-	auto* under = lowestTopPanel();
+	if (under != nullptr) {
+		// Up for as long as it floats: whoever settles the floating windows takes it down if it ends as a tile.
+		if (!topmost) SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
+		elevated::setWindowPos(hwnd, under, 0, 0, 0, 0, flags);
+		return;
+	}
+	under = lowestTopPanel();
 	elevated::setWindowPos(hwnd, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0, flags);
 	if (!topmost) elevated::setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
 }
@@ -4355,7 +4374,7 @@ void TilingManager::onDeadline() {
 }
 
 void TilingManager::onMoveSizeStarted(TrackedWindow* window) {
-	DwindleScene::dismissFor(window->hwnd());
+	if (this->detached != window) DwindleScene::dismissFor(window->hwnd());
 	auto iter = this->managed.find(window);
 	if (iter == this->managed.end()) return;
 	if (iter->second.layout == nullptr) {
