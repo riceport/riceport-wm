@@ -1,9 +1,12 @@
 #include "hypr_model.hpp"
 
+#include "black_box.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
+#include <qdir.h>
 #include <qfileinfo.h>
 #include <qguiapplication.h>
 #include <qjsondocument.h>
@@ -136,6 +139,14 @@ HyprModel::~HyprModel() {
 
 HyprModel::HyprModel(Publish publish, QObject* parent): QObject(parent), publish(std::move(publish)) {
 	gCurrentModel = this;
+	blackbox::describeWith([this] {
+		const auto text = [](const QJsonArray& array) { return QJsonDocument(array).toJson(); };
+		return QHash<QString, QByteArray> {
+		    {QStringLiteral("clientes.json"), text(this->clients())},
+		    {QStringLiteral("escritorios.json"), text(this->workspaces())},
+		    {QStringLiteral("monitores.json"), text(this->monitors())},
+		};
+	});
 	auto* tracker = WindowTracker::instance();
 	auto* desktops = VirtualDesktops::instance();
 	auto* scratchpad = Scratchpad::instance();
@@ -667,6 +678,11 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 	if (command == "dispatch" && !args.isEmpty()) {
 		Dispatcher::instance()->dispatch(args);
 		return QByteArray("ok");
+	}
+	// Ours, not Hyprland's: the user just saw something go wrong.
+	if (command == "fallo") {
+		const auto folder = blackbox::fileFault(args);
+		return folder.isEmpty() ? QByteArray("could not file the fault") : QDir::toNativeSeparators(folder).toUtf8();
 	}
 	if (command == "getoption") return hypr::getOption(args, json);
 	if (command == "keyword") {

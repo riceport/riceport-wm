@@ -23,6 +23,7 @@
 #include <qtimer.h>
 #include <qwineventnotifier.h>
 
+#include "black_box.hpp"
 #include "hub.hpp"
 #include "hypr_model.hpp"
 #include "lua_config.hpp"
@@ -206,6 +207,7 @@ void writeCrashDump(EXCEPTION_POINTERS* info) {
 
 LONG WINAPI crashFilter(EXCEPTION_POINTERS* info) {
 	writeCrashDump(info);
+	qs::windows::blackbox::flushNow();
 	restoreAndExit();
 }
 
@@ -278,6 +280,7 @@ int runWindowManager(Hub& hub, const std::wstring& shellCommandLine, bool sessio
 	char name[] = "riceport-wm";
 	char* argv[] = {name, nullptr};
 	installCrashHandler();
+	qs::windows::blackbox::start();
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setQuitOnLastWindowClosed(false);
 

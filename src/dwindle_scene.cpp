@@ -96,6 +96,8 @@ constexpr qint64 OpeningWaitMs = 800;
 constexpr qint64 BlankWaitMs = 150;
 // How long a new window may take to reach its tile's size before its own size is taken as final.
 constexpr qint64 OpeningSizeWaitMs = 200;
+// The scene ticks every 9 ms; past this one tick took the time of two or more.
+constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
 constexpr WORD SharedThumbnailOrdinal = 147;
 constexpr DWORD SharedThumbnailKind = 2;
@@ -808,6 +810,12 @@ private:
 	// New windows join the scene out of sight and everything waits for their first picture.
 	bool picturesOpenings = false;
 	bool awaitingPictures = false;
+	// How this scene kept its pace, for the record.
+	qint64 sceneStarted = 0;
+	qint64 lastTick = 0;
+	qint64 worstTick = 0;
+	int ticks = 0;
+	int lateTicks = 0;
 	QSet<HWND> coveredFloats;
 	HWND backdropWindow = nullptr;
 	QRect backdropCrop;
@@ -2904,6 +2912,12 @@ void Scene::refresh() {
 		return;
 	}
 	const auto now = counter();
+	// The main thread feeds the captures and hands windows over: a gap here is a hitch on screen.
+	if (this->sceneStarted == 0) this->sceneStarted = now;
+	else this->worstTick = std::max(this->worstTick, now - this->lastTick);
+	if (this->lastTick != 0 && this->sceneStarted != now && (now - this->lastTick) * 1000 / frequency() >= LateTickMs) ++this->lateTicks;
+	this->lastTick = now;
+	++this->ticks;
 	// Also here, so the wait has its limit even on ticks that end early.
 	this->openPlacements(now, false);
 	if (diagnosticsEnabled()) this->inspectParticipants(now);
@@ -3147,6 +3161,13 @@ void Scene::settle() {
 
 void Scene::hide() {
 	const bool hadHost = this->host != nullptr;
+	if (this->sceneStarted != 0) {
+		qCInfo(logDwindleScene).nospace() << "Scene over after " << (counter() - this->sceneStarted) * 1000 / frequency() << " ms with "
+		                                  << this->tiles.size() << " windows, " << this->ticks << " ticks, " << this->lateTicks
+		                                  << " late, worst gap " << this->worstTick * 1000 / frequency() << " ms";
+		this->sceneStarted = this->lastTick = this->worstTick = 0;
+		this->ticks = this->lateTicks = 0;
+	}
 	{
 		auto& registry = dragScenes();
 		auto lock = std::lock_guard(registry.mutex);

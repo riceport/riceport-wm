@@ -11,6 +11,7 @@
 #include <qcoreapplication.h>
 #include <qdatetime.h>
 #include <qfile.h>
+#include <qloggingcategory.h>
 #include <qstring.h>
 
 #include "park_hook/leave_rules.hpp"
@@ -18,6 +19,8 @@
 namespace qs::windows {
 
 namespace {
+
+Q_LOGGING_CATEGORY(logLeaveWatch, "riceport.wm.leave", QtWarningMsg);
 
 constexpr auto SINK_CLASS = L"Riceport.LeaveWatch";
 
@@ -38,6 +41,7 @@ struct Leaving {
 
 // Every close with its wait, next to the pacing of the desktop slides and only when those are measured.
 void note(HWND window, double ms, bool finished) {
+	qCInfo(logLeaveWatch).nospace() << "Closing " << window << ": its app waited " << ms << " ms, " << (finished ? "scene up" : "no answer in time");
 	static const auto measure = qEnvironmentVariableIntValue("RICEPORT_SLIDE_FRAMES") == 1;
 	if (!measure) return;
 	QFile file(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs/close-wait.log"));

@@ -1292,7 +1292,7 @@ void DesktopSlide::run() {
 		                    .count()
 		                < period * 0.75);
 		const auto now = std::chrono::steady_clock::now();
-		if (measure && frames > 0) {
+		if (frames > 0) {
 			const auto gapMs = std::chrono::duration<double, std::milli>(now - last).count();
 			worstGap = std::max(worstGap, gapMs);
 			if (gapMs > period * 1.5) ++late;
@@ -1304,7 +1304,7 @@ void DesktopSlide::run() {
 		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
 		this->layoutThumbs(this->manual ? this->manualCamera : camera);
 		this->layoutSpecial();
-		if (measure) {
+		{
 			const auto layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count();
 			worstLayout = std::max(worstLayout, layoutMs);
 			layoutTotal += layoutMs;
@@ -1322,6 +1322,9 @@ void DesktopSlide::run() {
 			QMetaObject::invokeMethod(this, &DesktopSlide::onSettled, Qt::QueuedConnection);
 		}
 	}
+	if (frames > 0)
+		qCInfo(logSlide).nospace() << "Slide to " << this->target << ": " << frames << " frames, " << late << " late, worst gap "
+		                           << worstGap << " ms, placing " << layoutTotal / frames << " ms on average, worst " << worstLayout << " ms";
 	if (measure && frames > 0) {
 		QFile file(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs/slide-frames.log"));
 		if (file.open(QIODevice::Append | QIODevice::Text)) {

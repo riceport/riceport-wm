@@ -132,6 +132,7 @@ if (WIN32)
         src/hypr_options.cpp
         src/hypr_blur.cpp
         src/slide_backdrop.cpp
+        src/black_box.cpp
         src/blur_layer.cpp
         src/blur_sources.cpp
         src/drag_stage.cpp
@@ -168,7 +169,7 @@ option(RICEPORT_WINDOW_MANAGER_TESTS "Build the window layout tests" ${PROJECT_I
 if (RICEPORT_WINDOW_MANAGER_TESTS)
     enable_testing()
     find_package(Qt6 6.11 REQUIRED COMPONENTS Test)
-    foreach(test_name IN ITEMS focus_model_test tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test touchpad_swipe_test layer_plan_test hypr_window_rules_test hypr_animation_styles_test)
+    foreach(test_name IN ITEMS black_box_test focus_model_test tiling_layout_test dwindle_fuzz_test dim_plan_test window_snap_test tile_state_test scratchpad_phase_test touchpad_swipe_test layer_plan_test hypr_window_rules_test hypr_animation_styles_test)
         add_executable(${test_name} "test/${test_name}.cpp")
         set_target_properties(${test_name} PROPERTIES
             AUTOMOC ON
