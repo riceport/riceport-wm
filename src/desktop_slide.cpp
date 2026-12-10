@@ -248,7 +248,7 @@ QList<HWND> backdropSources(const QRect& monitor, const QList<HWND>& windows, HW
 	QList<HWND> sources;
 	for (auto i = windows.size() - 1; i >= 0; i--) {
 		auto* hwnd = windows[i];
-		if (hwnd == overlay || topmost(hwnd) || BlurLayer::isLayerWindow(hwnd)) continue;
+		if (hwnd == overlay || topmost(hwnd) || BlurLayer::isLayerWindow(hwnd) || PanelStack::instance()->isAbovePanel(hwnd)) continue;
 		if (!ownWindow(hwnd) && hwnd != GetShellWindow()) continue;
 		if (rectOf(hwnd).contains(monitor)) sources.append(hwnd);
 	}

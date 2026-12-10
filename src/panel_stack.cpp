@@ -276,6 +276,12 @@ QList<HWND> PanelStack::aboveWindowHandles() const {
 	return list;
 }
 
+bool PanelStack::isAbovePanel(HWND hwnd) const {
+	return hwnd != nullptr && std::ranges::any_of(this->info, [hwnd](const Panel& panel) {
+		return panel.hwnd == hwnd && !panel.embedded && aboveWindows(panel);
+	});
+}
+
 HWND PanelStack::fullscreenBarHandle(HMONITOR monitor) const {
 	for (const auto& panel: this->members()) {
 		auto* hwnd = panel.hwnd;

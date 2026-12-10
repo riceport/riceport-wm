@@ -3,6 +3,7 @@
 #include "blur_layer.hpp"
 #include "thumbnail_alpha.hpp"
 #include "util.hpp"
+#include "panel_stack.hpp"
 
 namespace qs::windows::blur {
 
@@ -66,7 +67,7 @@ QList<Behind> behind(HWND window, const QList<HWND>& skip, const QRect& area, bo
 		if (hwnd != shell && !everything) {
 			DWORD pid = 0;
 			GetWindowThreadProcessId(hwnd, &pid);
-			const auto wallpaper = !topmost(hwnd) && rect.contains(monitor);
+			const auto wallpaper = !topmost(hwnd) && rect.contains(monitor) && !PanelStack::instance()->isAbovePanel(hwnd);
 			if (isRiceportProcess(pid) && !BlurLayer::isLayerWindow(hwnd) && !wallpaper) continue;
 		}
 		found.prepend({.hwnd = hwnd, .rect = rect, .opacity = layeredWindowAlpha(hwnd)});

@@ -43,6 +43,9 @@ public:
 	void setTrackedFullscreen(bool active);
 
 	[[nodiscard]] QList<HWND> aboveWindowHandles() const;
+	// A panel of a layer above the windows, wherever it is stacked now: a fullscreen window sends a bar below
+	// itself, out of the topmost band, where one as big as the screen passes for the wallpaper.
+	[[nodiscard]] bool isAbovePanel(HWND hwnd) const;
 	[[nodiscard]] HWND fullscreenBarHandle(HMONITOR monitor) const;
 	void prepareFullscreenBarHandoff(HMONITOR monitor);
 	void finishFullscreenBarHandoff(HMONITOR monitor, bool presenting);

@@ -481,6 +481,10 @@ struct Tile: AnimatedFrame {
 	bool leaving = false;
 	bool closingReflow = false;
 	DwindleFullscreen fullscreen = DwindleFullscreen::None;
+	// Behind a fullscreen window there is nothing to see, as Wayland has it: black, however translucent it is.
+	ComPtr<IDCompositionVisual> black;
+	ComPtr<IDCompositionEffectGroup> blackFade;
+	float blackTarget = 0.0f;
 	bool floating = false;
 	int order = 0;
 	bool waitingForSize = false;
@@ -746,6 +750,8 @@ private:
 	bool addTile(Tile& tile, const DwindleTile& placement, const QImage& before);
 	bool awaitSize(Tile& tile);
 	bool setTileContent(Tile& tile, IDCompositionVisual* content);
+	bool blackVisual(ComPtr<IDCompositionVisual>& visual);
+	bool blacken(Tile& tile, qint64 now, bool instant);
 	bool attachPlaceholder(Tile& tile);
 	bool attachCloseContent(Tile& tile, const CloseFrame& close);
 	void retain(Tile& tile, const DwindleTile& placement, const QImage& before, bool dimmed);
@@ -826,6 +832,9 @@ private:
 	ComPtr<IDCompositionVisual> root;
 	ComPtr<IDCompositionSurface> tileColor;
 	ComPtr<IDCompositionSurface> diagnosticColor;
+	ComPtr<IDCompositionSurface> blackColor;
+	// The same black while the scene waits under the fullscreen window, with its tile out of sight.
+	ComPtr<IDCompositionVisual> holdBlack;
 	ComPtr<IDCompositionVisual> handoffFrame;
 	Thumbnail backdrop;
 	// Held special window with xray: the blurred wallpaper, on top of the scene, right under it.
@@ -874,7 +883,7 @@ HWND backdropFor(const QRect& work, HWND host, HWND skip) {
 	HWND found = nullptr;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (hwnd == host || hwnd == skip || !IsWindowVisible(hwnd) || cloaked(hwnd) || !frame(hwnd).contains(work)
-		    || BlurLayer::isLayerWindow(hwnd))
+		    || BlurLayer::isLayerWindow(hwnd) || PanelStack::instance()->isAbovePanel(hwnd))
 			continue;
 		DWORD pid = 0;
 		GetWindowThreadProcessId(hwnd, &pid);
@@ -1519,6 +1528,8 @@ bool Scene::setTileContent(Tile& tile, IDCompositionVisual* content) {
 		return false;
 	}
 	tile.visibleContent = content;
+	if (tile.black != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.black.Get())))
+		tile.container->AddVisual(tile.black.Get(), TRUE, nullptr);
 	if (tile.blurVisual != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.blurVisual.Get())))
 		tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr);
 	const auto baked = content != nullptr && content == tile.retained.Get() ? tile.retainedLevel : 0.0f;
@@ -1527,6 +1538,46 @@ bool Scene::setTileContent(Tile& tile, IDCompositionVisual* content) {
 		this->paintShade(tile.shade);
 	}
 	return true;
+}
+
+// Bigger than the scene and starting out of it, so that no soft edge of the stretched colour shows.
+bool Scene::blackVisual(ComPtr<IDCompositionVisual>& visual) {
+	if (this->blackColor == nullptr) {
+		auto color = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+		color.fill(0xff000000);
+		this->blackColor = this->upload(color);
+	}
+	const auto width = static_cast<float>(this->work.width());
+	const auto height = static_cast<float>(this->work.height());
+	D2D_MATRIX_3X2_F stretch {};
+	stretch._11 = 3 * width;
+	stretch._22 = 3 * height;
+	return this->blackColor != nullptr && SUCCEEDED(this->device->CreateVisual(visual.ReleaseAndGetAddressOf()))
+	    && SUCCEEDED(visual->SetContent(this->blackColor.Get())) && SUCCEEDED(visual->SetTransform(stretch))
+	    && SUCCEEDED(visual->SetOffsetX(-width)) && SUCCEEDED(visual->SetOffsetY(-height));
+}
+
+// The black comes with the window as it fills the screen and goes as it leaves it.
+bool Scene::blacken(Tile& tile, qint64 now, bool instant) {
+	const auto target = tile.fullscreen == DwindleFullscreen::Active ? 1.0f : 0.0f;
+	if (tile.black == nullptr) {
+		if (tile.fullscreen == DwindleFullscreen::None) return true;
+		// A scene that begins as the window leaves fullscreen begins with its black on.
+		tile.blackTarget = 1.0f - target;
+		if (!this->blackVisual(tile.black) || FAILED(this->device->CreateEffectGroup(tile.blackFade.ReleaseAndGetAddressOf()))
+		    || FAILED(tile.blackFade->SetOpacity(tile.blackTarget)) || FAILED(tile.black->SetEffect(tile.blackFade.Get()))
+		    || FAILED(tile.container->AddVisual(tile.black.Get(), TRUE, nullptr)))
+		{
+			tile.black.Reset();
+			return false;
+		}
+		if (tile.blurVisual != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.blurVisual.Get())))
+			tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr);
+	}
+	if (tile.blackTarget == target) return true;
+	const auto from = instant ? target : tile.blackTarget;
+	tile.blackTarget = target;
+	return this->animate(from, target, now, [&tile](auto value) { return tile.blackFade->SetOpacity(value); });
 }
 
 bool Scene::attachPlaceholder(Tile& tile) {
@@ -2433,6 +2484,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		auto& tile = *this->tiles.at(placement.window);
 		tile.fullscreen = placement.fullscreen;
 		tile.floating = placement.floating;
+		if (!this->blacken(tile, start, instant && !continuing)) return false;
 		if (tile.fullscreen == DwindleFullscreen::Active) fullscreen = placement.window;
 		if (tile.fullscreen == DwindleFullscreen::Leaving) leavingFullscreen = placement.window;
 		if (!tile.target.isEmpty() && tile.target == placement.target
@@ -2557,13 +2609,16 @@ void Scene::hideFront() {
 	if (this->hiddenFront == this->focused) return;
 	auto found = this->tiles.find(this->focused);
 	if (found == this->tiles.end() || FAILED(found->second->fade->SetOpacity(0.0f))) return;
+	if (found->second->fullscreen == DwindleFullscreen::Active && this->holdBlack == nullptr
+	    && (!this->blackVisual(this->holdBlack) || FAILED(this->root->AddVisual(this->holdBlack.Get(), FALSE, nullptr))))
+		this->holdBlack.Reset();
 	this->muteUnderlay(true);
 	if (SUCCEEDED(this->device->Commit())) this->hiddenFront = this->focused;
 }
 
 void Scene::syncHoldBlur() {
 	auto* window = this->focused;
-	const auto wanted = window != nullptr && this->dim != nullptr && this->backdropWindow != nullptr
+	const auto wanted = window != nullptr && this->holdBlack == nullptr && this->dim != nullptr && this->backdropWindow != nullptr
 	                 && IsWindow(window) && IsWindowVisible(window)
 	                 && hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()
 	                 && (GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window));
@@ -2623,6 +2678,10 @@ void Scene::dropHoldBlur() {
 
 bool Scene::showFront() {
 	this->dropHoldBlur();
+	if (this->holdBlack != nullptr) {
+		this->root->RemoveVisual(this->holdBlack.Get());
+		this->holdBlack.Reset();
+	}
 	auto* window = std::exchange(this->hiddenFront, nullptr);
 	auto found = this->tiles.find(window);
 	if (window == nullptr || found == this->tiles.end()) return true;
@@ -3178,6 +3237,7 @@ void Scene::hide() {
 	this->dropHoldBlur();
 	this->focused = nullptr;
 	this->hiddenFront = nullptr;
+	this->holdBlack.Reset();
 	this->coveredFloats.clear();
 	if (this->host != nullptr && IsWindowVisible(this->host)) {
 		InactiveDim::instance()->comeBackNow();
@@ -3217,6 +3277,7 @@ void Scene::hide() {
 	this->root.Reset();
 	this->tileColor.Reset();
 	this->diagnosticColor.Reset();
+	this->blackColor.Reset();
 	this->handoffFrame.Reset();
 	this->target.Reset();
 	this->device.Reset();
