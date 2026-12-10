@@ -410,6 +410,7 @@ struct Tile: AnimatedFrame {
 	ComPtr<IDCompositionRectangleClip> liveClip;
 	QSize liveSize;
 	QPoint liveOffset;
+	ComPtr<IDCompositionScaleTransform> liveScale;
 	ComPtr<IDCompositionVisual> placeholder;
 	ComPtr<IDCompositionVisual> closeSource;
 	qint64 closeSourceUntil = 0;
@@ -642,6 +643,7 @@ private:
 	bool retainedVisible(Tile& tile, bool visible);
 	bool resizeLiveClip(Tile& tile);
 	bool alignLiveReflow(Tile& tile);
+	bool stretchLive(Tile& tile);
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
 	            std::optional<float> cornerRadius);
 	bool pop(Tile& tile, const QRect& target, qint64 now, bool closing, float initialOpacity);
@@ -1370,11 +1372,25 @@ bool Scene::resizeLiveClip(Tile& tile) {
 		return false;
 	tile.liveSize = size;
 	tile.liveOffset = tile.source.contentOffset;
-	return this->alignLiveReflow(tile);
+	return this->alignLiveReflow(tile) && this->stretchLive(tile);
+}
+
+bool Scene::stretchLive(Tile& tile) {
+	if (!DwindleScene::stretchesContent() || tile.liveSize.isEmpty() || tile.start == 0) return true;
+	if (tile.liveScale == nullptr
+	    && (FAILED(this->device->CreateScaleTransform(tile.liveScale.GetAddressOf()))
+	        || FAILED(tile.liveFrame->SetTransform(tile.liveScale.Get()))))
+		return false;
+	const auto width = static_cast<float>(tile.liveSize.width());
+	const auto height = static_cast<float>(tile.liveSize.height());
+	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
+	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleX(value); })
+	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
+	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleY(value); });
 }
 
 bool Scene::alignLiveReflow(Tile& tile) {
-	if (!tile.closingReflow || tile.liveSize.isEmpty()) return true;
+	if (DwindleScene::stretchesContent() || !tile.closingReflow || tile.liveSize.isEmpty()) return true;
 	const auto target = QRectF(tile.target);
 	const auto right = std::abs(target.left() - tile.from.left())
 	                   > std::abs(target.right() - tile.from.right());
@@ -1392,7 +1408,7 @@ bool Scene::alignLiveReflow(Tile& tile) {
 }
 
 void Scene::retain(Tile& tile, const DwindleTile& placement, const QImage& before, bool dimmed) {
-	if (before.isNull() || placement.previous.isEmpty()
+	if (DwindleScene::stretchesContent() || before.isNull() || placement.previous.isEmpty()
 	    || placement.previous.size() == placement.target.size()
 	    || !this->work.contains(placement.previous) || frame(placement.window) != placement.previous
 	    || !isUncovered(placement.window, placement.previous, this->host))
@@ -1460,7 +1476,8 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	    && this->animate(initialOpacity, closing ? 0.0f : 1.0f, now,
 	                     [&tile](auto value) { return tile.fade->SetOpacity(value); }, fading.seconds, fading.curve)
 	    && SUCCEEDED(tile.container->SetTransform(tile.pop.Get()))
-	    && SUCCEEDED(tile.container->SetEffect(tile.fade.Get()));
+	    && SUCCEEDED(tile.container->SetEffect(tile.fade.Get()))
+	    && this->stretchLive(tile);
 }
 
 bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64 now,
@@ -1516,7 +1533,7 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 		    return tile.clip->SetBottom(value);
 	    });
 	if (animated) this->syncMirrors(tile);
-	return animated;
+	return animated && this->stretchLive(tile);
 }
 
 void Scene::snapshotClose(HWND window) {
@@ -2671,6 +2688,11 @@ float DwindleScene::cornerRadiusOf(HWND hwnd) { return windowRadius(hwnd); }
 bool DwindleScene::enabled() {
 	static const auto enabled = !qEnvironmentVariableIsSet("II_DWINDLE_SCENE") || qEnvironmentVariableIntValue("II_DWINDLE_SCENE") != 0;
 	return enabled;
+}
+
+bool DwindleScene::stretchesContent() {
+	static const auto stretches = qEnvironmentVariableIntValue("RICEPORT_STRETCH_MOVES") == 1;
+	return stretches;
 }
 
 void DwindleScene::warmUp() { (void)graphics(); }

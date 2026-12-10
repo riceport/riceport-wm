@@ -2739,7 +2739,7 @@ void TilingManager::finishMaximize(Managed& m) {
 }
 
 bool TilingManager::holdContraction(Managed& m, const QRect& tile) {
-	if (m.target.isEmpty() || (m.staged() && !m.contractionHeld())) return false;
+	if (DwindleScene::stretchesContent() || m.target.isEmpty() || (m.staged() && !m.contractionHeld())) return false;
 	const auto actual = this->managedFrame(m);
 	if (tile.width() > actual.width() || tile.height() > actual.height() || tile.size() == actual.size())
 		return false;

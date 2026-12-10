@@ -28,6 +28,7 @@ class HyprAnimationTree;
 class DwindleScene {
 public:
 	static bool enabled();
+	static bool stretchesContent();
 	// The corner radius a window is drawn with, as the scene clips its copies.
 	static float cornerRadiusOf(HWND hwnd);
 	static float cornerRadius(HWND window);
