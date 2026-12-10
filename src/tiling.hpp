@@ -47,6 +47,8 @@ public:
 	static TilingManager* active();
 	void markWindow(TrackedWindow* window);
 	void prepareClose(TrackedWindow* window);
+	// Its app is about to hide it: the scene has to be on screen before it does.
+	void prepareLeaving(HWND hwnd);
 	void workAreaChanged() { this->markAll(); }
 	[[nodiscard]] TrackedWindow* tileAt(const QPoint& point);
 	void setSpecialOffset(int offset);

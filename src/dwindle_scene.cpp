@@ -31,6 +31,7 @@
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
+#include "leave_watch.hpp"
 #include "live_capture.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
@@ -693,6 +694,12 @@ public:
 		if (!this->ownsPlacement()) return false;
 		const auto found = this->tiles.find(window);
 		return found != this->tiles.end() && found->second->capture != nullptr && found->second->captured == nullptr;
+	}
+	[[nodiscard]] bool showsPicture(HWND window) const {
+		if (!this->ownsPlacement() || !IsWindowVisible(this->host)) return false;
+		const auto found = this->tiles.find(window);
+		return found != this->tiles.end() && found->second->captured != nullptr
+		    && found->second->visibleContent == found->second->captured.Get();
 	}
 	[[nodiscard]] bool picturesOpening(HWND window) const {
 		if (!this->ownsPlacement()) return false;
@@ -3438,6 +3445,7 @@ void DwindleScene::keepPicture(HWND window, const QRect& bounds, bool active, bo
 		// A window that never fills its tile is not waited for longer than this.
 		if (fits || (now - kept.captureStarted) >= frequency()) kept.bounds = bounds.size();
 	}
+	if (kept.texture != nullptr) announcesLeaving(window, true);
 	if (active || kept.texture == nullptr || kept.bounds != bounds.size()) {
 		if (kept.capture == nullptr) {
 			kept.capture = DwindleScene::watchPicture(window);
@@ -3450,7 +3458,17 @@ void DwindleScene::keepPicture(HWND window, const QRect& bounds, bool active, bo
 
 void DwindleScene::dropOldPictures() {
 	const auto now = counter();
-	std::erase_if(keptPictures(), [now](const auto& entry) { return now - entry.second.wanted > 3 * frequency(); });
+	std::erase_if(keptPictures(), [now](const auto& entry) {
+		if (now - entry.second.wanted <= 3 * frequency()) return false;
+		announcesLeaving(entry.first, false);
+		return true;
+	});
+}
+
+bool DwindleScene::showsPicture(HWND window) {
+	return DwindleScene::stretchesContent() && std::ranges::any_of(scenes(), [window](const auto& entry) {
+		return entry.second != nullptr && entry.second->showsPicture(window);
+	});
 }
 
 bool DwindleScene::lacksPicture(HWND window) {
@@ -3472,6 +3490,7 @@ void DwindleScene::holdCloseSource(HMONITOR monitor, HWND window) {
 }
 
 void DwindleScene::clearCloseCache() {
+	for (const auto& [window, kept]: keptPictures()) announcesLeaving(window, false);
 	keptPictures().clear();
 	auto& cache = closeCache();
 	auto lock = std::lock_guard(cache.mutex);

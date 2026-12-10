@@ -10,6 +10,7 @@
 #endif
 
 #include "game_rules.hpp"
+#include "leave_rules.hpp"
 #include "park_rules.hpp"
 
 constexpr int MAX_EXCLUDED = 64;
@@ -845,6 +846,20 @@ void onPosChanging(HWND hwnd, const WINDOWPOS* pos) {
 	park(hwnd, x);
 }
 
+// The window is about to be hidden, on its own or because it is being destroyed. Sent messages still reach
+// this thread while it waits, so the window manager can touch the window meanwhile.
+void beforeHide(HWND hwnd, const WINDOWPOS* pos) {
+	if ((pos->flags & SWP_HIDEWINDOW) == 0) return;
+	auto* sink = static_cast<HWND>(GetPropW(hwnd, qs::windows::leaving::PROP));
+	if (sink == nullptr || IsWindowVisible(hwnd) == FALSE) return;
+	// Once per close, whatever the app does while it waits.
+	RemovePropW(hwnd, qs::windows::leaving::PROP);
+	static const UINT leaves = RegisterWindowMessageW(qs::windows::leaving::MESSAGE);
+	DWORD_PTR answer = 0;
+	SendMessageTimeoutW(sink, leaves, reinterpret_cast<WPARAM>(hwnd), 0, SMTO_ABORTIFHUNG, // NOLINT
+	                    qs::windows::leaving::APP_LIMIT_MS, &answer);
+}
+
 void onPosChanged(HWND hwnd, const WINDOWPOS* pos) {
 	if ((pos->flags & SWP_NOMOVE) != 0) return;
 	auto parkedAt = reinterpret_cast<ULONG_PTR>(GetPropW(hwnd, PROP_PARKED)); // NOLINT
@@ -880,6 +895,8 @@ __declspec(dllexport) LRESULT CALLBACK qsParkCallWndProc(int code, WPARAM wParam
 #ifdef QS_PARK_HAS_MINHOOK
 		noticeOwnMenuMessage(cwp);
 #endif
+		if (cwp->message == WM_WINDOWPOSCHANGING && cwp->lParam != 0)
+			beforeHide(cwp->hwnd, reinterpret_cast<const WINDOWPOS*>(cwp->lParam)); // NOLINT
 		if (gEnabled != 0 && cwp->lParam != 0) {
 			const auto* pos = reinterpret_cast<const WINDOWPOS*>(cwp->lParam); // NOLINT
 			if (cwp->message == WM_WINDOWPOSCHANGING) onPosChanging(cwp->hwnd, pos);

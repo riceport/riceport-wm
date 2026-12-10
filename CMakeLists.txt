@@ -144,6 +144,7 @@ if (WIN32)
         src/focus_shadow.cpp
         src/inactive_dim.cpp
         src/kill_mode.cpp
+        src/leave_watch.cpp
         src/live_capture.cpp
         src/park_hook_host.cpp
         src/scratchpad.cpp

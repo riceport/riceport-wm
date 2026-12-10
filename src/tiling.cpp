@@ -43,6 +43,7 @@
 #include "focus_on_activate.hpp"
 #include "panel_stack.hpp"
 #include "hypr_workspace_rules.hpp"
+#include "leave_watch.hpp"
 #include "lua_config.hpp"
 #include "scratchpad.hpp"
 #include "super_drag.hpp"
@@ -1274,6 +1275,7 @@ bool TilingManager::start() {
 		DwindleScene::onOcclusion([this](HWND hwnd) { return this->stageOccluding(hwnd); });
 		DwindleScene::onRelease([this](const QList<HWND>& windows) { this->releaseStaged(windows); });
 		DwindleScene::onHidden([this](HMONITOR monitor) { this->clearDwindleRoute(monitor); });
+		watchLeaving([this](HWND hwnd) { this->prepareLeaving(hwnd); });
 		DwindleScene::onPlacementOpen([this](HMONITOR monitor) {
 			for (auto& [key, layout]: this->layouts) {
 				if (layout->screen != nullptr && monitorForScreen(layout->screen) == monitor
@@ -2275,6 +2277,14 @@ void TilingManager::prepareClose(TrackedWindow* window) {
 			DwindleScene::present(monitor, rects.work, plan, true);
 		DwindleScene::holdCloseSource(monitor, window->hwnd());
 	}
+}
+
+void TilingManager::prepareLeaving(HWND hwnd) {
+	if (!this->mEnabled || this->tracker == nullptr || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+	auto* window = this->tracker->windowFor(hwnd);
+	if (window == nullptr || DwindleScene::showsPicture(hwnd)) return;
+	this->prepareClose(window);
+	if (DwindleScene::showsPicture(hwnd)) DwmFlush();
 }
 
 void TilingManager::cacheNextCloseFrame() {

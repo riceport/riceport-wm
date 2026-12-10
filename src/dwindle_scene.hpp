@@ -48,6 +48,8 @@ public:
 	static void dropOldPictures();
 	// The window is about to close and the scene still has no picture of it.
 	static bool lacksPicture(HWND window);
+	// The scene is up and draws the window from a picture: the real one can go.
+	static bool showsPicture(HWND window);
 	static bool hasCloseFrame(HWND window);
 	static void holdCloseSource(HMONITOR monitor, HWND window);
 	static void clearCloseCache();
