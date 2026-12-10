@@ -38,6 +38,8 @@ QStringList linuxClassStandIns(const QString& linuxClass) {
 	      QStringLiteral("urxvt"),
 	      QStringLiteral("uxterm"),
 	      QStringLiteral("xterm")}},
+	    // A dot that asks for foot, which is Wayland only, gets kitty with its foot.ini (the foot alias).
+	    {QStringLiteral("kitty"), {QStringLiteral("foot")}},
 	    {QStringLiteral("discord"), {QStringLiteral("equibop")}},
 	};
 	return standIns.value(linuxClass);
