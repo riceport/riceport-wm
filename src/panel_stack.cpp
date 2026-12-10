@@ -85,6 +85,15 @@ bool hiddenByFullscreen(const PanelStack::Panel& panel) {
 	return panel.layer == PanelStack::Layer::Top && !panel.embedded;
 }
 
+QList<HWND> fromLowest(const QSet<HWND>& windows) {
+	QList<HWND> list;
+	if (windows.isEmpty()) return list;
+	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
+		if (windows.contains(hwnd)) list.prepend(hwnd);
+	}
+	return list;
+}
+
 } // namespace
 
 PanelStack* PanelStack::instance() {
@@ -133,6 +142,18 @@ void PanelStack::stack(qint64 id) {
 	case Layer::Bottom: insertAfter = HWND_BOTTOM; break;
 	case Layer::Top:
 	{
+		auto* monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+		if (!this->mCoverOverPanels && this->mReturning.value(monitor).contains(hwnd)) {
+			// Right under the scene, so that the panel is there the moment the scene goes.
+			auto* scene = DwindleScene::hostOn(monitor);
+			if (scene == nullptr || !topmost(scene)) return;
+			auto* below = GetWindow(scene, GW_HWNDNEXT);
+			while (below != nullptr && below != hwnd && this->isAbovePanel(below)) below = GetWindow(below, GW_HWNDNEXT);
+			if (below == hwnd) return;
+			SetWindowPos(hwnd, scene, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+			qCDebug(logLayers) << "Panel" << hwnd << "waits under the scene" << scene;
+			return;
+		}
 		auto* fullscreen = this->managedFullscreenForBar(panel);
 		const auto holdingBar = fullscreen != nullptr && this->holdingFullscreenBar(hwnd);
 		if (!this->mCoverOverPanels && !holdingBar && IsWindow(fullscreen)) {
@@ -315,15 +336,44 @@ QList<HWND> PanelStack::panelsOverFullscreen(HMONITOR monitor) const {
 		    && this->managedFullscreenForBar(panel) != nullptr)
 			panels.insert(hwnd);
 	}
-	QList<HWND> list;
-	if (panels.isEmpty()) return list;
-	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-		if (panels.contains(hwnd)) list.prepend(hwnd);
-	}
-	return list;
+	return fromLowest(panels);
 }
 
-void PanelStack::prepareFullscreenBarHandoff(HMONITOR monitor) { this->mFullscreenBarHandoffs.insert(monitor); }
+void PanelStack::prepareReturn(HMONITOR monitor) {
+	if (!this->mManagedFullscreen.contains(monitor)) return;
+	QSet<HWND> panels;
+	for (const auto& panel: this->members()) {
+		if (panel.hwnd != nullptr && hiddenByFullscreen(panel) && IsWindowVisible(panel.hwnd)
+		    && MonitorFromWindow(panel.hwnd, MONITOR_DEFAULTTONULL) == monitor)
+			panels.insert(panel.hwnd);
+	}
+	this->mFullscreenBarHandoffs.remove(monitor);
+	if (!panels.isEmpty()) this->mReturning.insert(monitor, panels);
+}
+
+void PanelStack::placeReturning(HMONITOR monitor) {
+	if (!this->mReturning.contains(monitor)) return;
+	if (!DwindleScene::active(monitor)) {
+		this->finishReturn(monitor);
+		return;
+	}
+	const auto panels = this->mReturning.value(monitor);
+	for (const auto& panel: this->members()) {
+		if (panels.contains(panel.hwnd) && !topmost(panel.hwnd)) this->requestLayer(panel.id);
+	}
+}
+
+void PanelStack::finishReturn(HMONITOR monitor) {
+	if (this->mReturning.remove(monitor)) this->restackTop();
+}
+
+QList<HWND> PanelStack::returningPanels(HMONITOR monitor) const { return fromLowest(this->mReturning.value(monitor)); }
+
+void PanelStack::prepareFullscreenBarHandoff(HMONITOR monitor) {
+	// Still coming back: the scene shows their copies already, so the real ones go down without showing over it.
+	if (this->mReturning.remove(monitor)) return;
+	this->mFullscreenBarHandoffs.insert(monitor);
+}
 
 void PanelStack::finishFullscreenBarHandoff(HMONITOR monitor, bool presenting) {
 	if (!this->mFullscreenBarHandoffs.remove(monitor)) return;

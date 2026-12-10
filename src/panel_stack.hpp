@@ -48,6 +48,11 @@ public:
 	// The top layer's panels still over a managed window that goes fullscreen, from the lowest to the highest:
 	// as in Hyprland they fade out over it, whatever each dot calls them.
 	[[nodiscard]] QList<HWND> panelsOverFullscreen(HMONITOR monitor) const;
+	// The way back: the same panels stay under the scene, which fades their copies in, until it is over.
+	void prepareReturn(HMONITOR monitor);
+	void placeReturning(HMONITOR monitor);
+	void finishReturn(HMONITOR monitor);
+	[[nodiscard]] QList<HWND> returningPanels(HMONITOR monitor) const;
 	void prepareFullscreenBarHandoff(HMONITOR monitor);
 	void finishFullscreenBarHandoff(HMONITOR monitor, bool presenting);
 	void setDwindleBarAbove(HMONITOR monitor, bool above);
@@ -91,6 +96,7 @@ private:
 	QSet<HMONITOR> mShellFullscreen;
 	QHash<HMONITOR, HWND> mManagedFullscreen;
 	QSet<HMONITOR> mFullscreenBarHandoffs;
+	QHash<HMONITOR, QSet<HWND>> mReturning;
 	QSet<HMONITOR> mFullscreenBarTransition;
 	QHash<HMONITOR, quint64> mBarTransitionGeneration;
 	QSet<HMONITOR> dwindleBarMonitors;

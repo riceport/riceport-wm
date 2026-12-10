@@ -741,7 +741,7 @@ private:
 	bool hideFloatsUnderReal(qint64 now);
 	void dropFloating();
 	[[nodiscard]] bool staysAbove(HWND hwnd) const;
-	bool fadePanels(bool fullscreen, qint64 now, bool instant);
+	bool fadePanels(bool fullscreen, qint64 now, bool instant = false);
 	void dropPanels();
 	void publishDragScene() const;
 	bool makeTileColor();
@@ -853,6 +853,9 @@ private:
 	std::vector<std::unique_ptr<Thumbnail>> panelCopies;
 	ComPtr<IDCompositionVisual> panelGroup;
 	ComPtr<IDCompositionEffectGroup> panelFade;
+	float panelFrom = 0.0f;
+	float panelTarget = 0.0f;
+	qint64 panelStart = 0;
 	std::map<HWND, std::unique_ptr<Underlay>> underlay;
 	std::map<HWND, std::unique_ptr<FloatingCopy>> floats;
 	ComPtr<IDCompositionVisual> dimVisual;
@@ -2305,23 +2308,27 @@ QRect Scene::frameForDrag(HWND window) const {
 	return found->second->shownAt(counter()).toRect();
 }
 
-// As in Hyprland, the panels stay over the window that goes fullscreen while they fade, with the dot's fadeLayers,
-// and go on with whatever animation of their own they have: these are live copies, the real ones go down behind.
+// As in Hyprland, the panels stay over the window that goes fullscreen while they fade, and fade back in over it as it
+// leaves, with the dot's fadeLayers and whatever animation of their own they have. These are live copies: the real
+// ones are behind, and take over where they are as the scene goes.
 bool Scene::fadePanels(bool fullscreen, qint64 now, bool instant) {
 	if (this->panelGroup != nullptr && FAILED(this->root->RemoveVisual(this->panelGroup.Get()))) return false;
-	if (!fullscreen) {
+	const auto returning = PanelStack::instance()->returningPanels(this->monitor);
+	if (!fullscreen && returning.isEmpty()) {
 		this->dropPanels();
 		return true;
 	}
+	const auto& fading = dwindle::animations().fadeLayers;
+	const auto target = fullscreen ? 0.0f : 1.0f;
 	if (this->panelGroup == nullptr) {
-		const auto& fading = dwindle::animations().fadeLayers;
-		if (instant || fading.seconds <= 0) return true;
-		const auto windows = PanelStack::instance()->panelsOverFullscreen(MonitorFromWindow(this->host, MONITOR_DEFAULTTONULL));
+		if (fullscreen && (instant || fading.seconds <= 0)) return true;
+		const auto windows = fullscreen ? PanelStack::instance()->panelsOverFullscreen(this->monitor) : returning;
 		if (windows.isEmpty()) return true;
+		this->panelTarget = 1.0f - target;
+		this->panelStart = 0;
 		if (FAILED(this->device->CreateVisual(this->panelGroup.GetAddressOf()))
 		    || FAILED(this->device->CreateEffectGroup(this->panelFade.ReleaseAndGetAddressOf()))
-		    || !this->animate(1.0f, 0.0f, now, [this](auto value) { return this->panelFade->SetOpacity(value); },
-		                      fading.seconds, fading.curve)
+		    || FAILED(this->panelFade->SetOpacity(this->panelTarget))
 		    || FAILED(this->panelGroup->SetEffect(this->panelFade.Get())))
 		{
 			this->dropPanels();
@@ -2339,8 +2346,22 @@ bool Scene::fadePanels(bool fullscreen, qint64 now, bool instant) {
 				continue;
 			this->panelCopies.push_back(std::move(panel));
 		}
-		qCDebug(logDwindleScene) << "Fading" << this->panelCopies.size() << "of" << windows.size()
-		                         << "panels over the fullscreen window in" << fading.seconds << "s";
+	}
+	if (this->panelTarget != target) {
+		// Cut short, it goes on from where it is.
+		auto from = this->panelTarget;
+		if (this->panelStart != 0 && fading.seconds > 0) {
+			const auto progress = static_cast<double>(now - this->panelStart) / (fading.seconds * frequency());
+			from = std::lerp(this->panelFrom, this->panelTarget, static_cast<float>(dwindle::ease(progress, fading.curve)));
+		}
+		if (!this->animate(from, target, now, [this](auto value) { return this->panelFade->SetOpacity(value); },
+		                   fading.seconds, fading.curve))
+			return false;
+		this->panelFrom = from;
+		this->panelTarget = target;
+		this->panelStart = now;
+		qCDebug(logDwindleScene) << "Fading" << this->panelCopies.size() << "panels over the windows from" << from << "to"
+		                         << target << "in" << fading.seconds << "s";
 	}
 	return SUCCEEDED(this->root->AddVisual(this->panelGroup.Get(), FALSE, nullptr));
 }
@@ -2475,7 +2496,10 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	const auto closing = this->addClosingTiles(start);
 	const auto closingReflow = !this->closingTiles.empty();
 	if (this->picturesOpenings && this->hasOpenings() && (newOpenings || picturing))
+	{
+		if (!this->fadePanels(false, start)) return false;
 		return this->waitForPictures(plan, start, fresh);
+	}
 	this->awaitingPictures = false;
 	QList<QRect> targets;
 	targets.reserve(plan.size());
@@ -2881,6 +2905,7 @@ void Scene::keepBarAbove() {
 bool Scene::raise() {
 	this->keepBarAbove();
 	auto panels = PanelStack::instance()->aboveWindowHandles();
+	for (auto* waiting: PanelStack::instance()->returningPanels(this->barMonitor)) panels.removeAll(waiting);
 	auto above = HWND_TOPMOST;
 	auto underTile = false;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
@@ -3263,6 +3288,7 @@ void Scene::hide() {
 		BlurLayer::instance()->settleNow();
 		elevated::showWindow(this->host, SW_HIDE);
 	}
+	if (hadHost) PanelStack::instance()->finishReturn(this->monitor);
 	this->release();
 	this->finishing = false;
 	this->hurrying = false;
@@ -3758,6 +3784,11 @@ bool DwindleScene::hasOpenings() {
 	return std::ranges::any_of(scenes(), [](const auto& entry) {
 		return entry.second != nullptr && entry.second->hasOpenings();
 	});
+}
+
+HWND DwindleScene::hostOn(HMONITOR monitor) {
+	auto found = scenes().find(monitor);
+	return found != scenes().end() && found->second != nullptr && found->second->visible() ? found->second->hostWindow() : nullptr;
 }
 
 HWND DwindleScene::hostOver(HWND window) {

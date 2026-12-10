@@ -2497,6 +2497,7 @@ void TilingManager::apply(Layout* layout) {
 		presenting = DwindleScene::presenting(monitor);
 	}
 	PanelStack::instance()->finishFullscreenBarHandoff(monitorForScreen(layout->screen), presenting);
+	PanelStack::instance()->placeReturning(monitorForScreen(layout->screen));
 
 	auto* scroll = TilingManager::scrollingOf(layout);
 	auto in = toPhysical(this->gapsInFor(layout), layout->screen->devicePixelRatio());
@@ -5442,6 +5443,7 @@ void TilingManager::leaveFullscreen(Managed& m) {
 	if (floating) this->sendFloat(m);
 	this->restackTimer.start();
 	this->updateFullscreenLook(m);
+	if (m.fullscreenLookPending) PanelStack::instance()->prepareReturn(monitorForScreen((floating ? this->floatHome(m, true) : m.layout)->screen));
 	this->markLayout(m.layout);
 }
 

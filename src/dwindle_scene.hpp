@@ -79,6 +79,8 @@ public:
 	static bool hasOpenings();
 	// The host of the visible scene that draws this window, which must stay above it.
 	static HWND hostOver(HWND window);
+	// The scene's own window on a monitor while it shows.
+	static HWND hostOn(HMONITOR monitor);
 	static void setDuringDrag(bool during);
 	static void dismissAll();
 	static void dismissFor(HWND window);
