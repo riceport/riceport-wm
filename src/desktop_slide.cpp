@@ -1521,8 +1521,17 @@ void DesktopSlide::finish() {
 	}
 	raiseFloats();
 	if (this->overlay != nullptr) {
-		ShowWindow(this->overlay, SW_HIDE);
-		this->slideBackdrop.hide();
+		// Both at once, the backdrop first: with the cover gone before it, a frame composed in between
+		// showed the blurred wallpaper over the real windows.
+		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+		auto* batch = BeginDeferWindowPos(2);
+		if (batch != nullptr && this->slideBackdrop.window() != nullptr)
+			batch = DeferWindowPos(batch, this->slideBackdrop.window(), nullptr, 0, 0, 0, 0, hideFlags);
+		if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, hideFlags);
+		if (batch == nullptr || !EndDeferWindowPos(batch)) {
+			this->slideBackdrop.hide();
+			ShowWindow(this->overlay, SW_HIDE);
+		}
 		this->slideBackdrop.setBlurs({});
 		this->overlay = nullptr;
 		InactiveDim::instance()->comeBack();
