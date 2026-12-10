@@ -633,6 +633,7 @@ public:
 		return this->visible() && !this->released && !this->finishing;
 	}
 	[[nodiscard]] bool matches(const QList<DwindleTile>& plan) const;
+	[[nodiscard]] bool shows(HWND window) const { return this->visible() && this->tiles.contains(window); }
 	[[nodiscard]] bool waitsForPicture(HWND window) const {
 		if (!this->ownsPlacement()) return false;
 		const auto found = this->tiles.find(window);
@@ -3214,6 +3215,13 @@ void DwindleScene::onHidden(std::function<void(HMONITOR)> hidden) {
 bool DwindleScene::waitsForPicture(HMONITOR monitor, HWND window) {
 	auto found = scenes().find(monitor);
 	return found != scenes().end() && found->second != nullptr && found->second->waitsForPicture(window);
+}
+
+HWND DwindleScene::hostOver(HWND window) {
+	for (const auto& [monitor, scene]: scenes()) {
+		if (scene != nullptr && scene->shows(window)) return scene->hostWindow();
+	}
+	return nullptr;
 }
 
 void DwindleScene::onPlacementOpen(std::function<void(HMONITOR)> open) {

@@ -3370,8 +3370,13 @@ void TilingManager::syncFloatTopmost() {
 		auto* hwnd = window->hwnd();
 		const auto wanted = this->floatsFreely(window) && !window->minimized() && !Scratchpad::holds(window) && !Scratchpad::stashes(window)
 		                 && !m.focusMaximized() && !window->maximized() && IsWindowVisible(hwnd) && !special;
-		if (wanted) raiseFloat(hwnd, under);
-		else lowerFloat(hwnd);
+		if (wanted) {
+			// A window the scene is animating goes up under the scene, not over it.
+			auto* host = DwindleScene::hostOver(hwnd);
+			raiseFloat(hwnd, host != nullptr ? host : under);
+		} else {
+			lowerFloat(hwnd);
+		}
 	}
 	struct Own {
 		HWND under;

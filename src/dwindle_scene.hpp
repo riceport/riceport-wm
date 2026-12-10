@@ -56,6 +56,8 @@ public:
 	// A window that joins a stretching scene keeps its old frame until its capture has a first picture.
 	static bool waitsForPicture(HMONITOR monitor, HWND window);
 	static void onPlacementOpen(std::function<void(HMONITOR)> open);
+	// The host of the visible scene that draws this window, which must stay above it.
+	static HWND hostOver(HWND window);
 	static void setDuringDrag(bool during);
 	static void dismissAll();
 	static void dismissFor(HWND window);
