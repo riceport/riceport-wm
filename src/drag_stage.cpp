@@ -16,7 +16,9 @@
 #include "blur_layer.hpp"
 #include "blur_sources.hpp"
 #include "dwindle_scene.hpp"
+#include "elevated_helper/client.hpp"
 #include "hypr_blur.hpp"
+#include "panel_stack.hpp"
 #include "thumbnail_alpha.hpp"
 #include "window_tracker.hpp"
 
@@ -64,6 +66,7 @@ struct Stage {
 	blur::Copy copy;
 	QSize copySize;
 	BYTE alpha = 255;
+	QList<HWND> panels;
 	QList<HWND> skip;
 	QList<blur::Behind> behind;
 	std::chrono::steady_clock::time_point looked;
@@ -75,26 +78,25 @@ Stage* gStage = nullptr; // NOLINT
 // takes sent messages: a second drag's request can arrive in the middle and must not lock again.
 bool gBuilding = false; // NOLINT
 
-// The part of the window's thumbnail that is its frame, as DWM sizes the source.
-QRect frameSource(HWND window, HTHUMBNAIL handle, const QRect& raw, const QRect& frame) {
-	SIZE size {};
-	const auto inner = frame.translated(-raw.topLeft());
-	if (FAILED(DwmQueryThumbnailSourceSize(handle, &size))) return inner;
-	if (QSize(size.cx, size.cy) == raw.size()) return inner;
-	return QRect(QPoint(0, 0), QSize(size.cx, size.cy)).intersected(QRect(QPoint(0, 0), frame.size()));
-}
-
+// The whole window, invisible resize border included, shifted so that its frame falls in the clip. DWM may
+// size the thumbnail as the frame alone, yet it counts from the border all the same.
 void sizeCopy(Stage& stage, const QRect& raw, const QRect& frame) {
 	if (stage.copy.handle == nullptr || frame.size() == stage.copySize) return;
-	const auto source = frameSource(stage.window, stage.copy.handle, raw, frame);
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE;
 	props.fVisible = TRUE;
 	props.opacity = stage.alpha;
-	props.rcSource = {source.left(), source.top(), source.left() + source.width(), source.top() + source.height()};
-	props.rcDestination = {0, 0, source.width(), source.height()};
-	if (SUCCEEDED(DwmUpdateThumbnailProperties(stage.copy.handle, &props))) stage.copySize = frame.size();
+	props.rcSource = {0, 0, raw.width(), raw.height()};
+	props.rcDestination = props.rcSource;
+	const auto sized = DwmUpdateThumbnailProperties(stage.copy.handle, &props);
+	if (SUCCEEDED(sized)) stage.copySize = frame.size();
+	stage.copy.visual->SetOffsetX(static_cast<float>(-stage.insets.left()));
+	stage.copy.visual->SetOffsetY(static_cast<float>(-stage.insets.top()));
 	blur::placeClip(stage.copyClip.Get(), QRect(QPoint(0, 0), frame.size()));
+	SIZE source {};
+	DwmQueryThumbnailSourceSize(stage.copy.handle, &source);
+	qCDebug(logDragStage) << "Copy of" << stage.window << "raw" << raw.size() << "frame" << frame.size() << "border"
+	                      << stage.insets << "source" << source.cx << "x" << source.cy << "ok" << SUCCEEDED(sized);
 }
 
 // The real window stays hidden wherever it is: something else (the tiling, the app) may move it.
@@ -121,15 +123,33 @@ void lookBehind(Stage& stage, bool force) {
 		blur::addCopies(stage.host, stage.device.Get(), stage.blurInner.Get(), behind, stage.monitor.topLeft(), stage.blurCopies);
 	}
 	stage.behind = std::move(behind);
+	if (!logDragStage().isDebugEnabled()) return;
+	QList<HWND> windows;
+	for (const auto& source: std::as_const(stage.behind)) windows.append(source.hwnd);
+	qCDebug(logDragStage) << "Behind" << stage.window << windows;
 }
 
 // Right over the window, in its band: under the bar like the window itself. Whoever raises the
 // window afterwards (the drag's own raise lands late) puts it over the stage, so this runs again.
 void stack(Stage& stage, UINT extra) {
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	// A window goes under the shell's panels, and activating it in the middle of the drag takes it over them.
+	HWND panel = nullptr;
+	for (auto* below = blur::topmost(stage.window) ? GetWindow(stage.window, GW_HWNDNEXT) : nullptr;
+	     below != nullptr && blur::topmost(below); below = GetWindow(below, GW_HWNDNEXT))
+	{
+		if (stage.panels.contains(below)) panel = below;
+	}
+	if (panel != nullptr) {
+		SetWindowPos(stage.host, panel, 0, 0, 0, 0, flags | extra);
+		elevated::setWindowPos(stage.window, stage.host, 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS);
+		qCDebug(logDragStage) << "Back under the panels" << stage.window << "below" << panel;
+		return;
+	}
 	auto* above = GetWindow(stage.window, GW_HWNDPREV);
 	if (above == stage.host) return;
 	const auto insertAfter = above != nullptr ? above : (blur::topmost(stage.window) ? HWND_TOPMOST : HWND_TOP);
-	SetWindowPos(stage.host, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | extra);
+	SetWindowPos(stage.host, insertAfter, 0, 0, 0, 0, flags | extra);
 }
 
 void place(Stage& stage, const QRect& raw) {
@@ -209,7 +229,9 @@ bool build(Stage& stage) {
 	if (!made) return false;
 
 	// What the eye would see if the window weren't there, over where it is and its shadow.
-	stage.skip = {stage.host, BlurLayer::instance()->floatBlurWindow(window)};
+	// Never the panels: they are over every window, whatever the order is while this one is being raised.
+	stage.panels = PanelStack::instance()->aboveWindowHandles();
+	stage.skip = QList<HWND> {stage.host, BlurLayer::instance()->floatBlurWindow(window)} + stage.panels;
 
 	if (stage.blurred) {
 		made = SUCCEEDED(stage.device->CreateVisual(stage.blurGroup.GetAddressOf()))

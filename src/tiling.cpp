@@ -3496,6 +3496,14 @@ void TilingManager::collectLayers(
 	}
 }
 
+void TilingManager::raiseForDrag(HWND hwnd) {
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+	const auto topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	auto* under = lowestTopPanel();
+	elevated::setWindowPos(hwnd, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0, flags);
+	if (!topmost) elevated::setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+}
+
 void TilingManager::syncFloatTopmost() {
 	if (DesktopSlide::instance()->busy()) return;
 	auto* under = lowestTopPanel();

@@ -164,6 +164,8 @@ public:
 	void endGestureScroll(double velocity, bool cancelled);
 	bool beginEdgeDrag(TrackedWindow* window, bool left, bool top);
 	void haltMotion(HWND hwnd, bool resize);
+	// Over every other window but never over the shell's panels, which a floating window goes under.
+	static void raiseForDrag(HWND hwnd);
 	void edgeDrag(const QPoint& delta);
 	void endEdgeDrag();
 

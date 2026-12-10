@@ -67,6 +67,8 @@ constexpr LRESULT STARTED_TILED_RESIZE = 1;
 constexpr LRESULT STARTED_WATCHED = 2;
 constexpr LRESULT STARTED_TILED_MOVE = 4;
 constexpr LRESULT STARTED_CENTER = 8;
+// The window is already raised, as high as it goes: right under the shell's panels.
+constexpr LRESULT STARTED_RAISED = 1 << 6;
 constexpr double CENTER_MS = 300;
 constexpr DWORD CENTER_STEP_MS = 7;
 
@@ -476,6 +478,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 	    std::max(static_cast<LONG>(GetSystemMetricsForDpi(SM_CYMAXTRACK, dpi)), drag.minHeight);
 
 	auto tiledMove = false;
+	auto raised = false;
 	if (auto* gui = gGuiWindow.load()) {
 		auto flags =
 		    (resize ? FLAG_RESIZE : 0) | (drag.left ? FLAG_LEFT : 0) | (drag.top ? FLAG_TOP : 0);
@@ -496,6 +499,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 			drag.tiled = (result & STARTED_TILED_RESIZE) != 0;
 			drag.watched = (result & STARTED_WATCHED) != 0;
 			tiledMove = (result & STARTED_TILED_MOVE) != 0;
+			raised = (result & STARTED_RAISED) != 0;
 			drag.centering = tiledMove && (result & STARTED_CENTER) != 0;
 			drag.centerStart = std::chrono::steady_clock::now();
 		}
@@ -505,7 +509,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 		                      << drag.watched;
 	}
 
-	if (!drag.tiled) {
+	if (!drag.tiled && !raised) {
 		constexpr UINT raiseFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
 		auto topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 		elevated::setWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, raiseFlags);
@@ -1235,7 +1239,8 @@ LRESULT SuperDragManager::onStarted(HWND hwnd, LPARAM flags) {
 	tracker->noteMoveSize(hwnd, true);
 	this->guiDrag.notified = true;
 	auto center = tiled && (flags & FLAG_RESIZE) == 0 && tiling->dragCenterWindow();
-	return STARTED_WATCHED | (tiled ? STARTED_TILED_MOVE : 0) | (center ? STARTED_CENTER : 0);
+	tiling->raiseForDrag(hwnd);
+	return STARTED_WATCHED | STARTED_RAISED | (tiled ? STARTED_TILED_MOVE : 0) | (center ? STARTED_CENTER : 0);
 }
 
 void SuperDragManager::onTiledResize() {
