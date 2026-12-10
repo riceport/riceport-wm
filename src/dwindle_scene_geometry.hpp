@@ -41,6 +41,7 @@ struct Animations {
 	bool popInByPercent = true;
 	QString popInStyle;
 	bool popOutByPercent = true;
+	QString popOutStyle;
 };
 
 inline Animations& animations() {

@@ -41,6 +41,13 @@ public:
 	static bool cacheCloseFrame(HWND window, const QRect& bounds);
 	static void prepareClose(HMONITOR monitor, const QRect& work, HWND window, quint32 pid,
 	                         const QRect& bounds, bool removed);
+	// Keeps the last picture of a window, with its transparency, for when it closes without notice.
+	// The active window is followed all the time; the others are only read again when their size changes.
+	// While the scene moves them (`resting` false) their picture is only held.
+	static void keepPicture(HWND window, const QRect& bounds, bool active, bool resting);
+	static void dropOldPictures();
+	// The window is about to close and the scene still has no picture of it.
+	static bool lacksPicture(HWND window);
 	static bool hasCloseFrame(HWND window);
 	static void holdCloseSource(HMONITOR monitor, HWND window);
 	static void clearCloseCache();

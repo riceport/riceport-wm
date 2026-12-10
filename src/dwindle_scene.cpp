@@ -474,6 +474,8 @@ struct Tile: AnimatedFrame {
 	IDCompositionVisual* visibleContent = nullptr;
 	bool fadingIn = false;
 	qint64 fadeStart = 0;
+	// A window that is gone, on its way out.
+	bool leaving = false;
 	bool closingReflow = false;
 	DwindleFullscreen fullscreen = DwindleFullscreen::None;
 	bool floating = false;
@@ -542,6 +544,12 @@ struct CloseFrame {
 	float radius;
 	qint64 captured;
 	float opacity = 1.0f;
+	// The window's own picture, with its transparency: the scene's copy of it, or the one kept from before.
+	ComPtr<IDCompositionSurface> surface;
+	ComPtr<ID3D11Texture2D> texture;
+	SIZE size {};
+	float alpha = 1.0f;
+	bool blurred = false;
 	[[nodiscard]] bool ready(HWND hwnd) const { return !IsWindowVisible(hwnd); }
 };
 
@@ -590,6 +598,30 @@ CloseCache& closeCache() {
 void forgetCachedFrame(CloseCache& cache, std::map<HWND, CachedCloseFrame>::iterator it) {
 	cache.bytes -= it->second.frame.pixels.sizeInBytes();
 	cache.frames.erase(it);
+}
+
+// The last picture of each window on show, so that one that is suddenly gone can still be seen closing.
+struct KeptPicture {
+	std::shared_ptr<LiveCapture> capture;
+	qint64 captureStarted = 0;
+	ComPtr<ID3D11Texture2D> texture;
+	SIZE size {};
+	QSize bounds;
+	DWORD pid = 0;
+	float radius = 0.0f;
+	float alpha = 1.0f;
+	bool blurred = false;
+	qint64 wanted = 0;
+};
+
+std::map<HWND, KeptPicture>& keptPictures() {
+	static auto* pictures = new std::map<HWND, KeptPicture>();
+	return *pictures;
+}
+
+bool blursBehind(HWND window) {
+	// Windows whose blur another layer draws at rest (special windows over their xray patch) count too.
+	return GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window);
 }
 
 struct ClosingTile {
@@ -657,6 +689,11 @@ public:
 		if (found == this->tiles.end() || found->second->opening) return false;
 		return found->second->holdsPlacement || this->awaitingPictures;
 	}
+	[[nodiscard]] bool lacksPicture(HWND window) const {
+		if (!this->ownsPlacement()) return false;
+		const auto found = this->tiles.find(window);
+		return found != this->tiles.end() && found->second->capture != nullptr && found->second->captured == nullptr;
+	}
 	[[nodiscard]] bool picturesOpening(HWND window) const {
 		if (!this->ownsPlacement()) return false;
 		const auto found = this->tiles.find(window);
@@ -710,6 +747,8 @@ private:
 	bool stretchRetained(Tile& tile);
 	void startCapture(Tile& tile, HWND window);
 	bool takeCapture(Tile& tile, HWND window);
+	bool attachCaptured(Tile& tile);
+	bool seedCapture(Tile& tile, HWND window);
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
 	bool stretchCaptured(Tile& tile);
 	void openPlacements(qint64 now, bool all);
@@ -725,14 +764,17 @@ private:
 	                      qint64 now, float opacity);
 	void closeVisibleTile(HWND window, const Tile& tile);
 	bool addClosingTiles(qint64 now);
+	bool addLeavingTile(HWND window, const CloseFrame& close, qint64 now);
 	bool removeFinishedClosingTiles(qint64 now);
 	bool addSource(Thumbnail& thumb, HWND window, const QRect& crop = {});
 	bool addBlur(Tile& tile, HWND window);
+	bool attachBlur(Tile& tile);
 	Mirror* mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created);
 	bool animateMirror(Mirror& mirror, const Tile& source);
 	bool fadeMirror(Mirror& mirror, const Tile& source);
 	void fadeMirrors();
 	void syncMirrors(Tile& tile);
+	void syncLeavingMirrors();
 	void pruneMirrors();
 	void underlayMirror(Tile& owner, HWND window, const Underlay& under);
 	bool refreshMirror(Mirror& mirror);
@@ -1220,9 +1262,13 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 }
 
 bool Scene::addBlur(Tile& tile, HWND window) {
-	// Windows whose blur another layer draws at rest (special windows over their xray patch) keep it here.
-	const auto blurred = GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window);
-	if (!blurred || this->backdropWindow == nullptr) return false;
+	if (!blursBehind(window) || this->backdropWindow == nullptr) return false;
+	const auto attached = this->attachBlur(tile);
+	qCDebug(logDwindleScene) << "Blur under" << window << (attached ? "" : "unavailable");
+	return attached;
+}
+
+bool Scene::attachBlur(Tile& tile) {
 	ComPtr<IDCompositionDevice3> device3;
 	if (FAILED(this->desktopDevice.As(&device3))
 	    || !this->addSource(tile.blurSource, this->backdropWindow, this->backdropCrop)
@@ -1234,12 +1280,10 @@ bool Scene::addBlur(Tile& tile, HWND window) {
 	    || FAILED(tile.blurVisual->SetEffect(tile.blurEffect.Get()))
 	    || FAILED(tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr)))
 	{
-		qCDebug(logDwindleScene) << "Blur under" << window << "unavailable";
 		tile.blurVisual.Reset();
 		tile.blurEffect.Reset();
 		return false;
 	}
-	qCDebug(logDwindleScene) << "Blur under" << window;
 	return true;
 }
 
@@ -1378,6 +1422,32 @@ void Scene::syncMirrors(Tile& tile) {
 		                         << (mirror ? (created ? "created" : "kept") : "failed");
 	}
 	for (auto& [hwnd, under]: this->underlay) this->underlayMirror(tile, hwnd, *under);
+}
+
+// The blur behind a window on its way out takes in the tiles that grow under it, wherever they are now.
+void Scene::syncLeavingMirrors() {
+	if (hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()) return;
+	for (auto& closing: this->closingTiles) {
+		auto& owner = *closing.tile;
+		if (!owner.leaving || owner.blurVisual == nullptr) continue;
+		std::erase_if(owner.mirrors, [this, &owner](const auto& mirror) {
+			if (this->tiles.contains(mirror->window) || this->underlay.contains(mirror->window)) return false;
+			owner.blurVisual->RemoveVisual(mirror->container.Get());
+			return true;
+		});
+		std::vector<std::pair<HWND, Tile*>> below;
+		for (auto& [hwnd, tile]: this->tiles)
+			if (!tile->opening && !tile->target.isEmpty()) below.emplace_back(hwnd, tile.get());
+		std::ranges::sort(below, {}, [](const auto& entry) { return entry.second->order; });
+		for (auto& [hwnd, tile]: below) {
+			bool created = false;
+			auto* mirror = this->mirrorIn(owner, hwnd, *tile, created);
+			if (mirror == nullptr) continue;
+			this->animateMirror(*mirror, *tile);
+			if (created) this->fadeMirror(*mirror, *tile);
+		}
+		for (auto& [hwnd, under]: this->underlay) this->underlayMirror(owner, hwnd, *under);
+	}
 }
 
 // Like the tile's own source, a mirror's thumbnail follows its window's size while it changes;
@@ -1612,6 +1682,32 @@ bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
 	return true;
 }
 
+bool Scene::attachCaptured(Tile& tile) {
+	if (tile.captured == nullptr
+	    && (FAILED(this->device->CreateVisual(tile.captured.GetAddressOf()))
+	        || FAILED(this->device->CreateEffectGroup(tile.capturedFade.GetAddressOf()))
+	        || FAILED(tile.captured->SetEffect(tile.capturedFade.Get()))))
+		return false;
+	return SUCCEEDED(tile.captured->SetContent(tile.capturedSurface.Get()));
+}
+
+// A window about to close shows its kept picture until its capture has one: its live copy dies with it.
+bool Scene::seedCapture(Tile& tile, HWND window) {
+	if (tile.captured != nullptr || tile.opening) return false;
+	const auto found = keptPictures().find(window);
+	if (found == keptPictures().end() || found->second.pid != processOf(window)) return false;
+	const auto& kept = found->second;
+	const auto box = tile.at(counter());
+	if (std::abs(kept.size.cx - box.width()) > 4 || std::abs(kept.size.cy - box.height()) > 4) return false;
+	auto surface = LiveCapture::paint(this->device.Get(), graphics().context.Get(), kept.texture.Get(), kept.size);
+	if (surface == nullptr) return false;
+	tile.capturedSurface = std::move(surface);
+	tile.capturedSize = kept.size;
+	if (!this->attachCaptured(tile)) return false;
+	Scene::syncCapturedAlpha(tile, window);
+	return this->stretchCaptured(tile) && this->setTileContent(tile, tile.captured.Get());
+}
+
 bool Scene::takeCapture(Tile& tile, HWND window) {
 	if (tile.capture == nullptr) return false;
 	const auto previous = tile.capturedSize;
@@ -1650,12 +1746,7 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
-	if (tile.captured == nullptr
-	    && (FAILED(this->device->CreateVisual(tile.captured.GetAddressOf()))
-	        || FAILED(this->device->CreateEffectGroup(tile.capturedFade.GetAddressOf()))
-	        || FAILED(tile.captured->SetEffect(tile.capturedFade.Get()))))
-		return false;
-	if (FAILED(tile.captured->SetContent(tile.capturedSurface.Get()))) return false;
+	if (!this->attachCaptured(tile)) return false;
 	Scene::syncCapturedAlpha(tile, window);
 	if ((previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy || tile.capturedScale == nullptr)
 	    && !this->stretchCaptured(tile))
@@ -1836,7 +1927,7 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	                          [&tile](auto value) { return tile.pop->SetCenterY(value); })))
 		return false;
 	const auto opening = now < tile.opensUntil;
-	if (!opening) tile.motion = dwindle::animations().move;
+	if (!opening && !tile.leaving) tile.motion = dwindle::animations().move;
 	const auto move = [this, &tile, now](double from, double to, auto setter) {
 		return this->animate(static_cast<float>(from), static_cast<float>(to), now, setter, tile.motion.seconds, tile.motion.curve);
 	};
@@ -1864,7 +1955,7 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	};
 	// A window opens from almost nothing with the corners it will have: they do not grow with it.
 	const auto corner = [&move, fromRadius = radius(tile.radiusFrom, opening ? to : from),
-	                     toRadius = radius(tile.radius, to)](auto setter) {
+	                     toRadius = radius(tile.radius, tile.leaving ? from : to)](auto setter) {
 		return move(fromRadius, toRadius, setter);
 	};
 	const bool animated = this->alignLiveReflow(tile)
@@ -1896,6 +1987,7 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 }
 
 void Scene::snapshotClose(HWND window) {
+	if (DwindleScene::stretchesContent()) return;
 	if (!IsWindowVisible(window) || IsIconic(window) || cloaked(window)) return;
 
 	auto bounds = frame(window);
@@ -1940,6 +2032,10 @@ void Scene::holdCloseSource(HWND window) {
 	const auto found = this->tiles.find(window);
 	if (found == this->tiles.end() || !this->ownsPlacement()) return;
 	auto& tile = *found->second;
+	if (DwindleScene::stretchesContent()) {
+		if (this->seedCapture(tile, window)) this->device->Commit();
+		return;
+	}
 	if (tile.closeSourceUntil != 0) return;
 	const auto now = counter();
 	const auto snapshot = this->closeFrames.find(window);
@@ -1997,6 +2093,11 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 	if (IsWindowVisible(window) || IsIconic(window)) return;
 	const auto now = counter();
 	const auto bounds = tile.shownAt(now).toRect();
+	// One that never came to be seen has nothing to leave.
+	if (tile.opening) {
+		this->closeFrames.erase(window);
+		return;
+	}
 	if (bounds.isEmpty() || !this->work.contains(bounds)) return;
 
 	auto opacity = tile.opacityAt(now);
@@ -2007,6 +2108,20 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 	}
 	if (opacity <= 0.0f) {
 		this->closeFrames.erase(window);
+		return;
+	}
+	if (DwindleScene::stretchesContent()) {
+		auto& close = this->closeFrames.try_emplace(window, CloseFrame {{}, bounds, tile.radius, now}).first->second;
+		close.bounds = bounds;
+		close.radius = tile.radiusAt(now);
+		close.captured = now;
+		close.opacity = opacity;
+		close.blurred = tile.blurVisual != nullptr;
+		if (tile.captured != nullptr) {
+			close.surface = tile.capturedSurface;
+			close.size = tile.capturedSize;
+			close.alpha = tile.capturedAlpha >= 0.0f ? tile.capturedAlpha : 1.0f;
+		}
 		return;
 	}
 	if (auto close = this->closeFrames.find(window); close != this->closeFrames.end()) {
@@ -2025,6 +2140,47 @@ bool Scene::attachCloseContent(Tile& tile, const CloseFrame& close) {
 	                          : this->attachPlaceholder(tile);
 }
 
+// Closes a window the way it opened: its box shrinks to where the style of windowsOut takes it, with its
+// content stretched to it, the corners kept and the blurred background still, while all of it fades.
+bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
+	auto leaving = std::make_unique<Tile>();
+	auto& tile = *leaving;
+	tile.radius = tile.radiusFrom = close.radius;
+	if (FAILED(this->device->CreateVisual(tile.container.GetAddressOf()))
+	    || FAILED(this->device->CreateRectangleClip(tile.clip.GetAddressOf()))
+	    || FAILED(tile.clip->SetLeft(0.0f)) || FAILED(tile.clip->SetTop(0.0f))
+	    || FAILED(tile.container->SetClip(tile.clip.Get()))
+	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf()))
+	    || FAILED(tile.container->SetEffect(tile.fade.Get())))
+		return false;
+	if (close.blurred && this->backdropWindow != nullptr) this->attachBlur(tile);
+	tile.capturedSurface = close.surface != nullptr
+	                         ? close.surface
+	                         : LiveCapture::paint(this->device.Get(), graphics().context.Get(), close.texture.Get(), close.size);
+	if (tile.capturedSurface != nullptr) {
+		tile.capturedSize = close.size;
+		if (!this->attachCaptured(tile) || FAILED(tile.capturedFade->SetOpacity(close.alpha))
+		    || !this->setTileContent(tile, tile.captured.Get()))
+			return false;
+	}
+	const auto& animations = dwindle::animations();
+	const auto goal = hyprWindowMotion(animations.popOutStyle, {}, QRectF(close.bounds), QRectF(this->work), true).to;
+	tile.leaving = true;
+	tile.motion = animations.popOut;
+	if (!this->animate(close.opacity, 0.0f, now, [&tile](auto value) { return tile.fade->SetOpacity(value); },
+	                   animations.fadeOut.seconds, animations.fadeOut.curve)
+	    || !this->update(tile, QRectF(close.bounds), goal.toRect(), now, std::nullopt)
+	    || FAILED(this->root->AddVisual(tile.container.Get(), FALSE, nullptr)))
+		return false;
+	// Once it has faded there is nothing left to see, however long its box still takes.
+	const auto end = now + static_cast<qint64>((animations.fadeOut.seconds > 0 ? animations.fadeOut.seconds : 0.0) * frequency());
+	qCDebug(logDwindleScene) << "Closing" << window << close.bounds << "to" << goal << "picture"
+	                         << (close.surface != nullptr ? "scene" : close.texture != nullptr ? "kept" : "none")
+	                         << "blur" << (tile.blurVisual != nullptr) << "alpha" << close.alpha << "opacity" << close.opacity;
+	this->closingTiles.push_back({std::move(leaving), close.bounds, end});
+	return true;
+}
+
 bool Scene::addClosingTiles(qint64 now) {
 	bool added = false;
 	for (auto it = this->closeFrames.begin(); it != this->closeFrames.end();) {
@@ -2035,6 +2191,12 @@ bool Scene::addClosingTiles(qint64 now) {
 		}
 		if (!close.ready(hwnd)) {
 			++it;
+			continue;
+		}
+		if (DwindleScene::stretchesContent()) {
+			added |= this->addLeavingTile(hwnd, close, now);
+			keptPictures().erase(hwnd);
+			it = this->closeFrames.erase(it);
 			continue;
 		}
 
@@ -2320,6 +2482,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		tile->opacityStart = start;
 	}
 	this->fadeMirrors();
+	this->syncLeavingMirrors();
 	if (diagnosticsEnabled()) {
 		for (const auto& placement: plan) {
 			auto& tile = *this->tiles.at(placement.window);
@@ -2343,7 +2506,8 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	this->finishing = false;
 	this->hurrying = false;
 	this->idle.start(static_cast<int>((plan.isEmpty() ? std::max(dwindle::animations().popOut.seconds, dwindle::animations().fadeOut.seconds)
-	                                                   : std::max({dwindle::animations().move.seconds, dwindle::animations().popIn.seconds, dwindle::animations().fadeIn.seconds}))
+	                                                   : std::max({dwindle::animations().move.seconds, dwindle::animations().popIn.seconds, dwindle::animations().fadeIn.seconds,
+	                                                               this->closingTiles.empty() ? 0.0 : dwindle::animations().fadeOut.seconds}))
 	                                  * 1000)
 	                 + SettleMs);
 	this->sample.start();
@@ -2819,6 +2983,12 @@ void Scene::refresh() {
 			changed |= this->refreshMirror(*mirror);
 		}
 	}
+	for (auto& closing: this->closingTiles) {
+		for (auto& mirror: closing.tile->mirrors) {
+			changed |= Scene::syncAlpha(mirror->source, mirror->window);
+			changed |= this->refreshMirror(*mirror);
+		}
+	}
 	for (auto& [hwnd, copy]: this->floats) {
 		if (IsWindow(hwnd) && frame(hwnd) != copy->shown) changed |= this->followFloating(hwnd, *copy);
 	}
@@ -3112,6 +3282,7 @@ void DwindleScene::followAnimations(const HyprAnimationTree& tree) {
 	current.popIn = timing(QStringLiteral("windowsIn"));
 	current.popInStyle = tree.animation(QStringLiteral("windowsIn")).style;
 	current.popOut = timing(QStringLiteral("windowsOut"));
+	current.popOutStyle = tree.animation(QStringLiteral("windowsOut")).style;
 	current.fadeIn = timing(QStringLiteral("fadeIn"));
 	current.fadeOut = timing(QStringLiteral("fadeOut"));
 	const QRectF unit(0, 0, 1000, 1000);
@@ -3201,7 +3372,18 @@ void DwindleScene::prepareClose(HMONITOR monitor, const QRect& work, HWND window
                                 const QRect& bounds, bool removed) {
 	const auto now = counter();
 	CloseFrame snapshot {{}, bounds, windowRadius(window), now};
-	{
+	if (DwindleScene::stretchesContent()) {
+		if (!removed) return;
+		if (auto found = keptPictures().find(window); found != keptPictures().end() && found->second.pid == pid) {
+			auto& kept = found->second;
+			if (kept.capture != nullptr) kept.capture->keep(graphics().context.Get(), kept.texture, kept.size, true);
+			snapshot.texture = kept.texture;
+			snapshot.size = kept.size;
+			snapshot.radius = kept.radius;
+			snapshot.alpha = kept.alpha;
+			snapshot.blurred = kept.blurred;
+		}
+	} else {
 		auto& cache = closeCache();
 		auto lock = std::lock_guard(cache.mutex);
 		if (auto found = cache.frames.find(window); found != cache.frames.end()) {
@@ -3231,7 +3413,54 @@ void DwindleScene::prepareClose(HMONITOR monitor, const QRect& work, HWND window
 	scene->acceptCachedClose(window, std::move(snapshot));
 }
 
+void DwindleScene::keepPicture(HWND window, const QRect& bounds, bool active, bool resting) {
+	const auto now = counter();
+	auto& pictures = keptPictures();
+	auto found = pictures.find(window);
+	const auto pid = processOf(window);
+	if (found != pictures.end() && found->second.pid != pid) {
+		pictures.erase(found);
+		found = pictures.end();
+	}
+	if (found == pictures.end()) {
+		if (!resting || !IsWindowVisible(window) || IsIconic(window) || cloaked(window)) return;
+		found = pictures.try_emplace(window).first;
+		found->second.pid = pid;
+	}
+	auto& kept = found->second;
+	kept.wanted = now;
+	if (!resting) return;
+	kept.radius = windowRadius(window);
+	kept.alpha = static_cast<float>(DecorationManager::opacityOf(window).now());
+	kept.blurred = blursBehind(window);
+	if (kept.capture != nullptr && kept.capture->keep(graphics().context.Get(), kept.texture, kept.size, false)) {
+		const auto fits = std::abs(kept.size.cx - bounds.width()) <= 4 && std::abs(kept.size.cy - bounds.height()) <= 4;
+		// A window that never fills its tile is not waited for longer than this.
+		if (fits || (now - kept.captureStarted) >= frequency()) kept.bounds = bounds.size();
+	}
+	if (active || kept.texture == nullptr || kept.bounds != bounds.size()) {
+		if (kept.capture == nullptr) {
+			kept.capture = DwindleScene::watchPicture(window);
+			kept.captureStarted = now;
+		}
+	} else {
+		kept.capture.reset();
+	}
+}
+
+void DwindleScene::dropOldPictures() {
+	const auto now = counter();
+	std::erase_if(keptPictures(), [now](const auto& entry) { return now - entry.second.wanted > 3 * frequency(); });
+}
+
+bool DwindleScene::lacksPicture(HWND window) {
+	return DwindleScene::stretchesContent() && std::ranges::any_of(scenes(), [window](const auto& entry) {
+		return entry.second != nullptr && entry.second->lacksPicture(window);
+	});
+}
+
 bool DwindleScene::hasCloseFrame(HWND window) {
+	if (DwindleScene::stretchesContent()) return keptPictures().contains(window);
 	auto& cache = closeCache();
 	auto lock = std::lock_guard(cache.mutex);
 	return cache.frames.contains(window);
@@ -3243,6 +3472,7 @@ void DwindleScene::holdCloseSource(HMONITOR monitor, HWND window) {
 }
 
 void DwindleScene::clearCloseCache() {
+	keptPictures().clear();
 	auto& cache = closeCache();
 	auto lock = std::lock_guard(cache.mutex);
 	cache.frames.clear();

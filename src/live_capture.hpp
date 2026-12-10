@@ -35,6 +35,13 @@ public:
 	// Takes the newest picture only to tell what it holds. Nothing when no new picture arrived.
 	std::optional<Look> look(ID3D11DeviceContext* context);
 
+	// Keeps the newest picture as a texture of its own size, for after the window is gone.
+	// False when no new picture arrived or it is empty. An app often paints one flat colour as it quits,
+	// so with `last` such a picture does not replace the one already kept.
+	bool keep(ID3D11DeviceContext* context, Microsoft::WRL::ComPtr<ID3D11Texture2D>& kept, SIZE& size, bool last);
+	static Microsoft::WRL::ComPtr<IDCompositionSurface> paint(IDCompositionDevice* composition, ID3D11DeviceContext* context,
+	                                                          ID3D11Texture2D* kept, SIZE size);
+
 	struct State;
 
 private:

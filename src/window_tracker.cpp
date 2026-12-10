@@ -1,4 +1,5 @@
 #include "window_tracker.hpp"
+#include "dwindle_scene.hpp"
 #include "elevated_helper/client.hpp"
 #include "park_hook/park_rules.hpp"
 #include "park_hook_host.hpp"
@@ -621,11 +622,29 @@ void WindowTracker::finishActivation() {
 	if (window != nullptr && desktop == this->mDesktops->currentIndex()) window->raise();
 }
 
+namespace {
+
+constexpr int CLOSE_PICTURE_STEP_MS = 8;
+constexpr int CLOSE_PICTURE_WAIT_MS = 80;
+
+// Once the window is told to close it may be gone before the scene has the picture it closes with.
+void closeWhenPictured(HWND hwnd, int waited) {
+	if (waited < CLOSE_PICTURE_WAIT_MS && DwindleScene::lacksPicture(hwnd)) {
+		QTimer::singleShot(CLOSE_PICTURE_STEP_MS, Qt::PreciseTimer, QCoreApplication::instance(), [hwnd, waited] {
+			closeWhenPictured(hwnd, waited + CLOSE_PICTURE_STEP_MS);
+		});
+		return;
+	}
+	if (!IsWindow(hwnd) || PostMessageW(hwnd, WM_CLOSE, 0, 0)) return;
+	if (GetLastError() != ERROR_ACCESS_DENIED) return;
+	PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+}
+
+} // namespace
+
 void TrackedWindow::close() {
 	if (auto* tiling = TilingManager::active()) tiling->prepareClose(this);
-	if (PostMessageW(this->mHwnd, WM_CLOSE, 0, 0)) return;
-	if (GetLastError() != ERROR_ACCESS_DENIED) return;
-	PostMessageW(this->mHwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+	closeWhenPictured(this->mHwnd, 0);
 }
 
 void TrackedWindow::setMinimized(bool minimized) {

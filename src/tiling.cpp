@@ -1539,7 +1539,6 @@ void TilingManager::unmanage(TrackedWindow* window) {
 	for (auto& windows: this->dwindleOwnedWindows) windows.remove(hwnd);
 	auto closing = false;
 	if (this->sceneAnimationsEnabled() && from != nullptr
-	    && this->dwindleRouteMonitors.contains(monitorForScreen(from->screen))
 	    && this->layoutAlive(from)
 	    && !iter->second.fullscreen() && !iter->second.offscreen && !window->minimized()
 	    && this->sceneShows(from, this->desktops->shownIndex())
@@ -2255,7 +2254,6 @@ void TilingManager::prepareClose(TrackedWindow* window) {
 	}
 	auto* layout = m.layout;
 	if (layout == nullptr || !this->layoutAlive(layout)
-	    || !this->dwindleRouteMonitors.contains(monitorForScreen(layout->screen))
 	    || !this->sceneShows(layout, this->desktops->currentIndex())
 	    || this->stateOf(m) != State::Tiled || m.fullscreen() || m.offscreen
 	    || m.target.isEmpty() || this->moving.contains(window))
@@ -2284,6 +2282,11 @@ void TilingManager::cacheNextCloseFrame() {
 	    || this->barMoving || this->desktops->shownIndex() != this->desktops->currentIndex()) return;
 
 	const auto windows = this->tracker->windows();
+	const auto keeps = DwindleScene::stretchesContent();
+	const auto* foreground = GetForegroundWindow();
+	const auto tidy = qScopeGuard([keeps] {
+		if (keeps) DwindleScene::dropOldPictures();
+	});
 	for (qsizetype inspected = 0; inspected < windows.size(); ++inspected) {
 		this->nextCloseWindow %= windows.size();
 		auto* window = windows.at(this->nextCloseWindow++);
@@ -2296,9 +2299,11 @@ void TilingManager::cacheNextCloseFrame() {
 			    || (special ? this->mSpecialOffset != 0 || this->mSpecialShifting
 			                : window->desktop() != this->desktops->shownIndex()
 			                      || ((GetWindowLongPtrW(window->hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0
-			                          && !floatsAboveTiles(window->hwnd())))
-			    || DwindleScene::presenting(monitorForScreen(window->screen())))
+			                          && !floatsAboveTiles(window->hwnd()))))
 				continue;
+			const auto moving = DwindleScene::presenting(monitorForScreen(window->screen()));
+			if (keeps) DwindleScene::keepPicture(window->hwnd(), this->managedFrame(m), window->hwnd() == foreground, !moving);
+			if (keeps || moving) continue;
 			if (DwindleScene::cacheCloseFrame(window->hwnd(), this->managedFrame(m))) return;
 			continue;
 		}
@@ -2309,7 +2314,9 @@ void TilingManager::cacheNextCloseFrame() {
 		    || m.target.isEmpty() || this->moving.contains(window)) continue;
 
 		auto* monitor = monitorForScreen(layout->screen);
-		if (DwindleScene::presenting(monitor)) continue;
+		const auto moving = DwindleScene::presenting(monitor);
+		if (keeps) DwindleScene::keepPicture(window->hwnd(), m.target, window->hwnd() == foreground, !moving);
+		if (keeps || moving) continue;
 		if (DwindleScene::cacheCloseFrame(window->hwnd(), m.target)) return;
 	}
 }
@@ -2761,10 +2768,7 @@ bool TilingManager::closeFloat(Managed& m) {
 	auto* home = special
 	               ? this->layoutAt(SPECIAL_DESKTOP, screen, true)
 	               : this->layoutAt(this->desktops->desktops().at(this->desktops->currentIndex()).id, screen, true);
-	if (home == nullptr
-	    || !this->dwindleRouteMonitors.contains(monitorForScreen(home->screen))
-	    || !this->sceneShows(home, this->desktops->currentIndex()))
-		return false;
+	if (home == nullptr || !this->sceneShows(home, this->desktops->currentIndex())) return false;
 	auto* monitor = monitorForScreen(screen);
 	const auto rects = monitorRects(monitor);
 	if (!rects.valid) return false;

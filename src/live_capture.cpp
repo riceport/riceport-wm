@@ -265,3 +265,62 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 		return false;
 	}
 }
+
+bool LiveCapture::keep(ID3D11DeviceContext* context, ComPtr<ID3D11Texture2D>& kept, SIZE& size, bool last) {
+	Direct3D11CaptureFrame frame {nullptr};
+	{
+		auto guard = std::lock_guard(this->state->lock);
+		frame = std::exchange(this->state->frame, nullptr);
+	}
+	if (frame == nullptr) return false;
+	try {
+		const auto content = frame.ContentSize();
+		if (content.Width <= 0 || content.Height <= 0) return false;
+		auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+		ComPtr<ID3D11Texture2D> source;
+		winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.GetAddressOf())));
+		D3D11_TEXTURE2D_DESC description {};
+		source->GetDesc(&description);
+		if (static_cast<UINT>(content.Width) > description.Width || static_cast<UINT>(content.Height) > description.Height)
+			return false;
+		const auto look = lookAt(context, source.Get(), this->state->grid, description.Format, content.Width, content.Height);
+		if (look == Look::Empty || (last && look == Look::Blank && kept != nullptr)) return false;
+		if (kept == nullptr || size.cx != content.Width || size.cy != content.Height) {
+			D3D11_TEXTURE2D_DESC own {};
+			own.Width = static_cast<UINT>(content.Width);
+			own.Height = static_cast<UINT>(content.Height);
+			own.MipLevels = 1;
+			own.ArraySize = 1;
+			own.Format = description.Format;
+			own.SampleDesc.Count = 1;
+			own.Usage = D3D11_USAGE_DEFAULT;
+			own.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			ComPtr<ID3D11Device> d3d;
+			source->GetDevice(d3d.GetAddressOf());
+			ComPtr<ID3D11Texture2D> fresh;
+			if (d3d == nullptr || FAILED(d3d->CreateTexture2D(&own, nullptr, fresh.GetAddressOf()))) return false;
+			kept = std::move(fresh);
+		}
+		const D3D11_BOX box {0, 0, 0, static_cast<UINT>(content.Width), static_cast<UINT>(content.Height), 1};
+		context->CopySubresourceRegion(kept.Get(), 0, 0, 0, 0, source.Get(), 0, &box);
+		size = {content.Width, content.Height};
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+ComPtr<IDCompositionSurface> LiveCapture::paint(IDCompositionDevice* composition, ID3D11DeviceContext* context,
+                                                ID3D11Texture2D* kept, SIZE size) {
+	ComPtr<IDCompositionSurface> surface;
+	ComPtr<ID3D11Texture2D> target;
+	POINT offset {};
+	if (kept == nullptr
+	    || FAILED(composition->CreateSurface(size.cx, size.cy, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
+	                                         surface.GetAddressOf()))
+	    || FAILED(surface->BeginDraw(nullptr, IID_PPV_ARGS(target.GetAddressOf()), &offset)))
+		return nullptr;
+	context->CopySubresourceRegion(target.Get(), 0, offset.x, offset.y, 0, kept, 0, nullptr);
+	if (FAILED(surface->EndDraw())) return nullptr;
+	return surface;
+}
