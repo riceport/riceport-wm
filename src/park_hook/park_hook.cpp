@@ -826,7 +826,8 @@ void park(HWND hwnd, int x) {
 }
 
 bool givenUp(HWND hwnd, ULONG_PTR parkedAt) {
-	if (GetTickCount() - static_cast<DWORD>(parkedAt) <= GIVE_UP_MS) return false;
+	// The mark has its low bit set, so it can be one tick ahead of now: compare with the sign.
+	if (static_cast<LONG>(GetTickCount() - static_cast<DWORD>(parkedAt)) <= static_cast<LONG>(GIVE_UP_MS)) return false;
 	forget(hwnd);
 	return true;
 }
