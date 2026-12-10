@@ -42,12 +42,14 @@ private slots:
 
 	void recordsOurDebugLinesOnly() {
 		qCDebug(logKept) << "una ventana se mueve";
+		qCInfo(logKept) << "un resumen";
 		qCDebug(logKeys) << "una tecla";
 		qCDebug(logForeign) << "de otro";
 		QDir folder(this->home.path() + QStringLiteral("/Riceport/logs/caja"));
 		QByteArray text;
 		QTRY_VERIFY((text = readAll(folder.filePath(folder.entryList({QStringLiteral("caja-2*.log")}, QDir::Files, QDir::Name).last()))).contains("una ventana se mueve"));
 		QVERIFY(text.contains("tiling: "));
+		QVERIFY(text.contains("un resumen"));
 		QVERIFY(!text.contains("una tecla"));
 		QVERIFY(!text.contains("de otro"));
 	}

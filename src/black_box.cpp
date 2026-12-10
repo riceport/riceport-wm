@@ -68,7 +68,9 @@ bool records(const char* category) {
 
 void filterCategory(QLoggingCategory* category) {
 	if (box().filter != nullptr) box().filter(category);
-	if (records(category->categoryName())) category->setEnabled(QtDebugMsg, true);
+	if (!records(category->categoryName())) return;
+	category->setEnabled(QtDebugMsg, true);
+	category->setEnabled(QtInfoMsg, true);
 }
 
 void openFile(Box& shared) {
@@ -253,6 +255,10 @@ QString fileFault(const QString& note) {
 	save(folder + QStringLiteral("/ventanas.txt"), listing.text);
 	save(folder + QStringLiteral("/escritorios.log"), tailOf(QStringLiteral("slide-frames.log"), 6000));
 	save(folder + QStringLiteral("/cierres.log"), tailOf(QStringLiteral("close-wait.log"), 4000));
+	// What the shell was doing: its panels move without the window manager ever knowing.
+	const auto shells = QDir(logsFolder() + QStringLiteral("/by-id")).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+	if (!shells.isEmpty())
+		save(folder + QStringLiteral("/shell.log"), tailOf(QStringLiteral("by-id/") + shells.first() + QStringLiteral("/log.log"), 1024 * 1024));
 	if (shared.describe) {
 		const auto more = shared.describe();
 		for (auto it = more.cbegin(); it != more.cend(); ++it) save(folder + u'/' + it.key(), it.value());

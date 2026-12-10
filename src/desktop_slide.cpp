@@ -490,10 +490,16 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->carryPanels();
 	this->layoutThumbs(0);
 	this->layoutSpecial();
-	// The cover first: it already looks like the screen. The backdrop
-	// shown first could get a frame of its own, the wallpaper alone.
-	ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
-	this->slideBackdrop.show(this->overlay);
+	// Both at once. With the cover alone for a frame, the copy of a translucent window lies over the real one
+	// and looks darker; with the backdrop alone, the wallpaper covers everything.
+	constexpr UINT showFlags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	auto* batch = this->slideBackdrop.window() != nullptr ? BeginDeferWindowPos(2) : nullptr;
+	if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
+	if (batch != nullptr) batch = DeferWindowPos(batch, this->slideBackdrop.window(), this->overlay, 0, 0, 0, 0, showFlags);
+	if (batch == nullptr || !EndDeferWindowPos(batch)) {
+		ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
+		this->slideBackdrop.show(this->overlay);
+	}
 	InactiveDim::instance()->stepAside();
 	DwmFlush();
 	if (this->panelsCarried) {
