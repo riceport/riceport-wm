@@ -31,6 +31,7 @@
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
+#include "live_capture.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
 #include "thumbnail_alpha.hpp"
@@ -421,6 +422,18 @@ struct Tile: AnimatedFrame {
 	ComPtr<IDCompositionVisual> closeSource;
 	qint64 closeSourceUntil = 0;
 	ComPtr<IDCompositionVisual> hiddenSource;
+	// The window's own pictures while it animates, each scaled by the size it came with.
+	std::unique_ptr<LiveCapture> capture;
+	ComPtr<IDCompositionVisual> captured;
+	ComPtr<IDCompositionSurface> capturedSurface;
+	SIZE capturedSize {};
+	ComPtr<IDCompositionScaleTransform> capturedScale;
+	// The capture comes without the window's layered opacity, so the copy applies it.
+	ComPtr<IDCompositionEffectGroup> capturedFade;
+	float capturedAlpha = -1.0f;
+	// The edges of the last picture shown; a resized window can arrive with its old content and a hole.
+	int capturedEdges[5] {-1, -1, -1, -1, -1};
+	qint64 capturedRefusedSince = 0;
 	ComPtr<IDCompositionVisual> retained;
 	ComPtr<IDCompositionScaleTransform> retainedScale;
 	QSize retainedSize;
@@ -652,6 +665,11 @@ private:
 	bool alignLiveReflow(Tile& tile);
 	bool stretchLive(Tile& tile);
 	bool stretchRetained(Tile& tile);
+	void startCapture(Tile& tile, HWND window);
+	bool takeCapture(Tile& tile, HWND window);
+	static bool syncCapturedAlpha(Tile& tile, HWND window);
+	bool stretchCaptured(Tile& tile);
+	void retainMoving(Tile& tile, HWND window, const QRect& target, qint64 now, QImage& screen);
 	bool goLiveWhenRepainted(Tile& tile, HWND window);
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
 	            std::optional<float> cornerRadius);
@@ -1116,7 +1134,9 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 
 	if (!tile.waitingForSize) {
 		this->retain(tile, placement, before, this->beforeDimmed);
-		return this->setTileContent(tile, tile.liveFrame.Get());
+		if (!this->setTileContent(tile, tile.liveFrame.Get())) return false;
+		this->startCapture(tile, placement.window);
+		return true;
 	}
 	if (!this->awaitSize(tile)) return false;
 	if (auto hidden = takeHiddenFrame(placement.window)) {
@@ -1412,6 +1432,116 @@ bool Scene::stretchRetained(Tile& tile) {
 	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleY(value); });
 }
 
+void Scene::startCapture(Tile& tile, HWND window) {
+	if (!DwindleScene::stretchesContent() || tile.capture != nullptr) return;
+	tile.capture = LiveCapture::start(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()}, {});
+	qCDebug(logDwindleScene) << "Dwindle capture" << window << (tile.capture != nullptr ? "started" : "unavailable");
+}
+
+bool Scene::stretchCaptured(Tile& tile) {
+	if (tile.captured == nullptr || tile.capturedSize.cx <= 0 || tile.capturedSize.cy <= 0 || tile.start == 0) return true;
+	if (tile.capturedScale == nullptr
+	    && (FAILED(this->device->CreateScaleTransform(tile.capturedScale.GetAddressOf()))
+	        || FAILED(tile.captured->SetTransform(tile.capturedScale.Get()))))
+		return false;
+	const auto width = static_cast<float>(tile.capturedSize.cx);
+	const auto height = static_cast<float>(tile.capturedSize.cy);
+	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
+	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleX(value); })
+	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
+	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleY(value); });
+}
+
+bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
+	if (tile.capturedFade == nullptr) return false;
+	const auto alpha = static_cast<float>(DecorationManager::opacityOf(window).now());
+	if (alpha == tile.capturedAlpha) return false;
+	if (FAILED(tile.capturedFade->SetOpacity(alpha))) return false;
+	tile.capturedAlpha = alpha;
+	return true;
+}
+
+bool Scene::takeCapture(Tile& tile, HWND window) {
+	if (tile.capture == nullptr) return false;
+	const auto previous = tile.capturedSize;
+	const auto accept = [&tile, window](SIZE size, const int (&edges)[5]) {
+		const auto now = counter();
+		auto hole = false;
+		for (auto i = 0; i < 5; ++i) hole |= tile.capturedEdges[i] > 0 && edges[i] == 0;
+		const auto age = (now - tile.start) * 1000 / frequency();
+		if (hole) {
+			if (tile.capturedRefusedSince == 0) tile.capturedRefusedSince = now;
+			const auto waited = (now - tile.capturedRefusedSince) * 1000 / frequency();
+			if (waited < 100) {
+				qCDebug(logDwindleScene).nospace() << "Dwindle capture refused " << window << " at " << age << " ms size "
+				    << size.cx << "x" << size.cy << " edges " << edges[0] << "," << edges[1] << "," << edges[2] << ","
+				    << edges[3] << "," << edges[4];
+				return false;
+			}
+			qCDebug(logDwindleScene) << "Dwindle capture takes a picture with a hole after waiting" << waited << "ms" << window;
+		}
+		tile.capturedRefusedSince = 0;
+		std::copy(std::begin(edges), std::end(edges), std::begin(tile.capturedEdges));
+		if (diagnosticsEnabled())
+			qCDebug(logDwindleScene).nospace() << "Dwindle capture frame " << window << " at " << age << " ms size "
+			    << size.cx << "x" << size.cy << " window " << frame(window).size().width() << "x"
+			    << frame(window).size().height() << " edges " << edges[0] << "," << edges[1] << "," << edges[2] << ","
+			    << edges[3] << "," << edges[4];
+		return true;
+	};
+	const auto took = counter();
+	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept))
+		return false;
+	if (diagnosticsEnabled())
+		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
+	if (tile.captured == nullptr
+	    && (FAILED(this->device->CreateVisual(tile.captured.GetAddressOf()))
+	        || FAILED(this->device->CreateEffectGroup(tile.capturedFade.GetAddressOf()))
+	        || FAILED(tile.captured->SetEffect(tile.capturedFade.Get()))))
+		return false;
+	if (FAILED(tile.captured->SetContent(tile.capturedSurface.Get()))) return false;
+	Scene::syncCapturedAlpha(tile, window);
+	if ((previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy || tile.capturedScale == nullptr)
+	    && !this->stretchCaptured(tile))
+		return false;
+	if (tile.visibleContent != tile.captured.Get() && !tile.waitingForSize && tile.closeSourceUntil == 0
+	    && (tile.visibleContent == tile.liveFrame.Get()
+	        || (tile.retained != nullptr && tile.visibleContent == tile.retained.Get()))) {
+		if (!this->setTileContent(tile, tile.captured.Get())) return false;
+		qCDebug(logDwindleScene) << "Dwindle capture shown" << window << tile.capturedSize.cx << "x"
+		                         << tile.capturedSize.cy << "after" << (counter() - tile.start) * 1000 / frequency() << "ms";
+	}
+	return true;
+}
+
+void Scene::retainMoving(Tile& tile, HWND window, const QRect& target, qint64 now, QImage& screen) {
+	if (tile.target.isEmpty() || tile.retained != nullptr || tile.waitingForSize || tile.closeSourceUntil != 0
+	    || tile.visibleContent != tile.liveFrame.Get() || tile.opacityAt(now) < 0.999f
+	    || (tile.popStart != 0 && now - tile.popStart < dwindle::animations().popIn.seconds * frequency()))
+		return;
+	const auto box = tile.at(now).toRect();
+	if (box.size() == target.size() || box.isEmpty() || !this->work.contains(box)) return;
+	const auto overlapping = std::ranges::any_of(this->tiles, [&tile, &box, now](const auto& other) {
+		return other.second.get() != &tile && other.second->at(now).toRect().intersects(box);
+	});
+	if (overlapping || !isUncovered(this->host, box, nullptr, false)) {
+		qCDebug(logDwindleScene) << "Dwindle stretch without moving frame" << window << "overlapping" << overlapping;
+		return;
+	}
+	if (screen.isNull()) screen = captureWorkspace(this->work);
+	if (screen.isNull()) return;
+	const auto surface = this->upload(screen.copy(box.translated(-this->work.topLeft())));
+	ComPtr<IDCompositionVisual> visual;
+	if (surface == nullptr || FAILED(this->device->CreateVisual(visual.GetAddressOf()))
+	    || FAILED(visual->SetContent(surface.Get())))
+		return;
+	tile.retained = std::move(visual);
+	tile.retainedScale.Reset();
+	tile.retainedSize = box.size();
+	tile.retainedLevel = tile.shade.muted ? 0.0f : tile.shade.level.now();
+	qCDebug(logDwindleScene) << "Dwindle stretch keeps moving frame" << window << box;
+}
+
 bool Scene::goLiveWhenRepainted(Tile& tile, HWND window) {
 	if (tile.retained == nullptr || tile.visibleContent != tile.retained.Get()) return false;
 	const auto actual = frame(window).size();
@@ -1539,7 +1669,9 @@ bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64
 	tile.target = target;
 	tile.start = now;
 	if (DwindleScene::stretchesContent()) {
-		if (tile.retained != nullptr && !tile.waitingForSize && tile.closeSourceUntil == 0
+		if (tile.captured != nullptr && tile.visibleContent == tile.captured.Get()) {
+			if (!this->stretchCaptured(tile)) return false;
+		} else if (tile.retained != nullptr && !tile.waitingForSize && tile.closeSourceUntil == 0
 		    && (!this->stretchRetained(tile) || !this->setTileContent(tile, tile.retained.Get())))
 			return false;
 	} else if (tile.retainedSize.width() >= origin.width() - 1
@@ -1863,6 +1995,15 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			auto& tile = *found->second;
 			if (tile.target.isEmpty() || tile.retained != nullptr || tile.from != QRectF(tile.target)) continue;
 			this->retain(tile, {placement.window, tile.target, placement.target, true}, this->coverFrame, true);
+		}
+	}
+	if (DwindleScene::stretchesContent() && continuing) {
+		const auto now = counter();
+		QImage screen;
+		for (const auto& placement: plan) {
+			auto found = this->tiles.find(placement.window);
+			if (found == this->tiles.end() || found->second->target == placement.target) continue;
+			this->retainMoving(*found->second, placement.window, placement.target, now, screen);
 		}
 	}
 	for (auto placement = plan.begin(); placement != plan.end();) {
@@ -2476,6 +2617,7 @@ void Scene::refresh() {
 	for (auto& [hwnd, tile]: this->tiles) {
 		changed |= this->syncShade(tile->shade, hwnd);
 		changed |= Scene::syncAlpha(tile->source, hwnd);
+		changed |= Scene::syncCapturedAlpha(*tile, hwnd);
 		for (auto& mirror: tile->mirrors) {
 			changed |= Scene::syncAlpha(mirror->source, mirror->window);
 			changed |= this->refreshMirror(*mirror);
@@ -2516,7 +2658,11 @@ void Scene::refresh() {
 				changed = true;
 			}
 		}
-		if (DwindleScene::stretchesContent()) changed |= this->goLiveWhenRepainted(*tile, hwnd);
+		if (DwindleScene::stretchesContent()) {
+			changed |= this->takeCapture(*tile, hwnd);
+			if (tile->captured == nullptr || tile->visibleContent != tile->captured.Get())
+				changed |= this->goLiveWhenRepainted(*tile, hwnd);
+		}
 		else
 			changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
 			                                     && fills(tile->retainedSize));
@@ -2649,6 +2795,10 @@ void Scene::hide() {
 		PanelStack::instance()->setDwindleBarAbove(std::exchange(this->barMonitor, nullptr), false);
 	if (this->target != nullptr) this->target->SetRoot(nullptr);
 	if (this->device != nullptr) this->device->Commit();
+	if (DwindleScene::stretchesContent()) {
+		const auto captures = std::ranges::count_if(this->tiles, [](const auto& tile) { return tile.second->capture != nullptr; });
+		if (captures > 0) qCDebug(logDwindleScene) << "Dwindle captures closed" << captures;
+	}
 	this->tiles.clear();
 	this->lastTileOrder = 0;
 	this->closingTiles.clear();

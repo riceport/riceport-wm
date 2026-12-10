@@ -144,6 +144,7 @@ if (WIN32)
         src/focus_shadow.cpp
         src/inactive_dim.cpp
         src/kill_mode.cpp
+        src/live_capture.cpp
         src/park_hook_host.cpp
         src/scratchpad.cpp
         src/super_drag.cpp
@@ -158,7 +159,7 @@ if (WIN32)
     )
     target_link_libraries(riceport-window-manager
         PUBLIC Riceport::WindowPlatform Riceport::Runtime
-        PRIVATE riceport-lua user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys
+        PRIVATE riceport-lua user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys windowsapp
     )
 endif()
 
