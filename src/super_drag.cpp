@@ -1,6 +1,8 @@
 #include "super_drag.hpp"
 #include "elevated_helper/client.hpp"
 
+#include "blur_layer.hpp"
+#include "drag_stage.hpp"
 #include "dwindle_scene.hpp"
 #include <algorithm>
 #include <chrono>
@@ -53,6 +55,7 @@ constexpr UINT WM_SD_SPECIAL = WM_APP + 20;
 constexpr UINT WM_SD_MEDIA = WM_APP + 21;
 constexpr UINT WM_SD_WORKSPACE_WHEEL = WM_APP + 5;
 constexpr UINT WM_SD_HOVER = WM_APP + 6;
+constexpr UINT WM_SD_STAGE = WM_APP + 7;
 constexpr int REFOCUS_AFTER_CLOSE_MS = 100;
 
 constexpr LPARAM FLAG_RESIZE = 1;
@@ -88,6 +91,7 @@ constexpr DWORD IN_FLIGHT_TIMEOUT_MS = 50;
 constexpr DWORD RETRY_MS = 4;
 constexpr DWORD SETTLE_TIMEOUT_MS = 150;
 constexpr DWORD SETTLE_STEP_MS = 5;
+constexpr DWORD STAGED_ARRIVAL_MS = 1000;
 constexpr LONG CLAMP_SLACK = 32;
 constexpr DWORD ELEVATION_CACHE_MS = 2000;
 constexpr DWORD WHEEL_RESET_MS = 400;
@@ -253,6 +257,8 @@ struct Drag {
 	bool inFlight = false;
 	bool dirty = false;
 	bool centering = false;
+	// The window is a copy on the drag stage while it moves; the real one moves on release.
+	bool staged = false;
 	std::chrono::steady_clock::time_point centerStart;
 	DWORD sentAt = 0;
 	POINT start {};
@@ -373,6 +379,12 @@ bool matchesRequest(const Drag& drag, const RECT& actual) {
 }
 
 void send(Drag& drag, const RECT& target) {
+	if (drag.staged && !drag.resize) {
+		drag.requested = target;
+		drag.inFlight = false;
+		drag_stage::move(drag.hwnd, target);
+		return;
+	}
 	if (!GetWindowRect(drag.hwnd, &drag.before)) drag.before = drag.requested;
 	drag.requested = target;
 	drag.inFlight = true;
@@ -503,6 +515,18 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 	if (!drag.tiled && !tiledMove && !maximized) prepareSnap(drag);
 	SetPropW(hwnd, L"qs.drag", reinterpret_cast<HANDLE>(1)); // NOLINT(performance-no-int-to-ptr)
 	drag.alive = true;
+
+	if (!resize && !drag.tiled) {
+		if (auto* gui = gGuiWindow.load()) {
+			DWORD_PTR staged = 0;
+			if (SendMessageTimeoutW(gui, WM_SD_STAGE, reinterpret_cast<WPARAM>(hwnd), 0, SMTO_NORMAL | SMTO_ABORTIFHUNG,
+			                        GUI_TIMEOUT_MS, &staged)
+			    != 0)
+				drag.staged = staged != 0;
+		}
+		if (drag.staged) GetWindowRect(hwnd, &drag.requested);
+		qCDebug(logSuperDrag) << "Stage for" << hwnd << "answered" << drag.staged;
+	}
 }
 
 void learnLimits(Drag& drag) {
@@ -653,7 +677,23 @@ void anchorResized(Drag& drag) {
 }
 
 void finishDrag(Drag& drag) {
-	if (drag.alive && !drag.tiled && (drag.watched || drag.resize)) {
+	if (drag.alive && drag.staged) {
+		// The real window takes the copy's place once, then the stage can go.
+		RECT actual {};
+		// Waited for in full: a move still queued when the tiling places the window would land after it.
+		if (GetWindowRect(drag.hwnd, &actual) && (actual.left != drag.requested.left || actual.top != drag.requested.top)) {
+			setPosition(drag.hwnd, drag.requested.left, drag.requested.top);
+			const auto start = GetTickCount();
+			auto arrived = false;
+			while (!arrived && GetTickCount() - start < STAGED_ARRIVAL_MS) {
+				RECT now {};
+				arrived = !GetWindowRect(drag.hwnd, &now) || (now.left == drag.requested.left && now.top == drag.requested.top);
+				if (!arrived) Sleep(SETTLE_STEP_MS);
+			}
+			qCDebug(logSuperDrag) << "Real window" << drag.hwnd << (arrived ? "took the copy's place in" : "still away after")
+			                      << GetTickCount() - start << "ms";
+		}
+	} else if (drag.alive && !drag.tiled && (drag.watched || drag.resize)) {
 		settle([&drag]() {
 			RECT actual {};
 			return !GetWindowRect(drag.hwnd, &actual) || matchesRequest(drag, actual);
@@ -670,6 +710,8 @@ void finishDrag(Drag& drag) {
 			auto target = reinterpret_cast<WPARAM>(drag.hwnd);
 			PostMessageW(gui, WM_SD_ENDED, target, static_cast<LPARAM>(delta));
 		}
+	} else if (drag.staged) {
+		if (auto* gui = gGuiWindow.load()) PostMessageW(gui, WM_SD_ENDED, reinterpret_cast<WPARAM>(drag.hwnd), 0);
 	}
 
 	drag = Drag();
@@ -1103,6 +1145,7 @@ SuperDragManager::messageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 	case WM_SD_STARTED: return SuperDragManager::instance()->onStarted(target, lParam);
 	case WM_SD_TILED_RESIZE: SuperDragManager::instance()->onTiledResize(); return 0;
 	case WM_SD_ENDED: SuperDragManager::instance()->onEnded(target, lParam); return 0;
+	case WM_SD_STAGE: return drag_stage::begin(target) ? 1 : 0;
 	case WM_SD_HOVER:
 		gHoverPending.store(false);
 		SuperDragManager::instance()->onHover(unpack(static_cast<uint64_t>(lParam)));
@@ -1200,10 +1243,17 @@ void SuperDragManager::onTiledResize() {
 }
 
 void SuperDragManager::onEnded(HWND hwnd, LPARAM delta) {
-	if (hwnd == nullptr || hwnd != this->guiDrag.hwnd) return;
-
-	auto point = unpack(static_cast<uint64_t>(delta));
-	this->finishGuiDrag(&point);
+	if (hwnd != nullptr && hwnd == this->guiDrag.hwnd) {
+		auto point = unpack(static_cast<uint64_t>(delta));
+		this->finishGuiDrag(&point);
+	}
+	qCDebug(logSuperDrag) << "Drag ended for" << hwnd << "gui drag" << this->guiDrag.hwnd << "staging"
+	                      << (hwnd != nullptr && drag_stage::staging(hwnd));
+	if (hwnd != nullptr && drag_stage::staging(hwnd)) {
+		// The real window is in place: its own blur goes there before the copy goes away.
+		BlurLayer::instance()->settleNow();
+		drag_stage::end(hwnd);
+	}
 }
 
 void SuperDragManager::finishGuiDrag(const POINT* delta) {
