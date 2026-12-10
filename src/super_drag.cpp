@@ -12,6 +12,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <optional>
+#include <memory>
+#include <future>
 #include <thread>
 
 #include <qcoreapplication.h>
@@ -57,6 +60,7 @@ constexpr UINT WM_SD_WORKSPACE_WHEEL = WM_APP + 5;
 constexpr UINT WM_SD_HOVER = WM_APP + 6;
 constexpr UINT WM_SD_STAGE = WM_APP + 7;
 constexpr UINT WM_SD_UNSTAGE = WM_APP + 8;
+constexpr UINT WM_SD_ASK = WM_APP + 22;
 constexpr int REFOCUS_AFTER_CLOSE_MS = 100;
 
 constexpr LPARAM FLAG_RESIZE = 1;
@@ -439,6 +443,29 @@ bool restoreUnderCursor(Drag& drag) {
 	return true;
 }
 
+struct Question {
+	UINT message = 0;
+	HWND window = nullptr;
+	LPARAM param = 0;
+	std::promise<LRESULT> answer;
+};
+
+// Asks the GUI thread and waits for the answer, if it comes in time. Posted, never sent: a sent message is taken
+// in the middle of whatever that thread is doing whenever it waits on another window, and a drag that begins while
+// the layout is being applied or the scene built takes windows away from under them.
+std::optional<LRESULT> ask(HWND gui, UINT message, HWND window, LPARAM param) {
+	auto question = std::make_shared<Question>();
+	question->message = message;
+	question->window = window;
+	question->param = param;
+	auto answer = question->answer.get_future();
+	auto holder = std::make_unique<std::shared_ptr<Question>>(question);
+	if (PostMessageW(gui, WM_SD_ASK, 0, reinterpret_cast<LPARAM>(holder.get())) == FALSE) return std::nullopt;
+	holder.release(); // NOLINT(bugprone-unused-return-value): the GUI thread owns it now
+	if (answer.wait_for(std::chrono::milliseconds(GUI_TIMEOUT_MS)) != std::future_status::ready) return std::nullopt;
+	return answer.get();
+}
+
 void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 	keys::sendKey(keys::MASK_KEY);
 
@@ -485,20 +512,12 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 	if (auto* gui = gGuiWindow.load()) {
 		auto flags =
 		    (resize ? FLAG_RESIZE : 0) | (drag.left ? FLAG_LEFT : 0) | (drag.top ? FLAG_TOP : 0);
-		DWORD_PTR result = 0;
-
-		auto sent = SendMessageTimeoutW(
-		    gui,
-		    WM_SD_STARTED,
-		    reinterpret_cast<WPARAM>(hwnd),
-		    flags,
-		    SMTO_NORMAL | SMTO_ABORTIFHUNG,
-		    GUI_TIMEOUT_MS,
-		    &result
-		);
+		const auto answer = ask(gui, WM_SD_STARTED, hwnd, flags);
+		const auto sent = answer.has_value();
+		const auto result = answer.value_or(0);
 
 		drag.notified = true;
-		if (sent != 0) {
+		if (sent) {
 			drag.tiled = (result & STARTED_TILED_RESIZE) != 0;
 			drag.watched = (result & STARTED_WATCHED) != 0;
 			tiledMove = (result & STARTED_TILED_MOVE) != 0;
@@ -508,7 +527,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 		}
 
 		if (GetWindowRect(hwnd, &drag.origin)) drag.requested = drag.origin;
-		qCDebug(logSuperDrag) << "Shell answered" << (sent != 0) << "tiled" << drag.tiled << "watched"
+		qCDebug(logSuperDrag) << "Shell answered" << sent << "tiled" << drag.tiled << "watched"
 		                      << drag.watched;
 	}
 
@@ -526,11 +545,7 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 
 	if (!resize && !drag.tiled) {
 		if (auto* gui = gGuiWindow.load()) {
-			DWORD_PTR staged = 0;
-			if (SendMessageTimeoutW(gui, WM_SD_STAGE, reinterpret_cast<WPARAM>(hwnd), 0, SMTO_NORMAL | SMTO_ABORTIFHUNG,
-			                        GUI_TIMEOUT_MS, &staged)
-			    != 0)
-				drag.staged = staged != 0;
+			if (const auto staged = ask(gui, WM_SD_STAGE, hwnd, 0)) drag.staged = *staged != 0;
 			// Too late: the window moves for real, so a stage built after this must not stay over it.
 			else PostMessageW(gui, WM_SD_UNSTAGE, reinterpret_cast<WPARAM>(hwnd), 0);
 		}
@@ -1155,6 +1170,13 @@ SuperDragManager::messageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 	auto* target = reinterpret_cast<HWND>(wParam); // NOLINT(performance-no-int-to-ptr)
 
 	switch (msg) {
+	case WM_SD_ASK: {
+		const auto holder = std::unique_ptr<std::shared_ptr<Question>>(reinterpret_cast<std::shared_ptr<Question>*>(lParam)); // NOLINT(performance-no-int-to-ptr)
+		const auto question = *holder;
+		question->answer.set_value(
+		    SuperDragManager::messageWindowProc(hwnd, question->message, reinterpret_cast<WPARAM>(question->window), question->param));
+		return 0;
+	}
 	case WM_SD_STARTED: return SuperDragManager::instance()->onStarted(target, lParam);
 	case WM_SD_TILED_RESIZE: SuperDragManager::instance()->onTiledResize(); return 0;
 	case WM_SD_ENDED: SuperDragManager::instance()->onEnded(target, lParam); return 0;
