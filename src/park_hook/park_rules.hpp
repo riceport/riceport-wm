@@ -21,6 +21,9 @@ inline bool parkable(HWND hwnd) {
 	if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return false;
 	const auto owned = GetWindow(hwnd, GW_OWNER) != nullptr;
 	if ((style & WS_THICKFRAME) != 0) return !owned;
+	// An unowned window that asks for a taskbar button is an app's main window even without a frame,
+	// as kitty's with hide_window_decorations; the tracker takes it on the same terms.
+	if ((exStyle & WS_EX_APPWINDOW) != 0 && !owned && GetWindowTextLengthW(hwnd) > 0) return true;
 	if ((style & WS_CAPTION) != WS_CAPTION || GetWindowTextLengthW(hwnd) == 0) return false;
 	return !owned || standardDialog(hwnd);
 }

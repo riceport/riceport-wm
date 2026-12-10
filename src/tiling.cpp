@@ -1629,7 +1629,10 @@ bool TilingManager::floatsByRule(const Managed& m) const {
 	if (!Scratchpad::holds(m.window) && GetPropW(hwnd, FLOAT_TOPMOST_PROP) == nullptr) floatingEx |= WS_EX_TOPMOST;
 	if ((exStyle & floatingEx) != 0) return true;
 
-	if ((style & WS_THICKFRAME) == 0 || (style & WS_MAXIMIZEBOX) == 0) return true;
+	// An unowned window that asks for a taskbar button is an app's main window even without a frame,
+	// as kitty's with hide_window_decorations; Hyprland tiles it whatever its decorations.
+	const auto mainWindow = (exStyle & WS_EX_APPWINDOW) != 0 && owner == nullptr && GetWindowTextLengthW(hwnd) > 0;
+	if (!mainWindow && ((style & WS_THICKFRAME) == 0 || (style & WS_MAXIMIZEBOX) == 0)) return true;
 
 	if (windowClass(hwnd) == QStringLiteral("#32770")) return true;
 
