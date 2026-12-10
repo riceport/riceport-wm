@@ -447,9 +447,20 @@ HWND lowestTopPanel() {
 	return lowest;
 }
 
+// FLOAT_TOPMOST_PROP: 1 while Riceport keeps the window topmost, 2 while it is taking that back
+// (the asynchronous move out of the band hasn't landed yet). Either way the topmost is ours.
+constexpr INT_PTR FLOAT_RAISED = 1;
+constexpr INT_PTR FLOAT_LOWERING = 2;
+
+INT_PTR floatTopmostState(HWND hwnd) { return reinterpret_cast<INT_PTR>(GetPropW(hwnd, FLOAT_TOPMOST_PROP)); }
+
 void raiseFloat(HWND hwnd, HWND under) {
-	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return;
-	SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(1)); // NOLINT(performance-no-int-to-ptr)
+	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+		// Still up from our own raise, caught while lowering: it stays ours. An app's own topmost stays the app's.
+		if (floatTopmostState(hwnd) != 0) SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
+		return;
+	}
+	SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
 	elevated::setWindowPos(hwnd, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0,
 	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
@@ -458,7 +469,7 @@ void tuckFloatsUnder(HWND under) {
 	if (under == nullptr) return;
 	QList<HWND> above;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && hwnd != under; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-		if (GetPropW(hwnd, FLOAT_TOPMOST_PROP) != nullptr) above.append(hwnd);
+		if (floatTopmostState(hwnd) == FLOAT_RAISED) above.append(hwnd);
 	}
 	for (auto i = above.size() - 1; i >= 0; i--) {
 		elevated::setWindowPos(above[i], under, 0, 0, 0, 0,
@@ -467,7 +478,12 @@ void tuckFloatsUnder(HWND under) {
 }
 
 void lowerFloat(HWND hwnd) {
-	if (RemovePropW(hwnd, FLOAT_TOPMOST_PROP) == nullptr) return;
+	if (floatTopmostState(hwnd) == 0) return;
+	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+		RemovePropW(hwnd, FLOAT_TOPMOST_PROP);
+		return;
+	}
+	SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_LOWERING)); // NOLINT(performance-no-int-to-ptr)
 	elevated::setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
 	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
@@ -530,7 +546,7 @@ tiling::CenterMode centerModeOf(const QString& value) {
 
 } // namespace
 
-bool floatsAboveTiles(HWND hwnd) { return GetPropW(hwnd, FLOAT_TOPMOST_PROP) != nullptr; }
+bool floatsAboveTiles(HWND hwnd) { return floatTopmostState(hwnd) == FLOAT_RAISED; }
 
 static void markNoMinimum(HWND hwnd, const QRect& raw) {
 	const auto width = std::max(1, raw.width());
@@ -742,6 +758,7 @@ void TilingManager::placeMoving(Managed& m, const Layout* layout, const QRect& t
 		auto still = chromium && this->barMoving;
 		auto parked = still ? QRect(parkedFrame(tile).topLeft(), from.size())
 		                    : QRect(parkedFrame(tile, chromium).topLeft(), tile.size());
+		qCDebug(logTiling) << "Motion for" << m.window->hwnd() << "from" << from << "to" << tile;
 		if (motion->begin(m.window->hwnd(), from, tile, parked, false, still)) {
 			this->moving.insert(m.window, tile);
 			if (still) this->place(m, parked);
@@ -1601,7 +1618,8 @@ bool TilingManager::floatsByRule(const Managed& m) const {
 
 	auto floatingEx = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME;
 	if (m.wasTopmost) return true;
-	if (!Scratchpad::holds(m.window)) floatingEx |= WS_EX_TOPMOST;
+	// Topmost only because Riceport keeps floating windows above tiles (raiseFloat) is not the app's.
+	if (!Scratchpad::holds(m.window) && GetPropW(hwnd, FLOAT_TOPMOST_PROP) == nullptr) floatingEx |= WS_EX_TOPMOST;
 	if ((exStyle & floatingEx) != 0) return true;
 
 	if ((style & WS_THICKFRAME) == 0 || (style & WS_MAXIMIZEBOX) == 0) return true;
@@ -1697,6 +1715,7 @@ void TilingManager::markWindow(TrackedWindow* window) {
 }
 
 void TilingManager::markLayout(Layout* layout) {
+	qCDebug(logTiling) << "Mark layout" << layout << "enabled" << this->mEnabled;
 	if (!this->mEnabled || layout == nullptr) return;
 	this->dirtyLayouts.insert(layout);
 	this->schedule();
@@ -2296,6 +2315,8 @@ void TilingManager::clearDwindleRoute(HMONITOR monitor) {
 }
 
 void TilingManager::apply(Layout* layout) {
+	qCDebug(logTiling) << "Apply layout" << layout << "alive" << this->layoutAlive(layout) << "settled" << startup::settled()
+	                   << "windows" << layout->tree->ids().size() << "dragging" << this->dragging;
 	if (!this->layoutAlive(layout)) return;
 	if (!startup::settled() && this->sceneAnimationsEnabled() && !layout->special
 	    && this->sceneShows(layout, this->desktops->currentIndex()))
@@ -2362,7 +2383,17 @@ void TilingManager::apply(Layout* layout) {
 		auto& m = this->managed.at(window);
 		m.openingFrame = {};
 		m.startupMove = false;
-		if (this->stateOf(m) != State::Tiled) continue;
+		if (this->stateOf(m) != State::Tiled) {
+			qCDebug(logTiling) << "Apply skips" << window->hwnd() << "state" << static_cast<int>(this->stateOf(m)) << "desktop"
+			                   << window->desktop() << "screen" << (window->screen() != nullptr) << "stuck" << m.stuck()
+			                   << "override" << static_cast<int>(m.override) << "minimized" << window->minimized()
+			                   << "maximized" << window->maximized() << "fullscreen" << window->fullscreen()
+			                   << "byRule" << this->floatsByRule(m) << "wasTopmost" << m.wasTopmost << "topmost"
+			                   << ((GetWindowLongPtrW(window->hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) << "owner"
+			                   << GetWindow(window->hwnd(), GW_OWNER) << "style" << Qt::hex << appStyle(window->hwnd()) << "ex"
+			                   << GetWindowLongPtrW(window->hwnd(), GWL_EXSTYLE) << Qt::dec;
+			continue;
+		}
 		if (!presenting) {
 			if (std::exchange(m.fullscreenLookPending, false)) setFullscreenLook(window->hwnd(), m.fullscreen());
 			if (!m.fullscreen()) m.fullscreenTileRadius.reset();
@@ -2383,6 +2414,9 @@ void TilingManager::apply(Layout* layout) {
 		}
 		const auto scenePlacement = presenting && !m.maximizedTile && !parked;
 		const auto toggled = scenePlacement && m.fullscreenToggled;
+		qCDebug(logTiling) << "Apply" << window->hwnd() << "tile" << tile << "frame" << this->managedFrame(m) << "target"
+		                   << m.target << "scene" << scenePlacement << "held" << m.contractionHeld() << "staged" << m.staged()
+		                   << "toggled" << toggled << "dropped" << m.dropped << "rearrange" << animateRearrangement;
 		if (scenePlacement) m.fullscreenToggled = false;
 		if (scenePlacement && (animateRearrangement || m.contractionHeld() || toggled) && this->holdContraction(m, tile))
 			continue;
@@ -3111,7 +3145,10 @@ void TilingManager::forgetStage(Managed& m) {
 }
 
 void TilingManager::place(Managed& m, const QRect& tile) {
-	if (m.contractionHeld()) return;
+	if (m.contractionHeld()) {
+		qCDebug(logTiling) << "Place of" << m.window->hwnd() << "to" << tile << "skipped: contraction held";
+		return;
+	}
 	claimEarlyPark(m.window->hwnd());
 	this->forgetStage(m);
 	if (m.maximizedTile && m.window->maximized()) {
@@ -3135,6 +3172,16 @@ void TilingManager::place(Managed& m, const QRect& tile) {
 	const auto now = QDateTime::currentMSecsSinceEpoch();
 	if (now - m.lastCorrection > CORRECTION_RESET_MS) m.corrections = 0;
 
+	const auto step = placeTile({
+	    .moved = moved,
+	    .refresh = refreshNativeFrame,
+	    .inPlace = frame == tile,
+	    .accepted = !m.accepted.isNull() && frame == m.accepted,
+	    .waiting = m.verifying && frame == m.before,
+	    .exhausted = m.corrections >= MAX_CORRECTIONS,
+	});
+	qCDebug(logTiling) << "Place" << m.window->hwnd() << "frame" << frame << "to" << tile << "step" << static_cast<int>(step)
+	                   << "corrections" << m.corrections;
 	switch (placeTile({
 	    .moved = moved,
 	    .refresh = refreshNativeFrame,
