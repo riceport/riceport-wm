@@ -1,6 +1,7 @@
 #include "panel_stack.hpp"
 
 #include <algorithm>
+#include <cwchar>
 #include <ranges>
 #include <utility>
 
@@ -141,10 +142,20 @@ void PanelStack::stack(qint64 id) {
 			return;
 		}
 		auto delayingBar = this->barLeavingScreen(panel);
-		auto behind = ((this->fullscreenAppActive() && !this->mCoverActive && !this->dwindleBarAbove(panel))
-		               || this->shellFullscreen(hwnd)) && !delayingBar && !holdingBar;
+		const auto underApp = this->fullscreenAppActive() && !this->mCoverActive && !this->dwindleBarAbove(panel);
+		// What was decided here is what the next recheck has to compare with: it runs later than whoever asked
+		// for it, and a panel sent down by a passing foreground stayed there, with the windows over the shell.
+		this->mFullscreenBehind = underApp;
+		auto behind = (underApp || this->shellFullscreen(hwnd)) && !delayingBar && !holdingBar;
 		behind = behind || this->mCoverOverPanels;
 		insertAfter = behind ? HWND_BOTTOM : HWND_TOPMOST;
+		if (behind == topmost(hwnd)) {
+			wchar_t foreground[64] {};
+			GetClassNameW(GetForegroundWindow(), foreground, 64);
+			qCDebug(logLayers) << "Panel" << hwnd << (behind ? "goes under the windows" : "goes over the windows") << "app"
+			                       << underApp << "shell" << this->shellFullscreen(hwnd) << "cover" << this->mCoverActive
+			                       << this->mCoverOverPanels << "foreground" << QString::fromWCharArray(foreground);
+		}
 	}
 		break;
 	case Layer::Overlay: insertAfter = HWND_TOPMOST; break;
@@ -212,6 +223,10 @@ bool PanelStack::fullscreenAppActive() const {
 	if (!this->mFullscreenApp && !this->mTrackedFullscreen) return false;
 	auto* foreground = GetForegroundWindow();
 	if (foreground != nullptr && isOwnProcessWindow(foreground)) return false;
+	// The desktop itself has the foreground on an empty workspace, and it is as big as the screen.
+	if (foreground == GetShellWindow()) return false;
+	wchar_t name[32] {};
+	if (foreground != nullptr && GetClassNameW(foreground, name, 32) > 0 && std::wcscmp(name, L"WorkerW") == 0) return false;
 	RECT frame {};
 	MONITORINFO monitor {.cbSize = sizeof(MONITORINFO)};
 	if (foreground == nullptr || !GetWindowRect(foreground, &frame)

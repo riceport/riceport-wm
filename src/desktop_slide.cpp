@@ -55,6 +55,7 @@ Q_LOGGING_CATEGORY(logSlide, "quickshell.windows.slide", QtWarningMsg);
 constexpr auto* OVERLAY_CLASS = L"QuickshellDesktopSlide";
 constexpr double SWIPE_CANCEL_RATIO = 0.2;
 constexpr int SETTLE_RETRY_MS = 30;
+constexpr int PANEL_RECHECK_MS = 300;
 constexpr int SETTLE_RETRIES = 30;
 constexpr int HOLD_MS = 150;
 constexpr double COMMIT_SHARE = 400.0 / 700.0;
@@ -1562,6 +1563,8 @@ void DesktopSlide::finish() {
 	this->overlay = nullptr;
 	PanelStack::instance()->setCoverActive(false);
 	PanelStack::instance()->restack(this->raised);
+	// The shell answers that request later, maybe while the foreground is still passing from window to window.
+	QTimer::singleShot(PANEL_RECHECK_MS, this, [] { PanelStack::instance()->recheckFullscreenApp(); });
 	this->raised.clear();
 	if (this->liveWarmPending) this->liveWarmTimer.start(0);
 }
