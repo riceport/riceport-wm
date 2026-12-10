@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -17,7 +18,7 @@
 
 namespace qs::windows {
 
-// The sliding desktops inside the slide's wallpaper window: one container per desktop, moved by DWM
+// The sliding desktops, or special workspaces, inside a composition window: one container for each, moved by DWM
 // itself with an animation, instead of one thumbnail placed by us per window and frame. Each window's
 // blur lies inside its desktop and moves the opposite way, so the wallpaper in it stays put.
 // Main thread only. Switched on with RICEPORT_SLIDE_STAGE=1.
@@ -42,6 +43,10 @@ public:
 		qsizetype desktop = -1;
 		double from = 0;
 		double to = 0;
+		double fromY = 0;
+		double toY = 0;
+		double alphaFrom = 1;
+		double alphaTo = 1;
 		// QueryPerformanceCounter.
 		qint64 start = 0;
 		double seconds = 0;
@@ -55,10 +60,13 @@ public:
 	SlideStage& operator=(const SlideStage&) = delete;
 
 	[[nodiscard]] static bool wanted();
+	// The time as QueryPerformanceCounter counts it.
+	[[nodiscard]] static qint64 ticks(std::chrono::steady_clock::time_point time);
 
-	// Draws inside `host`, over what `root` already holds. `sources` are the wallpaper windows, bottom first.
+	// Draws inside `host`, over what `root` already holds. `sources` are the wallpaper windows, bottom first;
+	// with `still` their blur comes from a picture made ahead of time.
 	bool attach(HWND host, IDCompositionDesktopDevice* device, IDCompositionVisual2* root, ID3D11Device* d3d,
-	            const QRect& monitor, const QList<HWND>& sources);
+	            const QRect& monitor, const QList<HWND>& sources, bool still = true);
 	void detach();
 	[[nodiscard]] bool attached() const;
 	[[nodiscard]] bool showing() const;

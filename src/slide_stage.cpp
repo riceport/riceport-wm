@@ -211,7 +211,9 @@ struct SlideStage::Impl {
 	struct Desktop {
 		ComPtr<IDCompositionVisual2> visual;
 		Motion motion;
+		ComPtr<IDCompositionEffectGroup> fade;
 		ComPtr<IDCompositionAnimation> away;
+		ComPtr<IDCompositionAnimation> awayY;
 		QList<HWND> order;
 	};
 
@@ -253,26 +255,43 @@ struct SlideStage::Impl {
 		return SUCCEEDED(this->black->EndDraw());
 	}
 
-	// The offset going from one place to the other, or the opposite way; null when it does not move.
-	ComPtr<IDCompositionAnimation> slide(const Motion& motion, double sign) const {
-		if (motion.from == motion.to || motion.seconds <= 0) return nullptr;
+	// A value following the motion from one end to the other; null when it does not change.
+	ComPtr<IDCompositionAnimation> follow(const Motion& motion, double from, double to) const {
+		if (from == to || motion.seconds <= 0) return nullptr;
 		ComPtr<IDCompositionAnimation> animation;
 		LARGE_INTEGER begin {};
 		begin.QuadPart = motion.start;
 		if (FAILED(this->device->CreateAnimation(animation.GetAddressOf())) || FAILED(animation->SetAbsoluteBeginTime(begin)))
 			return nullptr;
-		for (const auto& part: dwindle::curveSegments(motion.from * sign, motion.to * sign, motion.seconds, motion.curve)) {
+		for (const auto& part: dwindle::curveSegments(from, to, motion.seconds, motion.curve)) {
 			if (FAILED(animation->AddCubic(part.begin, static_cast<float>(part.value), static_cast<float>(part.linear),
 			                               static_cast<float>(part.quadratic), static_cast<float>(part.cubic))))
 				return nullptr;
 		}
-		if (FAILED(animation->End(motion.seconds, static_cast<float>(motion.to * sign)))) return nullptr;
+		if (FAILED(animation->End(motion.seconds, static_cast<float>(to)))) return nullptr;
 		return animation;
 	}
 
-	static void place(IDCompositionVisual2* visual, IDCompositionAnimation* animation, double still) {
-		if (animation != nullptr) visual->SetOffsetX(animation);
-		else visual->SetOffsetX(static_cast<float>(still));
+	static void place(IDCompositionVisual2* visual, IDCompositionAnimation* x, double stillX, IDCompositionAnimation* y, double stillY) {
+		if (x != nullptr) visual->SetOffsetX(x);
+		else visual->SetOffsetX(static_cast<float>(stillX));
+		if (y != nullptr) visual->SetOffsetY(y);
+		else visual->SetOffsetY(static_cast<float>(stillY));
+	}
+
+	bool move(Desktop& desktop, const Motion& motion) const {
+		desktop.motion = motion;
+		const auto x = this->follow(motion, motion.from, motion.to);
+		const auto y = this->follow(motion, motion.fromY, motion.toY);
+		desktop.away = this->follow(motion, -motion.from, -motion.to);
+		desktop.awayY = this->follow(motion, -motion.fromY, -motion.toY);
+		place(desktop.visual.Get(), x.Get(), motion.to, y.Get(), motion.toY);
+		if (desktop.fade == nullptr && motion.alphaFrom == 1 && motion.alphaTo == 1) return true;
+		if (desktop.fade == nullptr
+		    && (FAILED(this->device->CreateEffectGroup(desktop.fade.GetAddressOf())) || FAILED(desktop.visual->SetEffect(desktop.fade.Get()))))
+			return false;
+		const auto alpha = this->follow(motion, motion.alphaFrom, motion.alphaTo);
+		return SUCCEEDED(alpha != nullptr ? desktop.fade->SetOpacity(alpha.Get()) : desktop.fade->SetOpacity(static_cast<float>(motion.alphaTo)));
 	}
 
 	// The visual holding the copy, with the part of the source to show brought to `rect`.
@@ -405,11 +424,19 @@ bool SlideStage::wanted() {
 	return on;
 }
 
+qint64 SlideStage::ticks(std::chrono::steady_clock::time_point time) {
+	LARGE_INTEGER frequency {};
+	QueryPerformanceFrequency(&frequency);
+	// steady_clock counts the same counter in nanoseconds.
+	const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+	return (ns / 1000000000) * frequency.QuadPart + (ns % 1000000000) * frequency.QuadPart / 1000000000;
+}
+
 bool SlideStage::attached() const { return this->impl != nullptr; }
 bool SlideStage::showing() const { return this->impl != nullptr && !this->impl->desktops.empty(); }
 
 bool SlideStage::attach(HWND host, IDCompositionDesktopDevice* device, IDCompositionVisual2* root, ID3D11Device* d3d,
-                        const QRect& monitor, const QList<HWND>& sources) {
+                        const QRect& monitor, const QList<HWND>& sources, bool still) {
 	this->detach();
 	if (host == nullptr || device == nullptr || root == nullptr || d3d == nullptr || sources.isEmpty()) return false;
 	auto made = std::make_unique<Impl>();
@@ -426,7 +453,7 @@ bool SlideStage::attach(HWND host, IDCompositionDesktopDevice* device, IDComposi
 		return false;
 	}
 	made->wallpaper = std::make_unique<BlurredWallpaper>();
-	made->wallpaper->start(device, d3d, sources.last(), monitor);
+	if (still) made->wallpaper->start(device, d3d, sources.last(), monitor);
 	this->impl = std::move(made);
 	return true;
 }
@@ -482,10 +509,7 @@ bool SlideStage::show(const std::vector<Window>& windows, const std::vector<Moti
 		} else if (desktop.motion == motion) {
 			continue;
 		}
-		desktop.motion = motion;
-		const auto there = impl.slide(motion, 1);
-		desktop.away = impl.slide(motion, -1);
-		Impl::place(desktop.visual.Get(), there.Get(), motion.to);
+		fine = fine && impl.move(desktop, motion);
 		turned.append(motion.desktop);
 	}
 
@@ -528,7 +552,7 @@ bool SlideStage::show(const std::vector<Window>& windows, const std::vector<Moti
 		fine = fine && impl.setUnder(entry, behind, windows, renewed);
 		if (fresh || before.dim != window.dim || before.rect != window.rect) fine = fine && impl.setShade(entry);
 		if (entry.wallpaper != nullptr && (renewed || turned.contains(window.desktop)))
-			Impl::place(entry.wallpaper.Get(), desktop.away.Get(), -desktop.motion.to);
+			Impl::place(entry.wallpaper.Get(), desktop.away.Get(), -desktop.motion.to, desktop.awayY.Get(), -desktop.motion.toY);
 		order[window.desktop].append(window.source);
 	}
 	for (auto& [index, desktop]: impl.desktops) {

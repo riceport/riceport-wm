@@ -15,6 +15,7 @@
 #include <qscreen.h>
 #include <qtypes.h>
 
+#include "blur_sources.hpp"
 #include "desktop_slide.hpp"
 #include "thumbnail_alpha.hpp"
 #include "dispatcher.hpp"
@@ -53,6 +54,7 @@ int specialDimAlpha() {
 constexpr auto* DIM_CLASS = L"QuickshellScratchpadDim";
 constexpr int ORDER_VERIFY_MS = 60;
 constexpr int ORDER_RETRIES = 3;
+constexpr int STAGE_WARM_MS = 4000;
 
 struct CrashSlot {
 	std::atomic<HWND> hwnd {nullptr};
@@ -237,6 +239,15 @@ Scratchpad::Scratchpad(QObject* parent): QObject(parent) {
 	    this,
 	    &Scratchpad::onActiveWindowChanged
 	);
+	// Building the stage takes a while: done ahead, the first special does not wait for it.
+	if (SlideStage::wanted())
+		QTimer::singleShot(STAGE_WARM_MS, this, [this] {
+			if (this->shown()) return;
+			POINT cursor {};
+			GetCursorPos(&cursor);
+			this->mMonitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+			this->prepareStage();
+		});
 	QObject::connect(VirtualDesktops::instance(), &VirtualDesktops::currentChanged, this, [this]() {
 		auto* desktops = VirtualDesktops::instance();
 		if (this->shown() && desktops->currentIndex() != this->openedDesktop) this->hideNow();
@@ -637,6 +648,10 @@ void Scratchpad::hideXrayPatch() {
 void Scratchpad::followXrayPatch() {
 	// While the special slides, layoutCover() places the patches on the moving copies instead.
 	if (!this->xrayPatch.ready() || this->phase != ScratchpadPhase::Shown) return;
+	this->placeXrayBlurs();
+}
+
+void Scratchpad::placeXrayBlurs() {
 	this->markXrayBlurred();
 	QSet<HWND> blurred;
 	{
@@ -814,6 +829,18 @@ void Scratchpad::slide(bool in) {
 		this->slideSpan = this->slideDistance();
 		this->slideStart = std::chrono::steady_clock::now();
 		this->slideDoneSent = false;
+		const auto p1 = this->slideCurve.p1();
+		const auto p2 = this->slideCurve.p2();
+		this->stageMotion = {.desktop = this->stageMotion.desktop, .from = this->slideFrom.x(), .to = this->slideTo.x(),
+		                     .fromY = this->slideFrom.y(), .toY = this->slideTo.y(),
+		                     .alphaFrom = this->slideAlphaFrom, .alphaTo = this->slideAlphaTo,
+		                     .start = SlideStage::ticks(this->slideStart), .seconds = this->slideMs / 1000.0,
+		                     .curve = {.x1 = p1.x(), .y1 = p1.y(), .x2 = p2.x(), .y2 = p2.y()}};
+	}
+	if (this->coverStaged.load()) {
+		// The stage draws the blur of what moves.
+		if (this->xrayPatch.ready()) this->xrayPatch.setBlurs({});
+		if (!this->syncCover()) qCWarning(logScratchpad) << "The special's stage failed in the middle of a slide";
 	}
 	if (!this->slideWorker.joinable()) {
 		this->slideStop.store(false);
@@ -824,9 +851,7 @@ void Scratchpad::slide(bool in) {
 void Scratchpad::openCover(bool show) {
 	auto rects = monitorRects(this->mMonitor);
 	if (!rects.valid) return;
-	auto* tiling = TilingManager::active();
-	auto frames = tiling != nullptr ? tiling->specialFrames() : QHash<HWND, QRect>();
-	auto* maximized = tiling != nullptr ? tiling->specialCoveringWindow() : nullptr;
+	if (this->openStage(show)) return;
 
 	static auto registered = false; // NOLINT
 	auto* instance = GetModuleHandleW(nullptr);
@@ -865,11 +890,32 @@ void Scratchpad::openCover(bool show) {
 	    sizeof(noTransitions)
 	);
 
+	QList<CoverThumb> thumbs;
+	for (auto thumb: this->coverWindows(show)) {
+		if (FAILED(DwmRegisterThumbnail(this->cover, thumb.hwnd, &thumb.thumbnail))) continue;
+		if (thumb.level.now() != 0) thumb.shade = InactiveDim::shadeThumbnail(this->cover, thumb.level.now());
+		thumbs.append(thumb);
+	}
+	{
+		auto lock = std::lock_guard(this->slideMutex);
+		this->coverThumbs = thumbs;
+		this->layoutCover(QPointF(this->slideOffsetX, this->slideOffset), this->slideAlpha);
+	}
+	this->placeCover();
+	if (!show) return;
+	elevated::showWindow(this->cover, SW_SHOWNOACTIVATE);
+	DwmFlush();
+}
+
+QList<Scratchpad::CoverThumb> Scratchpad::coverWindows(bool show) const {
+	auto* tiling = TilingManager::active();
+	const auto frames = tiling != nullptr ? tiling->specialFrames() : QHash<HWND, QRect>();
+	auto* maximized = tiling != nullptr ? tiling->specialCoveringWindow() : nullptr;
 	QList<HWND> stack;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (this->containsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd)) stack.prepend(hwnd);
 	}
-	QList<CoverThumb> thumbs;
+	QList<CoverThumb> windows;
 	auto* focus = this->focusCandidate();
 	for (auto* hwnd: stack) {
 		if (maximized != nullptr && hwnd != maximized->hwnd()
@@ -886,22 +932,119 @@ void Scratchpad::openCover(bool show) {
 			frame = QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
 			            .translated(0, -this->realOffset);
 		}
-		HTHUMBNAIL thumbnail = nullptr;
-		if (FAILED(DwmRegisterThumbnail(this->cover, hwnd, &thumbnail))) continue;
 		auto level = InactiveDim::levelOf(hwnd);
 		if (show && hwnd == focus) level = level.toward(0);
-		auto* shade = level.now() == 0 ? nullptr : InactiveDim::shadeThumbnail(this->cover, level.now());
-		thumbs.append({hwnd, thumbnail, frame, shade, level});
+		windows.append({.hwnd = hwnd, .frame = frame, .level = level});
 	}
+	return windows;
+}
+
+bool Scratchpad::prepareStage() {
+	if (!SlideStage::wanted()) return false;
+	const auto whole = monitorRects(this->mMonitor).monitor;
+	if (whole.isEmpty()) return false;
+	// One row short of the monitor, so that nothing takes it for a fullscreen window.
+	const auto monitor = whole.adjusted(0, 1, 0, 0);
+	const auto sources = SlideBackdrop::wallpaperSources(whole);
+	// Only with xray is the wallpaper alone behind the blur.
+	const auto still = hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool();
+	if (this->stage.attached() && this->stageMonitor == monitor && this->stageSources == sources && this->stageStill == still) return true;
+
+	this->outWindows.clear();
+	this->stage.detach();
+	if (!this->stageHost.create(monitor, sources, false, false)) return false;
+	SetWindowPos(this->stageHost.window(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+	if (!this->stage.attach(this->stageHost.window(), this->stageHost.device(), this->stageHost.root(), this->stageHost.d3d(),
+	                        monitor, sources, still))
+	{
+		this->stageHost.destroy();
+		return false;
+	}
+	this->stageMonitor = monitor;
+	this->stageSources = sources;
+	this->stageStill = still;
+	return true;
+}
+
+bool Scratchpad::openStage(bool show) {
+	if (!this->prepareStage()) return false;
+	auto* tracker = WindowTracker::instance();
+	const auto monitor = monitorRects(this->mMonitor).monitor;
+	const auto serial = ++this->stageSerial;
+	auto* focus = this->focusCandidate();
+	QSet<HWND> patched;
 	{
 		auto lock = std::lock_guard(this->slideMutex);
-		this->coverThumbs = thumbs;
-		this->layoutCover(QPointF(this->slideOffsetX, this->slideOffset), this->slideAlpha);
+		patched = this->xrayBlurred;
 	}
+	std::vector<SlideStage::Window> windows;
+	for (const auto& window: this->coverWindows(show)) {
+		SlideStage::Window entry {.source = window.hwnd, .desktop = serial, .rect = window.frame.translated(-this->stageMonitor.topLeft())};
+		entry.radius = window.frame.contains(monitor) ? 0.0f : DwindleScene::cornerRadius(window.hwnd);
+		entry.blurred = patched.contains(window.hwnd);
+		auto* tracked = tracker->windowFor(window.hwnd);
+		auto opacity = DecorationManager::opacityOf(window.hwnd);
+		if (show && tracked != nullptr && DecorationManager::instance()->fadesOpacity(window.hwnd)) {
+			// The focus comes with it: its opacity goes there on the way.
+			opacity = opacity.toward(static_cast<float>(DecorationManager::instance()->alphaFor(tracked, window.hwnd == focus)) / 255);
+			if (opacity.start == 0) opacity.start = dimNowMs();
+		}
+		if (GetPropW(window.hwnd, L"qs.blur") == nullptr && tracked != nullptr) entry.alpha = opacity;
+		else {
+			// DWM's own blur puts the window's alpha into the copy: only what is missing is added.
+			const auto alpha = static_cast<float>(thumbnailOpacity(window.hwnd, opacity.now(), 0)) / 255;
+			entry.alpha = {.from = alpha, .to = alpha};
+		}
+		if (window.level.now() != 0 || window.level.to != 0) {
+			entry.dim = window.level;
+			if (entry.dim->start == 0) entry.dim->start = dimNowMs();
+		}
+		windows.push_back(entry);
+	}
+	this->stageWindows = std::move(windows);
+	this->stageMotion = {.desktop = serial, .from = static_cast<double>(this->slideOffsetX), .to = static_cast<double>(this->slideOffsetX),
+	                     .fromY = static_cast<double>(this->slideOffset), .toY = static_cast<double>(this->slideOffset),
+	                     .alphaFrom = this->slideAlpha, .alphaTo = this->slideAlpha};
+	this->cover = this->stageHost.window();
+	this->coverOrigin = this->stageMonitor.topLeft();
+	this->coverStaged.store(true);
+	if (!this->syncCover()) {
+		this->stageWindows.clear();
+		this->coverStaged.store(false);
+		this->cover = nullptr;
+		return false;
+	}
+	auto* desktops = VirtualDesktops::instance();
+	desktops->moveWindow(this->cover, desktops->currentIndex());
 	this->placeCover();
-	if (!show) return;
-	elevated::showWindow(this->cover, SW_SHOWNOACTIVATE);
+	if (!show) return true;
+	ShowWindow(this->cover, SW_SHOWNOACTIVATE);
+	if (blur::cloaked(this->cover)) {
+		qCWarning(logScratchpad) << "The special's stage stayed on another desktop; thumbnails this time";
+		this->stageWindows.clear();
+		this->outWindows.clear();
+		this->coverStaged.store(false);
+		this->cover = nullptr;
+		this->stage.detach();
+		this->stageHost.destroy();
+		return false;
+	}
 	DwmFlush();
+	return true;
+}
+
+bool Scratchpad::syncCover() {
+	auto windows = this->outWindows;
+	std::vector<SlideStage::Motion> motions;
+	if (!this->outWindows.empty()) motions.push_back(this->outStageMotion);
+	if (this->coverStaged.load()) {
+		windows.insert(windows.end(), this->stageWindows.begin(), this->stageWindows.end());
+		motions.push_back(this->stageMotion);
+	}
+	if (!motions.empty()) return this->stage.show(windows, motions);
+	this->stageHost.hide();
+	this->stage.clear();
+	return true;
 }
 
 void Scratchpad::placeCover() {
@@ -975,6 +1118,10 @@ void Scratchpad::layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, QP
 void Scratchpad::runSlide() {
 	auto last = std::chrono::steady_clock::now();
 	auto period = compositorRefreshMs();
+	auto frames = 0;
+	auto late = 0;
+	double placing = 0;
+	double worst = 0;
 	while (!this->slideStop.load()) {
 		do {
 			waitForCompositorFrame();
@@ -982,7 +1129,9 @@ void Scratchpad::runSlide() {
 		         && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - last)
 		                    .count()
 		                < period * 0.75);
-		last = std::chrono::steady_clock::now();
+		const auto now = std::chrono::steady_clock::now();
+		if (frames++ > 0 && std::chrono::duration<double, std::milli>(now - last).count() > period * 1.5) ++late;
+		last = now;
 
 		auto lock = std::lock_guard(this->slideMutex);
 		auto elapsed = std::chrono::duration<double, std::milli>(last - this->slideStart).count();
@@ -992,14 +1141,24 @@ void Scratchpad::runSlide() {
 		this->slideOffset = static_cast<int>(std::lround(offset.y()));
 		this->slideOffsetX = static_cast<int>(std::lround(offset.x()));
 		this->slideAlpha = static_cast<float>(this->slideAlphaFrom + (this->slideAlphaTo - this->slideAlphaFrom) * eased);
-		this->layoutCover(offset, this->slideAlpha);
+		if (!this->coverStaged.load()) this->layoutCover(offset, this->slideAlpha);
 		if (this->dim != nullptr && this->slideSpan > 0) {
 			this->dimAlpha = static_cast<int>(std::lround(specialDimAlpha() * std::clamp(this->slideAlpha, 0.F, 1.F)));
 			SetLayeredWindowAttributes(this->dim, 0, static_cast<BYTE>(this->dimAlpha), LWA_ALPHA);
 		}
+		const auto spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count();
+		placing += spent;
+		worst = std::max(worst, spent);
 
 		if (progress >= 1.0 && !this->slideDoneSent) {
 			this->slideDoneSent = true;
+			qCInfo(logScratchpad).nospace() << "Special slid " << (this->slideIn ? "in" : "out") << (this->coverStaged.load() ? " on the stage: " : ": ")
+			                                << frames << " frames, " << late << " late, placing " << placing / frames
+			                                << " ms on average, worst " << worst << " ms";
+			frames = 0;
+			late = 0;
+			placing = 0;
+			worst = 0;
 			QMetaObject::invokeMethod(this, &Scratchpad::onSlideDone, Qt::QueuedConnection);
 		}
 	}
@@ -1040,6 +1199,8 @@ void Scratchpad::onSlideDone() {
 		this->slideOffsetX = 0;
 		this->slideAlpha = 1.F;
 	}
+	// The blur at rest is there before the stage, with its own, goes.
+	if (this->coverStaged.load() && this->xrayPatch.ready()) this->placeXrayBlurs();
 	this->closeCover();
 	this->handle(ScratchpadEvent::Settled);
 	InactiveDim::instance()->comeBack();
@@ -1048,9 +1209,35 @@ void Scratchpad::onSlideDone() {
 void Scratchpad::startOutgoing() {
 	this->finishOutgoing();
 	if (TilingManager::active() == nullptr || this->entries.isEmpty()) return;
-	this->closeCover();
-	this->openCover(false);
+	if (!this->coverStaged.load()) {
+		this->closeCover();
+		this->openCover(false);
+	}
 	if (this->cover == nullptr) return;
+	if (this->coverStaged.load()) {
+		this->slideStop.store(true);
+		if (this->slideWorker.joinable()) this->slideWorker.join();
+		ShowWindow(this->cover, SW_SHOWNOACTIVATE);
+		DwmFlush();
+		const auto motion = this->specialMotion(false, this->outMs, this->outCurve);
+		const auto p1 = this->outCurve.p1();
+		const auto p2 = this->outCurve.p2();
+		// It may be caught on its way in: it leaves from where it is.
+		this->outStageMotion = {.desktop = this->stageMotion.desktop, .from = static_cast<double>(this->slideOffsetX), .to = motion.offsetTo.x(),
+		                        .fromY = static_cast<double>(this->slideOffset), .toY = motion.offsetTo.y(),
+		                        .alphaFrom = this->slideAlpha, .alphaTo = motion.alphaTo,
+		                        .start = SlideStage::ticks(std::chrono::steady_clock::now()), .seconds = this->outMs / 1000.0,
+		                        .curve = {.x1 = p1.x(), .y1 = p1.y(), .x2 = p2.x(), .y2 = p2.y()}};
+		this->outWindows = std::exchange(this->stageWindows, {});
+		this->slideDoneSent = false;
+		this->coverStaged.store(false);
+		this->cover = nullptr;
+		this->syncCover();
+		QTimer::singleShot(static_cast<int>(std::ceil(this->outMs)) + 1, this, [this, leaving = this->outStageMotion.desktop] {
+			if (!this->outWindows.empty() && this->outStageMotion.desktop == leaving) this->finishOutgoing();
+		});
+		return;
+	}
 	{
 		auto lock = std::lock_guard(this->slideMutex);
 		this->outCover = std::exchange(this->cover, nullptr);
@@ -1100,6 +1287,10 @@ void Scratchpad::finishOutgoing() {
 		if (thumb.shade != nullptr) DwmUnregisterThumbnail(thumb.shade);
 	}
 	this->outThumbs.clear();
+	if (!this->outWindows.empty()) {
+		this->outWindows.clear();
+		this->syncCover();
+	}
 	if (this->outCover != nullptr) {
 		DestroyWindow(this->outCover);
 		this->outCover = nullptr;
@@ -1116,6 +1307,12 @@ void Scratchpad::closeCover() {
 	}
 	this->coverThumbs.clear();
 	this->slideDoneSent = false;
+	if (this->coverStaged.exchange(false)) {
+		this->cover = nullptr;
+		this->stageWindows.clear();
+		this->syncCover();
+		return;
+	}
 	if (this->cover != nullptr) {
 		DestroyWindow(this->cover);
 		this->cover = nullptr;

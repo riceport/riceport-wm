@@ -1211,23 +1211,19 @@ bool DesktopSlide::syncStage(bool beginNow) {
 	std::vector<SlideStage::Motion> motions;
 	{
 		auto lock = std::lock_guard(this->mutex);
-		// The touchpad swipe, fullscreen windows and the special workspace still go the old way.
-		if (this->manual || !this->perDesktop || this->panelsCarried || !this->specialThumbs.isEmpty()) return false;
+		// The touchpad swipe and fullscreen windows still go the old way. A special workspace on its way out is
+		// drawn in the cover, over the stage.
+		if (this->manual || !this->perDesktop || this->panelsCarried) return false;
 		for (const auto& thumb: std::as_const(this->thumbs))
 			if (thumb.desktop >= 0 && (thumb.fullscreen || (thumb.window != nullptr && GetPropW(thumb.window, L"qs.blur") != nullptr)))
 				return false;
 
-		// steady_clock counts in nanoseconds what QueryPerformanceCounter counts in its own unit.
-		LARGE_INTEGER frequency {};
-		QueryPerformanceFrequency(&frequency);
 		const auto now = std::chrono::steady_clock::now();
 		for (auto it = this->motions.begin(); it != this->motions.end(); ++it) {
 			if (beginNow) it->start = now;
-			const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(it->start.time_since_epoch()).count();
-			const auto ticks = (ns / 1000000000) * frequency.QuadPart + (ns % 1000000000) * frequency.QuadPart / 1000000000;
 			const auto p1 = it->curve.p1();
 			const auto p2 = it->curve.p2();
-			motions.push_back({.desktop = it.key(), .from = it->from, .to = it->to, .start = ticks, .seconds = it->ms / 1000.0,
+			motions.push_back({.desktop = it.key(), .from = it->from, .to = it->to, .start = SlideStage::ticks(it->start), .seconds = it->ms / 1000.0,
 			                   .curve = {.x1 = p1.x(), .y1 = p1.y(), .x2 = p2.x(), .y2 = p2.y()}});
 		}
 

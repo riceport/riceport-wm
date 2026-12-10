@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <dwmapi.h>
 #include <qlist.h>
@@ -26,6 +27,7 @@
 #include "inactive_dim.hpp"
 #include "scratchpad_phase.hpp"
 #include "slide_backdrop.hpp"
+#include "slide_stage.hpp"
 
 namespace qs::windows {
 
@@ -106,6 +108,12 @@ private:
 	void moveReal(int offset);
 	void jumpReal(int offset);
 	void openCover(bool show);
+	// The composition window the special workspaces slide in, kept from one opening to the next.
+	bool prepareStage();
+	bool openStage(bool show);
+	// Brings the stage to what is entering, leaving and on its way out.
+	bool syncCover();
+	void placeXrayBlurs();
 	void finishHide();
 	[[nodiscard]] int slideDistance() const;
 	void park(Entry& entry);
@@ -165,6 +173,22 @@ private:
 		DimLevel level;
 	};
 	static void layoutThumbs(const QList<CoverThumb>& thumbs, QPoint origin, QPointF offset, float alpha);
+	// What slides, bottom first, without any thumbnail yet.
+	[[nodiscard]] QList<CoverThumb> coverWindows(bool show) const;
+	SlideBackdrop stageHost;
+	// After its host, to go first.
+	SlideStage stage;
+	QRect stageMonitor;
+	QList<HWND> stageSources;
+	bool stageStill = false;
+	// Whether `cover` is the stage's window instead of one with thumbnails.
+	std::atomic<bool> coverStaged = false;
+	// Each opening slides in a container of its own, so the one leaving keeps its place when another enters.
+	qsizetype stageSerial = 0;
+	std::vector<SlideStage::Window> stageWindows;
+	SlideStage::Motion stageMotion;
+	std::vector<SlideStage::Window> outWindows;
+	SlideStage::Motion outStageMotion;
 	HWND cover = nullptr;
 	QPoint coverOrigin;
 	QList<CoverThumb> coverThumbs;
