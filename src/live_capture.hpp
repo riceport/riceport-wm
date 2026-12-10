@@ -25,7 +25,9 @@ public:
 	// Returns false when there was no new picture to take.
 	// Before copying, reads the alpha of five points near the right and bottom edges of the picture
 	// and asks `accept` whether to show it; a picture it refuses is dropped.
-	using Accept = std::function<bool(SIZE size, const int (&edges)[5])>;
+	// `padded` tells that the window has grown but still holds its old content, with the space it gained
+	// filled with one opaque colour, as Chromium does until it paints at the new size.
+	using Accept = std::function<bool(SIZE size, const int (&edges)[5], bool padded)>;
 	// With `look`, also tells what the picture holds: nothing at all, one opaque colour, or something drawn.
 	enum class Look { Empty, Blank, Drawn };
 	bool take(IDCompositionDevice* composition, ID3D11DeviceContext* context,

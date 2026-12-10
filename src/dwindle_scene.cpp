@@ -1711,13 +1711,13 @@ bool Scene::seedCapture(Tile& tile, HWND window) {
 bool Scene::takeCapture(Tile& tile, HWND window) {
 	if (tile.capture == nullptr) return false;
 	const auto previous = tile.capturedSize;
-	const auto accept = [&tile, window](SIZE size, const int (&edges)[5]) {
+	const auto accept = [&tile, window](SIZE size, const int (&edges)[5], bool padded) {
 		const auto now = counter();
-		if (tile.opening) {
+		if (tile.opening && !padded) {
 			std::copy(std::begin(edges), std::end(edges), std::begin(tile.capturedEdges));
 			return true;
 		}
-		auto hole = false;
+		auto hole = padded;
 		for (auto i = 0; i < 5; ++i) hole |= tile.capturedEdges[i] > 0 && edges[i] == 0;
 		const auto age = (now - tile.start) * 1000 / frequency();
 		if (hole) {
@@ -1726,7 +1726,7 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 			if (waited < 100) {
 				qCDebug(logDwindleScene).nospace() << "Dwindle capture refused " << window << " at " << age << " ms size "
 				    << size.cx << "x" << size.cy << " edges " << edges[0] << "," << edges[1] << "," << edges[2] << ","
-				    << edges[3] << "," << edges[4];
+				    << edges[3] << "," << edges[4] << (padded ? " padded" : "");
 				return false;
 			}
 			qCDebug(logDwindleScene) << "Dwindle capture takes a picture with a hole after waiting" << waited << "ms" << window;

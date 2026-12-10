@@ -34,6 +34,7 @@ struct LiveCapture::State {
 	bool open = true;
 	ComPtr<ID3D11Texture2D> probe;
 	ComPtr<ID3D11Texture2D> grid;
+	ComPtr<ID3D11Texture2D> seam;
 };
 
 namespace {
@@ -91,6 +92,67 @@ LiveCapture::Look lookAt(ID3D11DeviceContext* context, ID3D11Texture2D* source, 
 	context->Unmap(grid.Get(), 0);
 	if (empty) return LiveCapture::Look::Empty;
 	return uniform && opaque ? LiveCapture::Look::Blank : LiveCapture::Look::Drawn;
+}
+
+bool alike(uint32_t one, uint32_t other) {
+	for (auto shift = 0; shift < 32; shift += 8)
+		if (std::abs(static_cast<int>(one >> shift & 0xff) - static_cast<int>(other >> shift & 0xff)) > 2) return false;
+	return true;
+}
+
+// Whether a picture bigger than `before` is the old content with the gained space filled with one opaque colour.
+// An empty page is plain too, but it runs across the old edge: here the colour changes right at it.
+bool isPadded(ID3D11DeviceContext* context, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& seam, DXGI_FORMAT format,
+              SIZE before, int width, int height) {
+	constexpr auto Margin = 16;
+	constexpr auto Across = 4;
+	constexpr auto Along = 12;
+	constexpr auto Points = Along * (Across + 1);
+	if (before.cx < 2 * Margin || before.cy < 2 * Margin) return false;
+	if (seam == nullptr) {
+		D3D11_TEXTURE2D_DESC description {};
+		description.Width = Points;
+		description.Height = 1;
+		description.MipLevels = 1;
+		description.ArraySize = 1;
+		description.Format = format;
+		description.SampleDesc.Count = 1;
+		description.Usage = D3D11_USAGE_STAGING;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Device> device;
+		source->GetDevice(device.GetAddressOf());
+		if (device == nullptr || FAILED(device->CreateTexture2D(&description, nullptr, seam.GetAddressOf()))) return false;
+	}
+	const auto paddedPast = [&](int edge, int extent, int oldSide, bool sideways) {
+		if (extent - edge < 2 * Margin) return false;
+		const auto copy = [&](int slot, int past, int along) {
+			const auto x = static_cast<UINT>(sideways ? past : along);
+			const auto y = static_cast<UINT>(sideways ? along : past);
+			const D3D11_BOX pixel {x, y, 0, x + 1, y + 1, 1};
+			context->CopySubresourceRegion(seam.Get(), 0, slot, 0, 0, source, 0, &pixel);
+		};
+		for (auto i = 0; i < Along; ++i) {
+			const auto along = Margin + (oldSide - 2 * Margin) * i / (Along - 1);
+			copy(i * (Across + 1), edge - 6, along);
+			for (auto j = 0; j < Across; ++j)
+				copy(i * (Across + 1) + 1 + j, edge + 6 + (extent - Margin - edge - 6) * j / (Across - 1), along);
+		}
+		D3D11_MAPPED_SUBRESOURCE map {};
+		if (FAILED(context->Map(seam.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+		const auto* pixels = static_cast<const uint32_t*>(map.pData);
+		const auto fill = pixels[1];
+		auto plain = fill >> 24 == 255;
+		auto changes = 0;
+		for (auto i = 0; i < Along; ++i) {
+			if (!alike(pixels[i * (Across + 1)], fill)) ++changes;
+			for (auto j = 0; j < Across; ++j) plain &= alike(pixels[i * (Across + 1) + 1 + j], fill);
+		}
+		context->Unmap(seam.Get(), 0);
+		return plain && changes >= Along * 3 / 4;
+	};
+	// The old content fills its old size, or what is left of it on the side that shrank.
+	return paddedPast(before.cx, width, std::min<int>(before.cy, height), true)
+	    || paddedPast(before.cy, height, std::min<int>(before.cx, width), false);
 }
 
 } // namespace
@@ -242,7 +304,9 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 				context->Unmap(this->state->probe.Get(), 0);
 			}
 		}
-		if (accept && !accept(SIZE {content.Width, content.Height}, edges)) return false;
+		const auto padded = surface != nullptr
+		                 && isPadded(context, source.Get(), this->state->seam, description.Format, size, content.Width, content.Height);
+		if (accept && !accept(SIZE {content.Width, content.Height}, edges, padded)) return false;
 		if (look != nullptr)
 			*look = lookAt(context, source.Get(), this->state->grid, description.Format, content.Width, content.Height);
 
