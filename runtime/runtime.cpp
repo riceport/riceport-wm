@@ -250,6 +250,23 @@ QString nativeRoot(const QString& sub) { return QDir::toNativeSeparators(linuxRo
 
 QString windowsUser() { return qEnvironmentVariable("USERNAME"); }
 
+// SHELL is the user's login shell, as on Linux: the one /etc/passwd names (chsh), bash when none.
+QString loginShell() {
+	QFile passwd(linuxRoot() + QStringLiteral("/etc/passwd"));
+	if (passwd.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		const auto user = windowsUser();
+		while (!passwd.atEnd()) {
+			const auto fields = QString::fromUtf8(passwd.readLine()).trimmed().split(QLatin1Char(':'));
+			if (fields.size() < 7 || fields.first().compare(user, Qt::CaseInsensitive) != 0) continue;
+			const auto& shell = fields.at(6);
+			if (shell.startsWith(QLatin1Char('/')) && QFileInfo::exists(linuxRoot() + shell + QStringLiteral(".exe")))
+				return shell;
+			break;
+		}
+	}
+	return QStringLiteral("/usr/bin/bash");
+}
+
 QHash<QString, QString> linuxVariables() {
 	static const QHash<QString, QString> variables = [] {
 		auto home = QDir::homePath();
@@ -270,7 +287,7 @@ QHash<QString, QString> linuxVariables() {
 		    {QStringLiteral("HOME"), home},
 		    {QStringLiteral("USER"), windowsUser()},
 		    {QStringLiteral("LOGNAME"), windowsUser()},
-		    {QStringLiteral("SHELL"), QStringLiteral("/usr/bin/bash")},
+		    {QStringLiteral("SHELL"), loginShell()},
 		    {QStringLiteral("XDG_CONFIG_HOME"), QDir::fromNativeSeparators(appData)},
 		    {QStringLiteral("XDG_STATE_HOME"), QDir::fromNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("State")))},
 		    {QStringLiteral("XDG_CACHE_HOME"), QDir::fromNativeSeparators(QDir(productRoot()).filePath(QStringLiteral("cache")))},
