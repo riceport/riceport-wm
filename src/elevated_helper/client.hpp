@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include <windows.h>
 
@@ -12,6 +13,8 @@ namespace qs::windows::elevated {
 [[nodiscard]] bool needsHelper(HWND hwnd);
 [[nodiscard]] bool canMove(HWND hwnd);
 
+// Told before every change of order asked for here, with whether it takes the window out of the topmost band.
+void onOrder(std::function<void(HWND hwnd, bool lowered)> watcher);
 BOOL setWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags);
 BOOL showWindow(HWND hwnd, int command);
 BOOL showWindowAsync(HWND hwnd, int command);

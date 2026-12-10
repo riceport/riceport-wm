@@ -1,4 +1,6 @@
 #include "mouse_hook.hpp"
+
+#include "blur_layer.hpp"
 #include "focus_shadow.hpp"
 
 #include <qlogging.h>
@@ -101,6 +103,7 @@ LRESULT CALLBACK MouseHook::hookProc(int code, WPARAM wParam, LPARAM lParam) {
 		if (button && (info->flags & LLMHF_INJECTED) == 0) keys::notePress(info->time);
 		if (button && (info->flags & LLMHF_INJECTED) == 0) keys::noteClick(info->pt, GetTickCount());
 		if (wParam == WM_MOUSEMOVE && (info->flags & LLMHF_INJECTED) == 0) FocusShadow::notePointer(info->pt);
+		if (wParam == WM_MOUSEMOVE) BlurLayer::notePointer();
 	}
 
 	return CallNextHookEx(nullptr, code, wParam, lParam);

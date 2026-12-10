@@ -1,6 +1,7 @@
 #include "blur_layer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 
 #include <d3d11.h>
@@ -9,11 +10,15 @@
 #include <wrl/client.h>
 
 #include <qloggingcategory.h>
+#include <qthread.h>
 #include <qtimer.h>
 
 #include "dwindle_scene.hpp"
+#include "elevated_helper/client.hpp"
+#include "panel_stack.hpp"
 #include "blur_sources.hpp"
 #include "hypr_blur.hpp"
+#include "mouse_hook.hpp"
 #include "scratchpad.hpp"
 #include "slide_backdrop.hpp"
 #include "tiling.hpp"
@@ -36,6 +41,13 @@ using blur::cloaked;
 using blur::frameOf;
 using blur::topmost;
 
+// How long a window takes at most to answer a change of order, asked for without waiting.
+constexpr int ORDER_SETTLE_MS = 80;
+// The blur stays live this long after the pointer stops, and this far around its window: the pointer's own size.
+constexpr int POINTER_CALM_MS = 250;
+constexpr int POINTER_REACH = 64;
+std::atomic<BlurLayer*> gLayer = nullptr; // NOLINT
+std::atomic<bool> gPointerPending = false; // NOLINT
 constexpr auto FLOAT_CLASS = L"Riceport.FloatBlur";
 
 LRESULT CALLBACK floatProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -77,6 +89,8 @@ struct BlurLayer::Floats {
 		QList<Behind> behind;
 		QRect frame;
 		float radius = 0;
+		ULONGLONG loweringUntil = 0;
+		bool live = false;
 	};
 
 	ComPtr<IDCompositionDesktopDevice> device;
@@ -167,22 +181,43 @@ struct BlurLayer::Floats {
 		entry.frame = frame;
 	}
 
+	// When the pointer is drawn into the picture, DWM redraws only the little squares it crosses, and in a square
+	// wholly under the blur it leaves out the windows the blur copies: a trail of holes follows the pointer. A
+	// blur that keeps changing, by too little to see, is redrawn whole in every frame and never by squares.
+	bool setLive(Entry& entry, bool live) const {
+		if (entry.live == live) return false;
+		if (live) {
+			ComPtr<IDCompositionAnimation> animation;
+			if (FAILED(this->device->CreateAnimation(animation.GetAddressOf()))
+			    || FAILED(animation->AddSinusoidal(0, blur::DEVIATION, 0.02f, 2.0f, 0.0f))
+			    || FAILED(entry.blur->SetStandardDeviation(animation.Get())))
+				return false;
+		} else if (FAILED(entry.blur->SetStandardDeviation(blur::DEVIATION))) return false;
+		entry.live = live;
+		return true;
+	}
+
 	void fill(Entry& entry, const QList<Behind>& sources) const {
 		blur::dropCopies(entry.copies, entry.inner.Get());
 		blur::addCopies(entry.host, this->device.Get(), entry.inner.Get(), sources, entry.frame.topLeft(), entry.copies);
 		entry.behind = sources;
 	}
 
-	// Never in the topmost band: a floating window that leaves it lands on top of the normal band,
-	// so it can't end up under its own blur. Under a topmost window, the top of the normal band.
+	// Right under its window, in its band, so that it blurs whatever is there, other floating windows included.
 	static void placeUnder(const Entry& entry, HWND window) {
+		auto* anchor = window;
 		if (topmost(window)) {
-			auto* above = GetWindow(entry.host, GW_HWNDPREV);
-			if (topmost(entry.host) || (above != nullptr && !topmost(above)))
-				SetWindowPos(entry.host, HWND_NOTOPMOST, 0, 0, 0, 0, PLACE_FLAGS);
-			return;
+			// On its way out of the band: the blur has left already, so as not to be over it when it lands.
+			if (GetTickCount64() < entry.loweringUntil) return;
+			// Raised over the shell's panels for a moment: it comes back right under the lowest of them.
+			const auto panels = PanelStack::instance()->aboveWindowHandles();
+			for (auto* below = GetWindow(window, GW_HWNDNEXT); below != nullptr && topmost(below); below = GetWindow(below, GW_HWNDNEXT))
+				if (panels.contains(below)) anchor = below;
 		}
-		if (GetWindow(window, GW_HWNDNEXT) != entry.host) SetWindowPos(entry.host, window, 0, 0, 0, 0, PLACE_FLAGS);
+		if (GetWindow(anchor, GW_HWNDNEXT) == entry.host) return;
+		const auto placed = SetWindowPos(entry.host, anchor, 0, 0, 0, 0, PLACE_FLAGS) != FALSE;
+		qCDebug(logBlurLayer) << "Blur" << entry.host << "of" << window << "goes under" << anchor << "ok" << placed
+		                      << "topmost" << topmost(window) << topmost(entry.host);
 	}
 };
 
@@ -197,6 +232,16 @@ BlurLayer::BlurLayer(): floatsImpl(std::make_unique<Floats>()) {
 		QObject::connect(tracker, &WindowTracker::windowRemoved, this, &BlurLayer::schedule);
 	}
 	QObject::connect(HyprBlur::instance(), &HyprBlur::changed, this, &BlurLayer::schedule);
+	this->calmTimer.setSingleShot(true);
+	this->calmTimer.setInterval(POINTER_CALM_MS);
+	QObject::connect(&this->calmTimer, &QTimer::timeout, this, &BlurLayer::calm);
+	gLayer.store(this);
+	this->orderTimer.setSingleShot(true);
+	this->orderTimer.setInterval(ORDER_SETTLE_MS);
+	QObject::connect(&this->orderTimer, &QTimer::timeout, this, &BlurLayer::schedule);
+	elevated::onOrder([this](HWND window, bool lowered) {
+		if (QThread::currentThread() == this->thread()) this->onOrder(window, lowered);
+	});
 	if (auto* scratchpad = Scratchpad::instance()) {
 		QObject::connect(scratchpad, &Scratchpad::membershipChanged, this, &BlurLayer::schedule);
 		QObject::connect(scratchpad, &Scratchpad::shownChanged, this, &BlurLayer::schedule);
@@ -204,7 +249,36 @@ BlurLayer::BlurLayer(): floatsImpl(std::make_unique<Floats>()) {
 	this->schedule();
 }
 
-BlurLayer::~BlurLayer() = default;
+BlurLayer::~BlurLayer() { gLayer.store(nullptr); }
+
+void BlurLayer::notePointer() {
+	auto* layer = gLayer.load();
+	if (layer == nullptr || gPointerPending.exchange(true)) return;
+	QMetaObject::invokeMethod(layer, &BlurLayer::pointerMoved, Qt::QueuedConnection);
+}
+
+void BlurLayer::pointerMoved() {
+	gPointerPending.store(false);
+	auto& impl = *this->floatsImpl;
+	POINT at {};
+	if (impl.entries.empty() || impl.device == nullptr || !GetCursorPos(&at)) return;
+	auto over = false;
+	auto changed = false;
+	for (auto& [window, entry]: impl.entries) {
+		if (!entry.frame.adjusted(-POINTER_REACH, -POINTER_REACH, POINTER_REACH, POINTER_REACH).contains(at.x, at.y)) continue;
+		over = true;
+		changed |= impl.setLive(entry, true);
+	}
+	if (changed) impl.device->Commit();
+	if (over) this->calmTimer.start();
+}
+
+void BlurLayer::calm() {
+	auto& impl = *this->floatsImpl;
+	auto changed = false;
+	for (auto& [window, entry]: impl.entries) changed |= impl.setLive(entry, false);
+	if (changed) impl.device->Commit();
+}
 
 bool BlurLayer::draws(TrackedWindow* window) {
 	if (window == nullptr || !HyprBlur::wanted(window) || Scratchpad::holds(window)) return false;
@@ -221,6 +295,18 @@ bool BlurLayer::floats(TrackedWindow* window) {
 HWND BlurLayer::floatBlurWindow(HWND window) const {
 	const auto found = this->floatsImpl->entries.find(window);
 	return found == this->floatsImpl->entries.end() ? nullptr : found->second.host;
+}
+
+// The window moves when its app gets to it. One that leaves the topmost band lands on top of the normal one:
+// its blur goes there first and stays under it.
+void BlurLayer::onOrder(HWND window, bool lowered) {
+	const auto found = this->floatsImpl->entries.find(window);
+	if (found == this->floatsImpl->entries.end()) return;
+	if (lowered && topmost(window)) {
+		found->second.loweringUntil = GetTickCount64() + ORDER_SETTLE_MS;
+		if (topmost(found->second.host)) SetWindowPos(found->second.host, HWND_NOTOPMOST, 0, 0, 0, 0, PLACE_FLAGS);
+	}
+	this->orderTimer.start();
 }
 
 bool BlurLayer::isLayerWindow(HWND hwnd) { return hwnd != nullptr && GetPropW(hwnd, LAYER_PROP) != nullptr; }
@@ -304,6 +390,12 @@ void BlurLayer::updateFloats(const QList<HWND>& floating) {
 	for (const auto& [window, entry]: impl.entries)
 		if (!floating.contains(window)) gone.push_back(window);
 	for (auto* window: gone) impl.forget(window);
+	const auto watch = !floating.isEmpty();
+	if (watch != this->watchingPointer) {
+		this->watchingPointer = watch;
+		if (watch) MouseHook::instance()->acquire();
+		else MouseHook::instance()->release();
+	}
 	if (floating.isEmpty() || !impl.ensureDevice()) {
 		if (!gone.empty() && impl.device != nullptr) impl.device->Commit();
 		return;

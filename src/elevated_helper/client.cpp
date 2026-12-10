@@ -228,7 +228,19 @@ BOOL send(HWND hwnd, Request request) {
 
 } // namespace
 
+namespace {
+
+std::function<void(HWND, bool)>& orderWatcher() {
+	static std::function<void(HWND, bool)> watcher;
+	return watcher;
+}
+
+} // namespace
+
+void onOrder(std::function<void(HWND hwnd, bool lowered)> watcher) { orderWatcher() = std::move(watcher); }
+
 BOOL setWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags) {
+	if ((flags & SWP_NOZORDER) == 0 && orderWatcher()) orderWatcher()(hwnd, after == HWND_NOTOPMOST);
 	if (!needsHelper(hwnd)) return SetWindowPos(hwnd, after, x, y, cx, cy, flags);
 	Request request;
 	request.op = Op::SetWindowPos;

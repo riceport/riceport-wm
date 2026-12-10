@@ -6,6 +6,7 @@
 #include <qlist.h>
 #include <qobject.h>
 #include <qrect.h>
+#include <qtimer.h>
 #include <qt_windows.h>
 #include <qtmetamacros.h>
 
@@ -37,6 +38,9 @@ public:
 	// The composition window drawing a floating window's blur, if it has one.
 	[[nodiscard]] HWND floatBlurWindow(HWND window) const;
 
+	// Any thread: the pointer moved.
+	static void notePointer();
+
 	void schedule();
 	// Brings every blur up to date now and waits for it to reach the screen: for whoever hands the
 	// picture back to the real windows (the scene, before it hides).
@@ -45,6 +49,9 @@ public:
 private:
 	BlurLayer();
 	void update();
+	void onOrder(HWND window, bool lowered);
+	void pointerMoved();
+	void calm();
 	void updateFloats(const QList<HWND>& floating);
 
 	struct Monitor {
@@ -56,6 +63,9 @@ private:
 	struct Floats;
 	std::unique_ptr<Floats> floatsImpl;
 	bool pending = false;
+	QTimer orderTimer;
+	QTimer calmTimer;
+	bool watchingPointer = false;
 };
 
 } // namespace qs::windows

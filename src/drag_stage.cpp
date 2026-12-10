@@ -83,13 +83,13 @@ bool gBuilding = false; // NOLINT
 void sizeCopy(Stage& stage, const QRect& raw, const QRect& frame) {
 	if (stage.copy.handle == nullptr || frame.size() == stage.copySize) return;
 	DWM_THUMBNAIL_PROPERTIES props {};
-	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE;
+	props.dwFlags = DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | blur::COMPOSITION_THUMBNAIL;
 	props.fVisible = TRUE;
 	props.opacity = stage.alpha;
 	props.rcSource = {0, 0, raw.width(), raw.height()};
 	props.rcDestination = props.rcSource;
 	const auto sized = DwmUpdateThumbnailProperties(stage.copy.handle, &props);
-	if (SUCCEEDED(sized)) stage.copySize = frame.size();
+	stage.copySize = frame.size();
 	stage.copy.visual->SetOffsetX(static_cast<float>(-stage.insets.left()));
 	stage.copy.visual->SetOffsetY(static_cast<float>(-stage.insets.top()));
 	blur::placeClip(stage.copyClip.Get(), QRect(QPoint(0, 0), frame.size()));

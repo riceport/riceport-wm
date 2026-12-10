@@ -11,7 +11,6 @@ namespace {
 
 constexpr WORD SHARED_THUMBNAIL_ORDINAL = 147;
 constexpr DWORD SHARED_THUMBNAIL_KIND = 2;
-constexpr DWORD COMPOSITION_THUMBNAIL = 0x04000000;
 constexpr int MAX_BEHIND = 24;
 using CreateThumbnailVisual = HRESULT(WINAPI*)(HWND, HWND, DWORD, DWM_THUMBNAIL_PROPERTIES*, void*, void**, HTHUMBNAIL*);
 

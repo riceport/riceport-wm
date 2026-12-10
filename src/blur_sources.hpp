@@ -17,6 +17,8 @@ namespace qs::windows::blur {
 
 // The blur everywhere else (slide_backdrop.cpp, dwindle_scene.cpp addBlur).
 inline constexpr float DEVIATION = 12.0f;
+// Every update of a copy needs it: without it DWM refuses the whole call.
+inline constexpr DWORD COMPOSITION_THUMBNAIL = 0x04000000;
 // On a floating window's blur window: the window it is drawn for.
 inline constexpr auto OWNER_PROP = L"qs.blurfor";
 
