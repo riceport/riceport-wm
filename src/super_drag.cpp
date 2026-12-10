@@ -56,6 +56,7 @@ constexpr UINT WM_SD_MEDIA = WM_APP + 21;
 constexpr UINT WM_SD_WORKSPACE_WHEEL = WM_APP + 5;
 constexpr UINT WM_SD_HOVER = WM_APP + 6;
 constexpr UINT WM_SD_STAGE = WM_APP + 7;
+constexpr UINT WM_SD_UNSTAGE = WM_APP + 8;
 constexpr int REFOCUS_AFTER_CLOSE_MS = 100;
 
 constexpr LPARAM FLAG_RESIZE = 1;
@@ -523,6 +524,8 @@ void beginDrag(Drag& drag, HWND hwnd, bool resize, POINT point) {
 			                        GUI_TIMEOUT_MS, &staged)
 			    != 0)
 				drag.staged = staged != 0;
+			// Too late: the window moves for real, so a stage built after this must not stay over it.
+			else PostMessageW(gui, WM_SD_UNSTAGE, reinterpret_cast<WPARAM>(hwnd), 0);
 		}
 		if (drag.staged) GetWindowRect(hwnd, &drag.requested);
 		qCDebug(logSuperDrag) << "Stage for" << hwnd << "answered" << drag.staged;
@@ -1146,6 +1149,7 @@ SuperDragManager::messageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 	case WM_SD_TILED_RESIZE: SuperDragManager::instance()->onTiledResize(); return 0;
 	case WM_SD_ENDED: SuperDragManager::instance()->onEnded(target, lParam); return 0;
 	case WM_SD_STAGE: return drag_stage::begin(target) ? 1 : 0;
+	case WM_SD_UNSTAGE: drag_stage::end(target); return 0;
 	case WM_SD_HOVER:
 		gHoverPending.store(false);
 		SuperDragManager::instance()->onHover(unpack(static_cast<uint64_t>(lParam)));

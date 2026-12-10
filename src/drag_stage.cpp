@@ -11,6 +11,7 @@
 
 #include <qloggingcategory.h>
 #include <qrect.h>
+#include <qscopeguard.h>
 
 #include "blur_layer.hpp"
 #include "blur_sources.hpp"
@@ -70,6 +71,9 @@ struct Stage {
 
 std::mutex gMutex; // NOLINT
 Stage* gStage = nullptr; // NOLINT
+// Building waits on other windows (stacking over another app's window), and the GUI thread then
+// takes sent messages: a second drag's request can arrive in the middle and must not lock again.
+bool gBuilding = false; // NOLINT
 
 // The part of the window's thumbnail that is its frame, as DWM sizes the source.
 QRect frameSource(HWND window, HTHUMBNAIL handle, const QRect& raw, const QRect& frame) {
@@ -238,8 +242,14 @@ bool build(Stage& stage) {
 } // namespace
 
 bool begin(HWND window) {
+	if (gBuilding) {
+		qCDebug(logDragStage) << "Stage for" << window << "asked while another is being built; it moves for real";
+		return false;
+	}
 	const auto started = std::chrono::steady_clock::now();
 	auto lock = std::lock_guard(gMutex);
+	gBuilding = true;
+	const auto built = qScopeGuard([] { gBuilding = false; });
 	if (gStage != nullptr) {
 		release(*gStage);
 		delete gStage;
@@ -275,6 +285,7 @@ bool staging(HWND window) {
 }
 
 void end(HWND window) {
+	if (gBuilding) return;
 	auto lock = std::lock_guard(gMutex);
 	qCDebug(logDragStage) << "End for" << window << "staging" << (gStage != nullptr ? gStage->window : nullptr);
 	if (gStage == nullptr || gStage->window != window) return;

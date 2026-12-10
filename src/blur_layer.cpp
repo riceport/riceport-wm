@@ -44,6 +44,15 @@ LRESULT CALLBACK floatProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 	return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+// Pinning is a COM call into the shell, and while it waits the thread takes other messages: done
+// from inside an update (the scene hiding), the scene's own timers would run in the middle of it.
+void pinLater(HWND hwnd) {
+	QTimer::singleShot(0, BlurLayer::instance(), [hwnd] {
+		if (IsWindow(hwnd) && !VirtualDesktops::instance()->pinWindow(hwnd, true))
+			qCDebug(logBlurLayer) << "Blur window" << hwnd << "not pinned; rebuilt on each desktop";
+	});
+}
+
 BOOL CALLBACK collectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
 	MONITORINFO info {.cbSize = sizeof(MONITORINFO)};
 	if (GetMonitorInfoW(monitor, &info)) {
@@ -275,8 +284,7 @@ void BlurLayer::update() {
 			}
 			SetPropW(layer->window(), LAYER_PROP, reinterpret_cast<HANDLE>(1));
 			ShowWindow(layer->window(), SW_SHOWNOACTIVATE);
-			if (!VirtualDesktops::instance()->pinWindow(layer->window(), true))
-				qCDebug(logBlurLayer) << "Blur layer for" << rect << "not pinned; rebuilt on each desktop";
+			pinLater(layer->window());
 			monitor.layer = std::move(layer);
 			monitor.sources = sources;
 		}
@@ -327,7 +335,7 @@ void BlurLayer::updateFloats(const QList<HWND>& floating) {
 		auto found = impl.entries.find(window);
 		if (found == impl.entries.end()) continue;
 		ShowWindow(found->second.host, SW_SHOWNOACTIVATE);
-		VirtualDesktops::instance()->pinWindow(found->second.host, true);
+		pinLater(found->second.host);
 		Floats::placeUnder(found->second, window);
 	}
 }
