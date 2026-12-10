@@ -14,9 +14,11 @@ namespace qs::windows {
 class SlideBackdrop;
 class TrackedWindow;
 
-// The blur under windows at rest, drawn by us instead of DWM: one composition window per monitor,
-// right above the wallpaper and under every window, holding the blurred wallpaper only where a
-// blurred window sits. Tiled windows never overlap, so the wallpaper is all there is behind them.
+// The blur under windows at rest, drawn by us instead of DWM. Tiled windows never overlap, so the
+// wallpaper is all there is behind them: one composition window per monitor, right above the
+// wallpaper and under every window, holds the blurred wallpaper only where a blurred tiled window
+// sits. A floating window gets its own composition window right under it, blurring the wallpaper
+// and the windows behind it.
 class BlurLayer: public QObject {
 	Q_OBJECT;
 
@@ -25,15 +27,23 @@ public:
 	~BlurLayer() override;
 	Q_DISABLE_COPY_MOVE(BlurLayer);
 
-	// Whether this layer draws the window's blur at rest (DWM then draws none).
+	// Whether the per-monitor layer draws the window's blur at rest.
 	[[nodiscard]] static bool draws(TrackedWindow* window);
+	// Whether a composition window of its own under it draws the window's blur at rest.
+	[[nodiscard]] static bool floats(TrackedWindow* window);
+	// Either of them: DWM then draws none.
+	[[nodiscard]] static bool ours(TrackedWindow* window) { return draws(window) || floats(window); }
 	[[nodiscard]] static bool isLayerWindow(HWND hwnd);
 
 	void schedule();
+	// Brings every blur up to date now and waits for it to reach the screen: for whoever hands the
+	// picture back to the real windows (the scene, before it hides).
+	void settleNow();
 
 private:
 	BlurLayer();
 	void update();
+	void updateFloats(const QList<HWND>& floating);
 
 	struct Monitor {
 		QRect rect;
@@ -41,6 +51,8 @@ private:
 		std::unique_ptr<SlideBackdrop> layer;
 	};
 	std::vector<Monitor> monitors;
+	struct Floats;
+	std::unique_ptr<Floats> floatsImpl;
 	bool pending = false;
 };
 

@@ -2560,6 +2560,7 @@ void Scene::hide() {
 	this->coveredFloats.clear();
 	if (this->host != nullptr && IsWindowVisible(this->host)) {
 		InactiveDim::instance()->comeBackNow();
+		BlurLayer::instance()->settleNow();
 		elevated::showWindow(this->host, SW_HIDE);
 	}
 	this->release();

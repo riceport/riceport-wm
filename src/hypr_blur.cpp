@@ -60,7 +60,7 @@ bool HyprBlur::wanted(TrackedWindow* window) {
 bool HyprBlur::drawnElsewhere(HWND hwnd) const {
 	if (this->elsewhere.contains(hwnd)) return true;
 	auto* tracker = WindowTracker::instance();
-	return tracker != nullptr && BlurLayer::draws(tracker->windowFor(hwnd));
+	return tracker != nullptr && BlurLayer::ours(tracker->windowFor(hwnd));
 }
 
 void HyprBlur::setDrawnElsewhere(HWND hwnd, bool elsewhere) {
@@ -105,7 +105,7 @@ void HyprBlur::sync(TrackedWindow* window) {
 	if (window == nullptr) return;
 	auto* hwnd = window->hwnd();
 	if (!IsWindow(hwnd) || (isOwnProcessWindow(hwnd) && !isShellAppWindow(hwnd))) return;
-	const auto wanted = HyprBlur::wanted(window) && !this->elsewhere.contains(hwnd) && !BlurLayer::draws(window);
+	const auto wanted = HyprBlur::wanted(window) && !this->elsewhere.contains(hwnd) && !BlurLayer::ours(window);
 	const auto marked = GetPropW(hwnd, L"qs.blur") != nullptr;
 	if (wanted == marked) return;
 	if (wanted) {
