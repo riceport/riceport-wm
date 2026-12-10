@@ -46,6 +46,8 @@ std::array<HeldKey, 256> gHeld {}; // NOLINT
 uint8_t gTapCandidate = 0;         // NOLINT
 DWORD gTapStart = 0;               // NOLINT
 uint8_t gHoldActive = 0;           // NOLINT
+// Alt+Space no bind wants: kept from the window, which would open its system menu.
+bool gSystemMenuKey = false;       // NOLINT
 
 constexpr DWORD STALE_REPEAT_MS = 1500;
 
@@ -311,6 +313,7 @@ LRESULT onKey(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, bool up
 	auto& held = gHeld.at(vk);
 
 	if (up) {
+		if (vk == VK_SPACE && std::exchange(gSystemMenuKey, false)) return 1;
 		if (!held.active) return 0;
 		held.active = false;
 		post(HookReleased, held.id, held.serial);
@@ -345,6 +348,15 @@ LRESULT onKey(const HookSnapshot& snapshot, const KBDLLHOOKSTRUCT* info, bool up
 
 		if ((mods & (ModSuper | ModAlt)) != 0) injectMask();
 		if ((mods & ModSuper) != 0) keys::noteSuperChord();
+		return 1;
+	}
+
+	// Hyprland gives an unbound Alt+Space to the app; Windows would open the window menu with it instead.
+	if (vk == VK_SPACE && mods == ModAlt) {
+		if (!std::exchange(gSystemMenuKey, true)) {
+			qCDebug(logKeyboardHook) << "Alt+Space kept from the window menu";
+			injectMask();
+		}
 		return 1;
 	}
 
@@ -479,6 +491,7 @@ void hookThreadMain() {
 	gHeld.fill({});
 	gTapCandidate = 0;
 	gHoldActive = 0;
+	gSystemMenuKey = false;
 }
 
 } // namespace
