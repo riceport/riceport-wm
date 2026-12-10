@@ -23,6 +23,7 @@
 #include <qimage.h>
 #include <qloggingcategory.h>
 #include <qset.h>
+#include <qcoreapplication.h>
 #include <qtimer.h>
 
 #include "dwindle_scene_geometry.hpp"
@@ -590,6 +591,11 @@ public:
 	[[nodiscard]] bool hasClosingTile() const;
 	void hold();
 	void hide();
+	void stopTimers() {
+		this->idle.stop();
+		this->sample.stop();
+		this->closeExpiry.stop();
+	}
 	[[nodiscard]] bool visible() const { return this->host != nullptr; }
 	[[nodiscard]] bool ownsPlacement() const {
 		return this->visible() && !this->released && !this->finishing;
@@ -2522,6 +2528,9 @@ void Scene::settle() {
 		return !IsWindow(hwnd) || !IsWindowVisible(hwnd) || !tile->target.intersects(this->work)
 		    || frame(hwnd).intersects(this->work);
 	});
+	if (this->retries == 0 || !placed)
+		qCDebug(logDwindleScene) << "Settle: placed" << placed << "arrived" << arrived << "retries" << this->retries
+		                         << "hurrying" << this->hurrying << "focused" << this->focused << "finishing" << this->finishing;
 	if ((!arrived && this->retries < ArrivalRetries)
 	    || (!placed && !this->hurrying && this->retries < ReleaseRetries)) {
 		++this->retries;
@@ -2530,6 +2539,7 @@ void Scene::settle() {
 	}
 	if (!arrived) qCDebug(logDwindleScene) << "Handing over before every window arrived";
 	if (this->focused != nullptr && !this->finishing && IsWindow(this->focused)) {
+		qCDebug(logDwindleScene) << "Holding behind focused" << this->focused << "placed" << placed;
 		constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 		if ((GetWindowLongPtrW(this->host, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
 			elevated::setWindowPos(this->host, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
@@ -2618,12 +2628,38 @@ auto& keptScenes() {
 	return *byMonitor;
 }
 
+// A scene destroyed while one of its own steps is still running (re-entered through a sent message,
+// say a drag starting, while it waits on another window) would lose its lists under that step:
+// retire it instead, timers stopped, and destroy it on the next turn of the event loop.
+std::vector<std::unique_ptr<Scene>>& graveyard() {
+	static auto* dead = new std::vector<std::unique_ptr<Scene>>();
+	return *dead;
+}
+
+void retire(std::unique_ptr<Scene> scene) {
+	if (scene == nullptr) return;
+	scene->stopTimers();
+	auto& dead = graveyard();
+	dead.push_back(std::move(scene));
+	if (dead.size() > 1) return;
+	QTimer::singleShot(0, QCoreApplication::instance(), [] {
+		auto doomed = std::move(graveyard());
+		graveyard().clear();
+	});
+}
+
 void takeBackKept(HMONITOR monitor) {
 	auto kept = keptScenes().find(monitor);
 	if (kept == keptScenes().end() || underlayDim(monitor) != nullptr) return;
 	auto scene = std::move(kept->second);
 	keptScenes().erase(kept);
-	if (scene->held()) scenes()[monitor] = std::move(scene);
+	if (!scene->held()) {
+		retire(std::move(scene));
+		return;
+	}
+	auto& slot = scenes()[monitor];
+	retire(std::move(slot));
+	slot = std::move(scene);
 }
 
 }
@@ -2681,7 +2717,10 @@ void DwindleScene::snapshotClose(HMONITOR monitor, const QRect& work, HWND windo
 	auto& scene = scenes()[monitor];
 	const auto viewport = sceneViewport(monitor, work);
 	if (scene == nullptr || scene->work != viewport || scene->dim != underlayDim(monitor))
+	{
+		retire(std::move(scene));
 		scene = std::make_unique<Scene>(viewport, underlayDim(monitor), monitor);
+	}
 	scene->snapshotClose(window);
 }
 
@@ -2760,7 +2799,10 @@ void DwindleScene::prepareClose(HMONITOR monitor, const QRect& work, HWND window
 	if (snapshot.bounds.isEmpty() || !viewport.contains(snapshot.bounds)) return;
 	auto& scene = scenes()[monitor];
 	if (scene == nullptr || scene->work != viewport || scene->dim != underlayDim(monitor))
+	{
+		retire(std::move(scene));
 		scene = std::make_unique<Scene>(viewport, underlayDim(monitor), monitor);
+	}
 	snapshot.captured = now;
 	scene->acceptCachedClose(window, std::move(snapshot));
 }
@@ -2807,7 +2849,10 @@ void DwindleScene::present(HMONITOR monitor, const QRect& work, const QList<Dwin
 	    && found->second->matches(tiles) && found->second->focusedWindow() == focused) return;
 	auto& scene = scenes()[monitor];
 	if (scene == nullptr || scene->work != viewport || scene->dim != underlayDim(monitor))
+	{
+		retire(std::move(scene));
 		scene = std::make_unique<Scene>(viewport, underlayDim(monitor), monitor);
+	}
 	if (!scene->show(tiles, work, focused, !changed && !closing)) {
 		qCDebug(logDwindleScene) << "Using immediate placement";
 		DwindleScene::dismiss(monitor);
@@ -2824,7 +2869,10 @@ void DwindleScene::cover(HMONITOR monitor, const QRect& work, const QList<Dwindl
 		return;
 	}
 	if (scene == nullptr || scene->work != viewport || scene->dim != underlayDim(monitor))
+	{
+		retire(std::move(scene));
 		scene = std::make_unique<Scene>(viewport, underlayDim(monitor), monitor);
+	}
 	if (!scene->show(tiles, work, scene->focusedWindow())) {
 		qCDebug(logDwindleScene) << "Could not cover" << tiles.size() << "tiles";
 		DwindleScene::dismiss(monitor);
@@ -2842,6 +2890,7 @@ void DwindleScene::dismiss(HMONITOR monitor) {
 		found->second->finish(true);
 		return;
 	}
+	retire(std::move(found->second));
 	scenes().erase(found);
 }
 
@@ -2927,13 +2976,17 @@ bool DwindleScene::animating() {
 void DwindleScene::setDuringDrag(bool during) { sceneDuringDrag() = during; }
 
 void DwindleScene::dismissAll() {
+	for (auto& [monitor, scene]: scenes()) retire(std::move(scene));
+	for (auto& [monitor, scene]: keptScenes()) retire(std::move(scene));
 	scenes().clear();
 	keptScenes().clear();
 }
 
 void DwindleScene::dismissFor(HWND window) {
-	std::erase_if(scenes(), [window](const auto& entry) {
-		return entry.second == nullptr || !entry.second->held() || entry.second->focusedWindow() == window;
+	std::erase_if(scenes(), [window](auto& entry) {
+		const auto gone = entry.second == nullptr || !entry.second->held() || entry.second->focusedWindow() == window;
+		if (gone) retire(std::move(entry.second));
+		return gone;
 	});
 }
 
@@ -2943,8 +2996,12 @@ void DwindleScene::drop(HMONITOR monitor) {
 	auto scene = std::move(found->second);
 	scenes().erase(found);
 	if (scene != nullptr && scene->held() && scene->dim == nullptr) {
-		keptScenes()[monitor] = std::move(scene);
+		auto& slot = keptScenes()[monitor];
+		retire(std::move(slot));
+		slot = std::move(scene);
+		return;
 	}
+	retire(std::move(scene));
 }
 
 }
