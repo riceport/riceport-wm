@@ -287,9 +287,15 @@ bool BlurLayer::draws(TrackedWindow* window) {
 }
 
 bool BlurLayer::floats(TrackedWindow* window) {
-	if (window == nullptr || !HyprBlur::wanted(window) || Scratchpad::holds(window)) return false;
+	if (window == nullptr || !HyprBlur::wanted(window)) return false;
+	// In a special workspace the tiled ones too: what lies behind them is not only the wallpaper.
+	if (Scratchpad::holds(window)) return Scratchpad::blursItself(window) && Scratchpad::instance()->resting();
 	auto* tiling = TilingManager::instance();
 	return tiling != nullptr && !tiling->isTiled(window);
+}
+
+bool BlurLayer::ours(TrackedWindow* window) {
+	return draws(window) || floats(window) || (window != nullptr && HyprBlur::wanted(window) && Scratchpad::blursItself(window));
 }
 
 HWND BlurLayer::floatBlurWindow(HWND window) const {
@@ -416,7 +422,7 @@ void BlurLayer::updateFloats(const QList<HWND>& floating) {
 			impl.resize(*entry, frame);
 			entry->behind.clear();
 		}
-		const auto sources = blur::behind(window, {entry->host}, frame);
+		const auto sources = blur::behind(window, QList<HWND> {entry->host} + Scratchpad::instance()->coveredBy(window), frame);
 		if (sources != entry->behind) impl.fill(*entry, sources);
 		Floats::placeUnder(*entry, window);
 		if (fresh) freshWindows.push_back(window);
@@ -432,9 +438,13 @@ void BlurLayer::updateFloats(const QList<HWND>& floating) {
 	}
 }
 
-void BlurLayer::settleNow() {
+void BlurLayer::updateNow() {
 	this->pending = false;
 	this->update();
+}
+
+void BlurLayer::settleNow() {
+	this->updateNow();
 	DwmFlush();
 }
 

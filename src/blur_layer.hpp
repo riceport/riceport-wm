@@ -33,7 +33,7 @@ public:
 	// Whether a composition window of its own under it draws the window's blur at rest.
 	[[nodiscard]] static bool floats(TrackedWindow* window);
 	// Either of them: DWM then draws none.
-	[[nodiscard]] static bool ours(TrackedWindow* window) { return draws(window) || floats(window); }
+	[[nodiscard]] static bool ours(TrackedWindow* window);
 	[[nodiscard]] static bool isLayerWindow(HWND hwnd);
 	// The composition window drawing a floating window's blur, if it has one.
 	[[nodiscard]] HWND floatBlurWindow(HWND window) const;
@@ -45,6 +45,8 @@ public:
 	// Brings every blur up to date now and waits for it to reach the screen: for whoever hands the
 	// picture back to the real windows (the scene, before it hides).
 	void settleNow();
+	// The same without waiting.
+	void updateNow();
 
 private:
 	BlurLayer();

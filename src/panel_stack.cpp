@@ -1,4 +1,5 @@
 #include "panel_stack.hpp"
+#include "blur_sources.hpp"
 
 #include <algorithm>
 #include <cwchar>
@@ -513,6 +514,16 @@ bool PanelStack::applyLayers(const QList<HWND>& chain) {
 	}
 	auto* top = this->layerAnchor([&chain](HWND hwnd) { return chain.contains(hwnd); });
 	auto moves = planLayers(currentOrder(), idOf(top), ids);
+	// An app takes a while to move; a blur window of ours does not, and would land over the window it belongs
+	// under. It goes first to where the window is sent, and the window then lands right over it.
+	for (qsizetype i = 0; i + 1 < moves.size(); ++i) {
+		auto& window = moves[i];
+		auto& under = moves[i + 1];
+		if (under.after != window.id || GetPropW(windowOf(under.id), blur::OWNER_PROP) != windowOf(window.id)) continue;
+		under.after = window.after;
+		std::swap(window, under);
+		++i;
+	}
 
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
 	for (const auto& move: moves) {

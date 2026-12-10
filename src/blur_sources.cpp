@@ -4,6 +4,7 @@
 #include "thumbnail_alpha.hpp"
 #include "util.hpp"
 #include "panel_stack.hpp"
+#include "scratchpad.hpp"
 
 namespace qs::windows::blur {
 
@@ -58,12 +59,14 @@ QList<Behind> behind(HWND window, const QList<HWND>& skip, const QRect& area, bo
 	QList<Behind> found;
 	const auto monitor = monitorOf(window);
 	auto* shell = GetShellWindow();
+	// The special's dim darkens what is under it: it belongs in the picture.
+	auto* dim = Scratchpad::instance()->dimWindow();
 	for (auto* hwnd = GetWindow(window, GW_HWNDNEXT); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
 		if (skip.contains(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || cloaked(hwnd)) continue;
 		if (GetPropW(hwnd, OWNER_PROP) == window) continue;
 		const auto rect = windowRect(hwnd);
 		if (!rect.intersects(area)) continue;
-		if (hwnd != shell && !everything) {
+		if (hwnd != shell && hwnd != dim && !everything) {
 			DWORD pid = 0;
 			GetWindowThreadProcessId(hwnd, &pid);
 			const auto wallpaper = rect.contains(monitor) && PanelStack::instance()->isWallpaper(hwnd);

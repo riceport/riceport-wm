@@ -13,6 +13,7 @@
 #include <qt_windows.h>
 #include <qtypes.h>
 
+#include "blur_sources.hpp"
 #include "dwindle_scene_geometry.hpp"
 #include "inactive_dim.hpp"
 
@@ -38,6 +39,8 @@ public:
 		bool seesWindows = false;
 		DimLevel alpha {.from = 1, .to = 1};
 		std::optional<DimLevel> dim;
+		// How dark a sheet over what its blur sees is when the motion's alpha is whole: the special's dim.
+		double veil = 0;
 	};
 	struct Motion {
 		qsizetype desktop = -1;
@@ -71,6 +74,9 @@ public:
 	[[nodiscard]] bool attached() const;
 	[[nodiscard]] bool showing() const;
 
+	// What stays still behind everything that moves, for the live blurs made from now on: these windows, bottom
+	// first, down to the wallpaper. Empty: the wallpaper alone.
+	void setBackdrop(const QList<blur::Behind>& windows);
 	// `windows` go bottom first. Everything reaches the screen in one commit. False: nothing changed on screen.
 	bool show(const std::vector<Window>& windows, const std::vector<Motion>& motions);
 	void clear();

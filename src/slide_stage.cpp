@@ -200,6 +200,8 @@ struct SlideStage::Impl {
 		ComPtr<IDCompositionVisual2> under;
 		ComPtr<IDCompositionVisual2> wallpaper;
 		ComPtr<IDCompositionGaussianBlurEffect> blur;
+		ComPtr<IDCompositionVisual2> veil;
+		ComPtr<IDCompositionEffectGroup> veilFade;
 		std::vector<blur::Copy> underCopies;
 		QList<QPair<HWND, QRect>> behind;
 		ComPtr<IDCompositionVisual2> faded;
@@ -226,6 +228,7 @@ struct SlideStage::Impl {
 	ComPtr<IDCompositionSurface> black;
 	QRect monitor;
 	QList<HWND> sources;
+	QList<blur::Behind> backdrop;
 	std::map<Key, Entry> entries;
 	std::map<qsizetype, Desktop> desktops;
 	std::unique_ptr<BlurredWallpaper> wallpaper;
@@ -357,9 +360,28 @@ struct SlideStage::Impl {
 		    && InactiveDim::applyLevel(this->plain.Get(), entry.shadeFade.Get(), *entry.window.dim);
 	}
 
+	bool addVeil(Entry& entry) const {
+		if (entry.window.veil <= 0) return true;
+		D2D_MATRIX_3X2_F cover {};
+		cover._11 = static_cast<float>(this->monitor.width());
+		cover._22 = static_cast<float>(this->monitor.height());
+		return SUCCEEDED(this->device->CreateVisual(entry.veil.GetAddressOf()))
+		    && SUCCEEDED(this->device->CreateEffectGroup(entry.veilFade.GetAddressOf()))
+		    && SUCCEEDED(entry.veil->SetContent(this->black.Get())) && SUCCEEDED(entry.veil->SetTransform(cover))
+		    && SUCCEEDED(entry.veil->SetEffect(entry.veilFade.Get()))
+		    && SUCCEEDED(entry.wallpaper->AddVisual(entry.veil.Get(), FALSE, nullptr));
+	}
+
+	void setVeil(const Entry& entry, const Motion& motion) const {
+		if (entry.veilFade == nullptr) return;
+		const auto fade = this->follow(motion, entry.window.veil * motion.alphaFrom, entry.window.veil * motion.alphaTo);
+		if (fade != nullptr) entry.veilFade->SetOpacity(fade.Get());
+		else entry.veilFade->SetOpacity(static_cast<float>(entry.window.veil * motion.alphaTo));
+	}
+
 	bool setUnder(Entry& entry, const QList<QPair<HWND, QRect>>& behind, const std::vector<Window>& windows, bool& renewed) {
 		const auto& window = entry.window;
-		auto* picture = behind.isEmpty() ? this->wallpaper->picture() : nullptr;
+		auto* picture = behind.isEmpty() && this->backdrop.isEmpty() ? this->wallpaper->picture() : nullptr;
 		// Once on screen it keeps the kind of blur it began with: both look the same, the change might not.
 		if (entry.under != nullptr && behind.isEmpty() && entry.behind.isEmpty()) return true;
 		if (entry.under != nullptr && entry.behind == behind) return true;
@@ -369,6 +391,8 @@ struct SlideStage::Impl {
 			entry.under.Reset();
 			entry.wallpaper.Reset();
 			entry.blur.Reset();
+			entry.veil.Reset();
+			entry.veilFade.Reset();
 		}
 		entry.behind = behind;
 		if (!window.blurred) return true;
@@ -384,10 +408,11 @@ struct SlideStage::Impl {
 			    || FAILED(entry.blur->SetStandardDeviation(blur::DEVIATION)) || FAILED(entry.blur->SetBorderMode(D2D1_BORDER_MODE_HARD))
 			    || FAILED(entry.under->SetEffect(entry.blur.Get())))
 				return false;
-			QList<blur::Behind> wallpapers;
-			for (auto* source: this->sources) wallpapers.append({.hwnd = source, .rect = blur::windowRect(source)});
-			blur::addCopies(this->host, this->device.Get(), entry.wallpaper.Get(), wallpapers, this->monitor.topLeft(), entry.underCopies);
-			if (entry.underCopies.empty()) return false;
+			auto still = this->backdrop;
+			if (still.isEmpty())
+				for (auto* source: this->sources) still.append({.hwnd = source, .rect = blur::windowRect(source)});
+			blur::addCopies(this->host, this->device.Get(), entry.wallpaper.Get(), still, this->monitor.topLeft(), entry.underCopies);
+			if (entry.underCopies.empty() || !this->addVeil(entry)) return false;
 			for (const auto& [hwnd, rect]: behind) {
 				const auto found = std::ranges::find_if(windows, [hwnd](const Window& other) { return other.source == hwnd; });
 				const auto raw = blur::windowRect(hwnd);
@@ -551,8 +576,10 @@ bool SlideStage::show(const std::vector<Window>& windows, const std::vector<Moti
 		auto renewed = false;
 		fine = fine && impl.setUnder(entry, behind, windows, renewed);
 		if (fresh || before.dim != window.dim || before.rect != window.rect) fine = fine && impl.setShade(entry);
-		if (entry.wallpaper != nullptr && (renewed || turned.contains(window.desktop)))
+		if (entry.wallpaper != nullptr && (renewed || turned.contains(window.desktop))) {
 			Impl::place(entry.wallpaper.Get(), desktop.away.Get(), -desktop.motion.to, desktop.awayY.Get(), -desktop.motion.toY);
+			impl.setVeil(entry, desktop.motion);
+		}
 		order[window.desktop].append(window.source);
 	}
 	for (auto& [index, desktop]: impl.desktops) {
@@ -572,6 +599,10 @@ bool SlideStage::show(const std::vector<Window>& windows, const std::vector<Moti
 	qCInfo(logSlideStage) << "Stage:" << impl.desktops.size() << "desktops" << impl.entries.size() << "windows," << added << "new,"
 	                      << live << "with live blur, in" << static_cast<double>(timer.nsecsElapsed()) / 1e6 << "ms";
 	return committed;
+}
+
+void SlideStage::setBackdrop(const QList<blur::Behind>& windows) {
+	if (this->impl != nullptr) this->impl->backdrop = windows;
 }
 
 void SlideStage::clear() {

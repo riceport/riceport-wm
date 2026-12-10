@@ -15,6 +15,7 @@
 #include <qscreen.h>
 #include <qtypes.h>
 
+#include "blur_layer.hpp"
 #include "blur_sources.hpp"
 #include "desktop_slide.hpp"
 #include "thumbnail_alpha.hpp"
@@ -182,6 +183,25 @@ QPointer<Scratchpad> SCRATCHPAD; // NOLINT
 Scratchpad* Scratchpad::instance() {
 	if (SCRATCHPAD.isNull()) SCRATCHPAD = new Scratchpad(QCoreApplication::instance());
 	return SCRATCHPAD.data();
+}
+
+bool Scratchpad::blursItself(const TrackedWindow* window) {
+	return SlideStage::wanted() && Scratchpad::holds(window)
+	    && !hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool();
+}
+
+QList<HWND> Scratchpad::coveredBy(HWND window) const {
+	QList<HWND> covered;
+	auto* tiling = TilingManager::active();
+	if (!this->containsWindow(window) || tiling == nullptr) return covered;
+	auto* covering = tiling->specialCoveringWindow();
+	if (covering == nullptr || covering->hwnd() != window) return covered;
+	for (const auto& entry: this->entries) {
+		if (entry.hwnd == window) continue;
+		covered.append(entry.hwnd);
+		if (auto* blur = BlurLayer::instance()->floatBlurWindow(entry.hwnd)) covered.append(blur);
+	}
+	return covered;
 }
 
 void Scratchpad::raiseWindow(HWND /*hwnd*/) { Scratchpad::instance()->order(); }
@@ -592,6 +612,11 @@ QList<HWND> Scratchpad::layerChain() const {
 		auto held = DwindleScene::holdsSpecial() && windows.contains(covering);
 		windows.insert(held ? windows.indexOf(covering) + 1 : 0, host);
 	}
+	// Each blur goes wherever its window does.
+	for (auto i = windows.size() - 1; i >= 0; i--) {
+		auto* blur = BlurLayer::instance()->floatBlurWindow(windows[i]);
+		if (blur != nullptr && this->containsWindow(windows[i])) windows.insert(i + 1, blur);
+	}
 	if (this->cover != nullptr) windows.prepend(this->cover);
 	if (this->xrayPatch.ready() && IsWindowVisible(this->xrayPatch.window())) windows.append(this->xrayPatch.window());
 	if (this->dim != nullptr && IsWindowVisible(this->dim)) windows.append(this->dim);
@@ -680,6 +705,7 @@ void Scratchpad::order() {
 		this->orderRetries = 0;
 		return;
 	}
+	BlurLayer::instance()->schedule();
 	if (this->orderRetries++ < ORDER_RETRIES) this->orderTimer.start();
 	else this->orderRetries = 0;
 }
@@ -812,6 +838,11 @@ void Scratchpad::slide(bool in) {
 		} else {
 			this->openCover(false);
 			if (this->cover != nullptr) elevated::showWindow(this->cover, SW_SHOWNOACTIVATE);
+			if (this->coverStaged.load()) {
+				// The stage is on screen before the windows under it lose their blur and go.
+				DwmFlush();
+				BlurLayer::instance()->updateNow();
+			}
 			this->jumpReal(this->slideDistance());
 			DwmFlush();
 		}
@@ -977,12 +1008,24 @@ bool Scratchpad::openStage(bool show) {
 		auto lock = std::lock_guard(this->slideMutex);
 		patched = this->xrayBlurred;
 	}
+	QList<HWND> own {this->dim, this->stageHost.window()};
+	for (const auto& entry: this->entries) {
+		own.append(entry.hwnd);
+		if (auto* blur = BlurLayer::instance()->floatBlurWindow(entry.hwnd)) own.append(blur);
+	}
+	// Everything under the special, from its topmost window down. With xray, the wallpaper alone.
+	const auto sliding = this->coverWindows(show);
+	const auto behind = this->stageStill || sliding.isEmpty() ? QList<blur::Behind> {} : blur::behind(sliding.last().hwnd, own, monitor);
+	this->stage.setBackdrop(behind);
 	std::vector<SlideStage::Window> windows;
-	for (const auto& window: this->coverWindows(show)) {
+	for (const auto& window: sliding) {
 		SlideStage::Window entry {.source = window.hwnd, .desktop = serial, .rect = window.frame.translated(-this->stageMonitor.topLeft())};
 		entry.radius = window.frame.contains(monitor) ? 0.0f : DwindleScene::cornerRadius(window.hwnd);
-		entry.blurred = patched.contains(window.hwnd);
 		auto* tracked = tracker->windowFor(window.hwnd);
+		const auto itself = HyprBlur::wanted(tracked) && Scratchpad::blursItself(tracked);
+		entry.blurred = itself || patched.contains(window.hwnd);
+		entry.seesWindows = itself;
+		if (itself) entry.veil = specialDimAlpha() / 255.0;
 		auto opacity = DecorationManager::opacityOf(window.hwnd);
 		if (show && tracked != nullptr && DecorationManager::instance()->fadesOpacity(window.hwnd)) {
 			// The focus comes with it: its opacity goes there on the way.
@@ -1201,6 +1244,11 @@ void Scratchpad::onSlideDone() {
 	}
 	// The blur at rest is there before the stage, with its own, goes.
 	if (this->coverStaged.load() && this->xrayPatch.ready()) this->placeXrayBlurs();
+	if (this->coverStaged.load() && !this->stageStill) {
+		this->landing = true;
+		BlurLayer::instance()->settleNow();
+		this->landing = false;
+	}
 	this->closeCover();
 	this->handle(ScratchpadEvent::Settled);
 	InactiveDim::instance()->comeBack();
@@ -1320,6 +1368,8 @@ void Scratchpad::closeCover() {
 }
 
 void Scratchpad::finishHide() {
+	// Their blur goes before the windows do.
+	if (SlideStage::wanted()) BlurLayer::instance()->updateNow();
 	this->hideXrayPatch();
 	this->slideGeneration++;
 	this->rememberFloating();

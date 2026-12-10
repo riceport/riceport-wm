@@ -48,6 +48,13 @@ public:
 	[[nodiscard]] HMONITOR monitor() const { return this->mMonitor; }
 	[[nodiscard]] HWND dimWindow() const { return this->dim; }
 	[[nodiscard]] int dimLevel() const { return this->dimAlpha; }
+	// Whether the blur behind this special window is ours, at rest and sliding: a composition window under
+	// it and the stage. Not with xray, where the patch draws it.
+	[[nodiscard]] static bool blursItself(const TrackedWindow* window);
+	// Whether the special's windows are in their place, not a copy of them on its way.
+	[[nodiscard]] bool resting() const { return this->phase == ScratchpadPhase::Shown || this->landing; }
+	// The other windows of the special while `window` covers them all; empty otherwise.
+	[[nodiscard]] QList<HWND> coveredBy(HWND window) const;
 	[[nodiscard]] bool contains(const TrackedWindow* window) const;
 	[[nodiscard]] bool containsWindow(HWND hwnd) const;
 	[[nodiscard]] static bool holds(const TrackedWindow* window);
@@ -203,6 +210,8 @@ private:
 	bool slideDoneSent = false;
 	int slideGeneration = 0;
 	int realOffset = 0;
+	// The real windows are back in their place, still under the stage.
+	bool landing = false;
 	std::chrono::steady_clock::time_point slideStart;
 	QPointF slideFrom;
 	QPointF slideTo;
