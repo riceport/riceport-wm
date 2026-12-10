@@ -10,6 +10,8 @@ QString linuxClassFor(const QString& exePath, const QString& appId) {
 	    {QStringLiteral("spotify"), QStringLiteral("Spotify")},
 	    {QStringLiteral("code"), QStringLiteral("Code")},
 	    {QStringLiteral("whatsapp.root"), QStringLiteral("whatsapp")},
+	    // The shell's own windows, such as a dot's settings.
+	    {QStringLiteral("qs"), QStringLiteral("org.quickshell")},
 	};
 	if (exePath.isEmpty()) return appId;
 	const auto name = QFileInfo(exePath).completeBaseName().toLower();

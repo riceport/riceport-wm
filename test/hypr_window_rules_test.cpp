@@ -123,6 +123,7 @@ private slots:
 		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/Spotify.exe"), QStringLiteral("Spotify")), QStringLiteral("Spotify"));
 		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/WhatsApp.Root.exe"), QStringLiteral("5319275A.WhatsAppDesktop!App")), QStringLiteral("whatsapp"));
 		QCOMPARE(linuxClassFor(QString(), QStringLiteral("some.app")), QStringLiteral("some.app"));
+		QCOMPARE(linuxClassFor(QStringLiteral("C:/x/app/qs.EXE"), QStringLiteral("qs")), QStringLiteral("org.quickshell"));
 	}
 	static void standInsMatchTheDotsClasses() {
 		const QList<HyprWindowRule> rules {

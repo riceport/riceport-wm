@@ -1463,6 +1463,10 @@ void TilingManager::manage(TrackedWindow* window) {
 	m.elevated = isMoreElevated(window->hwnd());
 	m.appFullscreen = framelessCover(window->hwnd());
 
+	// The dot's rules decide how a window opens, once; after that it is the user's to toggle, as in Hyprland.
+	if (hyprRuleEnabled(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("float")))) m.override = Override::Float;
+	else if (hyprRuleEnabled(LuaConfig::instance()->ruleEffectFor(window, QStringLiteral("tile")))) m.override = Override::Tile;
+
 	if (m.elevated) {
 		qCDebug(logTiling) << "Window" << window->addressHex() << window->appId()
 		                   << "belongs to a more privileged process; it floats.";
