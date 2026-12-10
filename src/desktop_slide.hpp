@@ -21,6 +21,7 @@
 #include "hypr_animations.hpp"
 #include "inactive_dim.hpp"
 #include "slide_backdrop.hpp"
+#include "slide_stage.hpp"
 
 namespace qs::windows {
 
@@ -62,6 +63,8 @@ private:
 		QRect rect;
 		qsizetype desktop = -1;
 		HWND window = nullptr;
+		// The still picture drawn instead of a dialog.
+		HWND still = nullptr;
 		QRect visible;
 		QRect source;
 		bool fullscreen = false;
@@ -115,6 +118,10 @@ private:
 	[[nodiscard]] bool motionsDone(std::chrono::steady_clock::time_point now) const;
 	[[nodiscard]] double slideSpent(double elapsed) const;
 	void layoutThumbs(double camera);
+	// Hands the slide to the stage, or brings it up to date there. False: the thumbnails draw it.
+	bool syncStage(bool beginNow = false);
+	// Back to the thumbnails in the middle of a slide.
+	void leaveStage();
 	void previewFocus(qsizetype to);
 	void onSettled();
 	void onCommit();
@@ -127,6 +134,9 @@ private:
 	HWND liveOverlay = nullptr;
 	// The wallpaper, right under the cover; while it exists the cover only holds the windows.
 	SlideBackdrop slideBackdrop;
+	// Draws the windows in the backdrop instead of the cover when it can; after the backdrop, to go first.
+	SlideStage stage;
+	std::atomic<bool> staged = false;
 	QRect liveMonitor;
 	QList<HWND> liveBackdropSources;
 	QHash<HWND, HTHUMBNAIL> liveThumbnails;

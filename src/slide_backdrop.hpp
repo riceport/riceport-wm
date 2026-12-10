@@ -2,6 +2,9 @@
 
 #include <vector>
 
+#include <d3d11.h>
+#include <dcomp.h>
+
 #include <qlist.h>
 #include <qrect.h>
 #include <qt_windows.h>
@@ -38,6 +41,11 @@ public:
 		float opacity = 1.0f;
 	};
 	void setBlurs(const std::vector<Blur>& blurs);
+
+	// For whoever draws in the same window, over the wallpaper. Null until `create` worked.
+	[[nodiscard]] IDCompositionDesktopDevice* device() const;
+	[[nodiscard]] IDCompositionVisual2* root() const;
+	[[nodiscard]] ID3D11Device* d3d() const;
 
 private:
 	struct Impl;

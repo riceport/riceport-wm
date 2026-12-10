@@ -1,0 +1,75 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include <d3d11.h>
+#include <dcomp.h>
+
+#include <qlist.h>
+#include <qrect.h>
+#include <qt_windows.h>
+#include <qtypes.h>
+
+#include "dwindle_scene_geometry.hpp"
+#include "inactive_dim.hpp"
+
+namespace qs::windows {
+
+// The sliding desktops inside the slide's wallpaper window: one container per desktop, moved by DWM
+// itself with an animation, instead of one thumbnail placed by us per window and frame. Each window's
+// blur lies inside its desktop and moves the opposite way, so the wallpaper in it stays put.
+// Main thread only. Switched on with RICEPORT_SLIDE_STAGE=1.
+class SlideStage {
+public:
+	struct Window {
+		// The window copied, or the still picture standing in for it.
+		HWND source = nullptr;
+		qsizetype desktop = -1;
+		// Where it shows on its desktop, in the monitor's coordinates.
+		QRect rect;
+		// The part of the source shown; empty: its visible frame.
+		QRect region;
+		float radius = 0;
+		bool blurred = false;
+		// Blurs the windows under it as well as the wallpaper.
+		bool seesWindows = false;
+		DimLevel alpha {.from = 1, .to = 1};
+		std::optional<DimLevel> dim;
+	};
+	struct Motion {
+		qsizetype desktop = -1;
+		double from = 0;
+		double to = 0;
+		// QueryPerformanceCounter.
+		qint64 start = 0;
+		double seconds = 0;
+		dwindle::Curve curve;
+		bool operator==(const Motion&) const = default;
+	};
+
+	SlideStage();
+	~SlideStage();
+	SlideStage(const SlideStage&) = delete;
+	SlideStage& operator=(const SlideStage&) = delete;
+
+	[[nodiscard]] static bool wanted();
+
+	// Draws inside `host`, over what `root` already holds. `sources` are the wallpaper windows, bottom first.
+	bool attach(HWND host, IDCompositionDesktopDevice* device, IDCompositionVisual2* root, ID3D11Device* d3d,
+	            const QRect& monitor, const QList<HWND>& sources);
+	void detach();
+	[[nodiscard]] bool attached() const;
+	[[nodiscard]] bool showing() const;
+
+	// `windows` go bottom first. Everything reaches the screen in one commit. False: nothing changed on screen.
+	bool show(const std::vector<Window>& windows, const std::vector<Motion>& motions);
+	void clear();
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl;
+};
+
+} // namespace qs::windows

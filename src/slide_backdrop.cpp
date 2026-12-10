@@ -60,6 +60,7 @@ HRESULT createThumbnail(HWND host, HWND source, IDCompositionDesktopDevice* devi
 } // namespace
 
 struct SlideBackdrop::Impl {
+	ComPtr<ID3D11Device> d3d;
 	ComPtr<IDCompositionDesktopDevice> device;
 	ComPtr<IDCompositionTarget> target;
 	ComPtr<IDCompositionVisual2> root;
@@ -183,7 +184,7 @@ bool SlideBackdrop::create(const QRect& monitor, const QList<HWND>& sources, boo
 	auto& impl = *this->impl;
 	impl.monitor = monitor;
 	impl.sources = sources;
-	ComPtr<ID3D11Device> d3d;
+	auto& d3d = impl.d3d;
 	ComPtr<IDXGIDevice> dxgi;
 	auto made = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
 	                                        nullptr, 0, D3D11_SDK_VERSION, d3d.GetAddressOf(), nullptr, nullptr))
@@ -278,6 +279,10 @@ void SlideBackdrop::setBlurs(const std::vector<Blur>& blurs) {
 	}
 	if (changed) impl.device->Commit();
 }
+
+IDCompositionDesktopDevice* SlideBackdrop::device() const { return this->impl == nullptr ? nullptr : this->impl->device.Get(); }
+IDCompositionVisual2* SlideBackdrop::root() const { return this->impl == nullptr ? nullptr : this->impl->root.Get(); }
+ID3D11Device* SlideBackdrop::d3d() const { return this->impl == nullptr ? nullptr : this->impl->d3d.Get(); }
 
 void SlideBackdrop::hide() const {
 	if (this->host != nullptr) ShowWindow(this->host, SW_HIDE);

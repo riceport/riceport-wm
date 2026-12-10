@@ -132,6 +132,7 @@ if (WIN32)
         src/hypr_options.cpp
         src/hypr_blur.cpp
         src/slide_backdrop.cpp
+        src/slide_stage.cpp
         src/black_box.cpp
         src/blur_layer.cpp
         src/blur_sources.cpp
@@ -161,7 +162,7 @@ if (WIN32)
     )
     target_link_libraries(riceport-window-manager
         PUBLIC Riceport::WindowPlatform Riceport::Runtime
-        PRIVATE riceport-lua user32 hid shell32 dwmapi dcomp d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys windowsapp
+        PRIVATE riceport-lua user32 hid shell32 dwmapi dcomp d2d1 dxguid d3d11 dxgi gdi32 advapi32 ole32 oleaut32 uuid pdh propsys windowsapp
     )
 endif()
 

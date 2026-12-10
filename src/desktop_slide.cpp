@@ -374,6 +374,7 @@ void DesktopSlide::swipeUpdate(double offset) {
 		this->motions.clear();
 		this->manualCamera = this->bases.value(from) + std::clamp(offset, -1.0, 1.0) * this->travel;
 	}
+	this->leaveStage();
 	this->retarget(to);
 }
 
@@ -488,7 +489,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->addSpecial();
 
 	this->carryPanels();
-	this->layoutThumbs(0);
+	if (!this->syncStage(true)) this->layoutThumbs(0);
 	this->layoutSpecial();
 	// Both at once. With the cover alone for a frame, the copy of a translucent window lies over the real one
 	// and looks darker; with the backdrop alone, the wallpaper covers everything.
@@ -606,6 +607,7 @@ void DesktopSlide::retarget(qsizetype to) {
 	}
 	this->setClickThrough(false);
 	this->settleRetries = 0;
+	if (this->staged.load() && !this->syncStage()) this->leaveStage();
 }
 
 bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& windows) {
@@ -622,6 +624,9 @@ bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& w
 	this->liveWarmPending = true;
 	if (!this->slideBackdrop.create(monitor, backdrops))
 		for (auto* source: backdrops) addBackdrop(this->liveOverlay, source, monitor);
+	if (SlideStage::wanted() && this->slideBackdrop.ready())
+		this->stage.attach(this->slideBackdrop.window(), this->slideBackdrop.device(), this->slideBackdrop.root(),
+		                   this->slideBackdrop.d3d(), monitor, backdrops);
 	return true;
 }
 
@@ -667,6 +672,8 @@ void DesktopSlide::warmLiveThumbs() {
 void DesktopSlide::clearLiveOverlay() {
 	if (this->liveOverlay != nullptr) DestroyWindow(this->liveOverlay);
 	this->liveOverlay = nullptr;
+	this->staged.store(false);
+	this->stage.detach();
 	this->slideBackdrop.destroy();
 	this->liveMonitor = {};
 	this->liveBackdropSources.clear();
@@ -803,7 +810,7 @@ void DesktopSlide::addDialogs(qsizetype desktop, QList<Thumb>& added) {
 		props.opacity = thumbnailOpacity(iter.key(), layeredAlpha(iter.key()) / 255.0, 0);
 		props.fVisible = FALSE;
 		DwmUpdateThumbnailProperties(thumbnail, &props);
-		added.append({.thumbnail = thumbnail, .rect = clipped, .desktop = desktop, .source = source});
+		added.append({.thumbnail = thumbnail, .rect = clipped, .desktop = desktop, .still = iter->host, .source = source});
 	}
 }
 
@@ -1014,7 +1021,7 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		).count();
 		auto progress = this->slideSpent(elapsed);
 		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
-		this->layoutThumbs(this->manual ? this->manualCamera : camera);
+		if (!this->staged.load()) this->layoutThumbs(this->manual ? this->manualCamera : camera);
 	}
 	for (const auto& thumb: std::as_const(previousThumbs)) this->releaseThumb(thumb);
 	for (const auto& thumb: std::as_const(retired)) this->releaseThumb(thumb);
@@ -1026,6 +1033,7 @@ void DesktopSlide::refreshDestination() {
 	if (this->target != VirtualDesktops::instance()->currentIndex()) return;
 
 	this->addLiveDesktop(this->target, true);
+	if (this->staged.load() && !this->syncStage()) this->leaveStage();
 	qCDebug(logSlide) << "Refreshed desktop slide after destination layout" << this->target;
 }
 
@@ -1193,6 +1201,85 @@ void DesktopSlide::layoutThumbs(double camera) {
 	}
 }
 
+bool DesktopSlide::syncStage(bool beginNow) {
+	if (!SlideStage::wanted() || !this->stage.attached()) return false;
+	auto* tracker = WindowTracker::instance();
+	auto* tiling = TilingManager::active();
+	if (tracker == nullptr) return false;
+
+	std::vector<SlideStage::Window> windows;
+	std::vector<SlideStage::Motion> motions;
+	{
+		auto lock = std::lock_guard(this->mutex);
+		// The touchpad swipe, fullscreen windows and the special workspace still go the old way.
+		if (this->manual || !this->perDesktop || this->panelsCarried || !this->specialThumbs.isEmpty()) return false;
+		for (const auto& thumb: std::as_const(this->thumbs))
+			if (thumb.desktop >= 0 && (thumb.fullscreen || (thumb.window != nullptr && GetPropW(thumb.window, L"qs.blur") != nullptr)))
+				return false;
+
+		// steady_clock counts in nanoseconds what QueryPerformanceCounter counts in its own unit.
+		LARGE_INTEGER frequency {};
+		QueryPerformanceFrequency(&frequency);
+		const auto now = std::chrono::steady_clock::now();
+		for (auto it = this->motions.begin(); it != this->motions.end(); ++it) {
+			if (beginNow) it->start = now;
+			const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(it->start.time_since_epoch()).count();
+			const auto ticks = (ns / 1000000000) * frequency.QuadPart + (ns % 1000000000) * frequency.QuadPart / 1000000000;
+			const auto p1 = it->curve.p1();
+			const auto p2 = it->curve.p2();
+			motions.push_back({.desktop = it.key(), .from = it->from, .to = it->to, .start = ticks, .seconds = it->ms / 1000.0,
+			                   .curve = {.x1 = p1.x(), .y1 = p1.y(), .x2 = p2.x(), .y2 = p2.y()}});
+		}
+
+		const auto xray = HyprBlur::options().value(QStringLiteral("xray")).toBool();
+		for (const auto& thumb: std::as_const(this->thumbs)) {
+			if (thumb.desktop < 0 || thumb.shaded != nullptr) continue;
+			auto* source = thumb.window != nullptr ? thumb.window : thumb.still;
+			if (source == nullptr) continue;
+			SlideStage::Window window {.source = source, .desktop = thumb.desktop, .rect = thumb.rect};
+			if (thumb.window != nullptr) {
+				auto* tracked = tracker->windowFor(thumb.window);
+				RECT box {};
+				const auto kind = GetWindowRgnBox(thumb.window, &box);
+				if (kind == SIMPLEREGION || kind == COMPLEXREGION)
+					window.region = QRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+				window.radius = DwindleScene::cornerRadius(thumb.window);
+				window.blurred = HyprBlur::instance()->drawnElsewhere(thumb.window);
+				window.seesWindows = window.blurred && !xray && tracked != nullptr && tiling != nullptr && !tiling->isTiled(tracked);
+				if (thumb.fadesAlpha) window.alpha = thumb.alpha;
+				for (const auto& other: std::as_const(this->thumbs))
+					if (other.shaded == thumb.window && other.desktop == thumb.desktop) window.dim = other.dim;
+			} else {
+				window.region = thumb.source;
+			}
+			windows.push_back(window);
+		}
+	}
+	const auto shown = this->stage.show(windows, motions);
+	if (!this->staged.exchange(shown) && shown) {
+		// The thumbnails may have been laid out on the way here: left showing, they would stand still over the stage.
+		auto lock = std::lock_guard(this->mutex);
+		for (auto& thumb: this->thumbs) {
+			if (thumb.thumbnail == nullptr || thumb.visible.isEmpty() || !hideThumbnail(thumb.thumbnail)) continue;
+			thumb.visible = QRect();
+		}
+		this->slideBackdrop.setBlurs({});
+	}
+	return shown;
+}
+
+void DesktopSlide::leaveStage() {
+	if (!this->staged.exchange(false)) return;
+	{
+		auto lock = std::lock_guard(this->mutex);
+		auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - this->startedAt).count();
+		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(this->slideSpent(elapsed))));
+		this->layoutThumbs(this->manual ? this->manualCamera : camera);
+	}
+	this->stage.clear();
+	qCInfo(logSlide) << "The thumbnails take the slide over from the stage";
+}
+
 void DesktopSlide::previewFocus(qsizetype to) {
 	if (this->overlay == nullptr || !FocusShadow::instance()->ownsWorkspaceFocus()) return;
 	auto* focused = FocusShadow::instance()->focusAfterSwitch(to);
@@ -1226,6 +1313,7 @@ void DesktopSlide::previewFocus(qsizetype to) {
 	}
 	for (auto it = shades.cbegin(); it != shades.cend(); ++it) InactiveDim::setLevel(it.key(), it.value());
 	for (auto it = alphas.cbegin(); it != alphas.cend(); ++it) decorations->fadeTo(it.key(), it.value());
+	if (this->staged.load() && !this->syncStage()) this->leaveStage();
 	qCDebug(logSlide) << "Focus preview toward desktop" << to << "focuses" << focused;
 }
 
@@ -1308,7 +1396,7 @@ void DesktopSlide::run() {
 		auto elapsed = std::chrono::duration<double, std::milli>(last - this->startedAt).count();
 		auto progress = this->slideSpent(elapsed);
 		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(progress)));
-		this->layoutThumbs(this->manual ? this->manualCamera : camera);
+		if (!this->staged.load()) this->layoutThumbs(this->manual ? this->manualCamera : camera);
 		this->layoutSpecial();
 		{
 			const auto layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count();
@@ -1335,7 +1423,7 @@ void DesktopSlide::run() {
 		QFile file(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Riceport/logs/slide-frames.log"));
 		if (file.open(QIODevice::Append | QIODevice::Text)) {
 			const auto total = std::chrono::duration<double, std::milli>(last - began).count();
-			file.write(QStringLiteral("%1 a %2: %3 frames en %4 ms (periodo %5), tarde %6, hueco mayor %7 ms, colocar: media %8 ms, peor %9 ms; llamada más lenta %10 ms en la imagen %11 (%12) %13\n")
+			file.write(QStringLiteral("%1 a %2: %3 frames en %4 ms (periodo %5)%14, tarde %6, hueco mayor %7 ms, colocar: media %8 ms, peor %9 ms; llamada más lenta %10 ms en la imagen %11 (%12) %13\n")
 			               .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz")))
 			               .arg(this->target)
 			               .arg(frames)
@@ -1349,6 +1437,7 @@ void DesktopSlide::run() {
 			               .arg(gSlowestCall.frame)
 			               .arg(gSlowestCall.appearing ? QStringLiteral("al aparecer") : QStringLiteral("moviéndose"))
 			               .arg(slowWindowTitle(gSlowestCall.window))
+			               .arg(this->staged.load() ? QStringLiteral(" [escenario]") : QString())
 			               .toUtf8());
 		}
 	}
@@ -1547,6 +1636,8 @@ void DesktopSlide::finish() {
 		this->overlay = this->liveOverlay;
 		DwmFlush();
 	}
+	this->staged.store(false);
+	this->stage.clear();
 	for (const auto& thumb: this->thumbs) this->releaseThumb(thumb);
 	this->thumbs.clear();
 	this->releaseSpecial();
