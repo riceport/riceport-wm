@@ -28,6 +28,8 @@
 #include "tile_state.hpp"
 #include "tiling_layout.hpp"
 
+class LiveCapture;
+
 namespace qs::windows {
 
 class TrackedWindow;
@@ -276,6 +278,11 @@ private:
 		bool floatPending = false;
 		bool floatMoving = false;
 		bool floatOpening = false;
+		// A new window that has not drawn anything yet: it takes no part in the desktop until it has.
+		std::shared_ptr<LiveCapture> picture;
+		bool pictured = false;
+		qint64 blankSince = 0;
+		qint64 peekedAt = 0;
 		bool wasTopmost = false;
 		int unmaximized = 0;
 		qint64 unmaximizedAt = 0;
@@ -296,6 +303,10 @@ private:
 	void unmanage(TrackedWindow* window);
 
 	[[nodiscard]] State stateOf(const Managed& m) const;
+	bool awaitsPicture(Managed& m);
+	void peek(Managed& m);
+	void stopAwaiting(Managed& m);
+	void checkPictures();
 	[[nodiscard]] bool floatsByRule(const Managed& m) const;
 	[[nodiscard]] bool isExcluded(TrackedWindow* window) const;
 	[[nodiscard]] Layout* layoutFor(TrackedWindow* window, bool create);
@@ -495,6 +506,7 @@ private:
 	QTimer restackTimer;
 	QTimer verifyTimer;
 	QTimer deadlineTimer;
+	QTimer pictureTimer;
 	QTimer healTimer;
 	QTimer closeCacheTimer;
 	qsizetype nextCloseWindow = 0;

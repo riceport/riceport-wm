@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <d3d11.h>
 #include <dcomp.h>
@@ -25,8 +26,14 @@ public:
 	// Before copying, reads the alpha of five points near the right and bottom edges of the picture
 	// and asks `accept` whether to show it; a picture it refuses is dropped.
 	using Accept = std::function<bool(SIZE size, const int (&edges)[5])>;
+	// With `look`, also tells what the picture holds: nothing at all, one opaque colour, or something drawn.
+	enum class Look { Empty, Blank, Drawn };
 	bool take(IDCompositionDevice* composition, ID3D11DeviceContext* context,
-	          Microsoft::WRL::ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept);
+	          Microsoft::WRL::ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept,
+	          Look* look = nullptr);
+
+	// Takes the newest picture only to tell what it holds. Nothing when no new picture arrived.
+	std::optional<Look> look(ID3D11DeviceContext* context);
 
 	struct State;
 

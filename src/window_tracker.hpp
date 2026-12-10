@@ -249,6 +249,10 @@ bool isEarlyParked(HWND hwnd);
 bool takeReshown(HWND hwnd);
 [[nodiscard]] bool parkedAtOpen(HWND hwnd);
 void releaseEarlyPark(HWND hwnd);
+// A parked window that shows one pixel, so that its app draws, while nobody sees it. It stays early parked.
+// Returns where the app wanted it.
+QRect peekEarlyPark(HWND hwnd, bool peek);
+bool peeksEarly(HWND hwnd);
 void releaseEarlyParks();
 
 } // namespace qs::windows

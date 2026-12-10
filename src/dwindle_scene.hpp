@@ -1,12 +1,15 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include <qt_windows.h>
 
 #include <qlist.h>
 #include <qrect.h>
+
+class LiveCapture;
 
 namespace qs::windows {
 
@@ -55,7 +58,15 @@ public:
 	static void onHidden(std::function<void(HMONITOR)> hidden);
 	// A window that joins a stretching scene keeps its old frame until its capture has a first picture.
 	static bool waitsForPicture(HMONITOR monitor, HWND window);
+	// Watches what a window draws before it joins the desktop. Null when its picture cannot be read.
+	static std::shared_ptr<LiveCapture> watchPicture(HWND window);
+	// True once the watched window has drawn something; `blankSince` keeps when it painted one flat colour.
+	static bool hasPicture(LiveCapture& capture, qint64& blankSince);
 	static void onPlacementOpen(std::function<void(HMONITOR)> open);
+	// A new window the scene keeps out of sight until it has a picture of it: it goes to its place under the scene.
+	static bool picturesOpening(HMONITOR monitor, HWND window);
+	// New windows of this scene that have not started their opening animation yet.
+	static bool hasOpenings(HMONITOR monitor);
 	// The host of the visible scene that draws this window, which must stay above it.
 	static HWND hostOver(HWND window);
 	static void setDuringDrag(bool during);

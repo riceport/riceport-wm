@@ -89,6 +89,12 @@ std::function<void(HMONITOR)>& placementOpener() {
 
 // How long a window may wait for its first captured picture before it is placed anyway.
 constexpr qint64 FirstPictureWaitMs = 80;
+// How long a new window may take to draw itself before its opening animation starts without a picture.
+constexpr qint64 OpeningWaitMs = 800;
+// How long a new window that only paints one opaque colour may go on to draw something over it.
+constexpr qint64 BlankWaitMs = 150;
+// How long a new window may take to reach its tile's size before its own size is taken as final.
+constexpr qint64 OpeningSizeWaitMs = 200;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
 constexpr WORD SharedThumbnailOrdinal = 147;
 constexpr DWORD SharedThumbnailKind = 2;
@@ -435,6 +441,11 @@ struct Tile: AnimatedFrame {
 	// The real window keeps its old frame until the capture's first picture, which is then a whole one.
 	bool holdsPlacement = false;
 	qint64 captureStarted = 0;
+	// A new window, out of sight until its first whole picture; then its opening animation starts.
+	bool opening = false;
+	QRect openingTarget;
+	qint64 openingSizedSince = 0;
+	LiveCapture::Look capturedLook = LiveCapture::Look::Empty;
 	ComPtr<IDCompositionVisual> captured;
 	ComPtr<IDCompositionSurface> capturedSurface;
 	SIZE capturedSize {};
@@ -637,7 +648,16 @@ public:
 	[[nodiscard]] bool waitsForPicture(HWND window) const {
 		if (!this->ownsPlacement()) return false;
 		const auto found = this->tiles.find(window);
-		return found != this->tiles.end() && found->second->holdsPlacement;
+		if (found == this->tiles.end() || found->second->opening) return false;
+		return found->second->holdsPlacement || this->awaitingPictures;
+	}
+	[[nodiscard]] bool picturesOpening(HWND window) const {
+		if (!this->ownsPlacement()) return false;
+		const auto found = this->tiles.find(window);
+		return found != this->tiles.end() && found->second->opening;
+	}
+	[[nodiscard]] bool hasOpenings() const {
+		return this->visible() && std::ranges::any_of(this->tiles, [](const auto& entry) { return entry.second->opening; });
 	}
 	[[nodiscard]] QRect frameForDrag(HWND window) const;
 	[[nodiscard]] HWND hostWindow() const { return this->host; }
@@ -687,6 +707,8 @@ private:
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
 	bool stretchCaptured(Tile& tile);
 	void openPlacements(qint64 now, bool all);
+	[[nodiscard]] static bool openingReady(Tile& tile, HWND window, qint64 now);
+	bool waitForPictures(const QList<DwindleTile>& plan, qint64 now, bool fresh);
 	void retainMoving(Tile& tile, HWND window, const QRect& target, qint64 now, QImage& screen);
 	bool goLiveWhenRepainted(Tile& tile, HWND window);
 	bool update(Tile& tile, const QRectF& from, const QRect& target, qint64 now,
@@ -727,6 +749,9 @@ private:
 	HWND host = nullptr;
 	HWND focused = nullptr;
 	HWND hiddenFront = nullptr;
+	// New windows join the scene out of sight and everything waits for their first picture.
+	bool picturesOpenings = false;
+	bool awaitingPictures = false;
 	QSet<HWND> coveredFloats;
 	HWND backdropWindow = nullptr;
 	QRect backdropCrop;
@@ -1156,6 +1181,16 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 		this->startCapture(tile, placement.window);
 		return true;
 	}
+	if (DwindleScene::stretchesContent()) {
+		tile.waitingForSize = false;
+		if (!this->setTileContent(tile, tile.liveFrame.Get())) return false;
+		if (!this->picturesOpenings) return true;
+		this->startCapture(tile, placement.window);
+		if (tile.capture == nullptr) return true;
+		tile.holdsPlacement = false;
+		tile.opening = true;
+		return SUCCEEDED(tile.fade->SetOpacity(0.0f));
+	}
 	if (!this->awaitSize(tile)) return false;
 	if (auto hidden = takeHiddenFrame(placement.window)) {
 		const auto& pixels = hidden->pixels;
@@ -1372,6 +1407,11 @@ void Scene::underlayMirror(Tile& owner, HWND window, const Underlay& under) {
 }
 
 bool Scene::awaitSize(Tile& tile) {
+	// A stretching scene fits whatever the window shows to its tile: it never needs a placeholder.
+	if (DwindleScene::stretchesContent()) {
+		tile.waitingForSize = false;
+		return this->setTileContent(tile, tile.liveFrame.Get());
+	}
 	if (!this->attachPlaceholder(tile)) return false;
 	tile.retained.Reset();
 	tile.retainedSize = {};
@@ -1461,6 +1501,17 @@ void Scene::startCapture(Tile& tile, HWND window) {
 
 void Scene::openPlacements(qint64 now, bool all) {
 	auto opened = false;
+	if (this->awaitingPictures) {
+		auto ready = true;
+		for (auto& [hwnd, tile]: this->tiles) {
+			if (tile->opening) ready &= Scene::openingReady(*tile, hwnd, now);
+		}
+		if (!ready && !all) return;
+		this->awaitingPictures = false;
+		opened = true;
+		// The tiling manager answers with the plan to animate; should it not, the scene still ends.
+		if (!all) this->idle.start(500);
+	}
 	for (auto& [hwnd, tile]: this->tiles) {
 		if (!tile->holdsPlacement) continue;
 		const auto pictured = tile->capturedSize.cx > 0;
@@ -1475,6 +1526,60 @@ void Scene::openPlacements(qint64 now, bool all) {
 	QTimer::singleShot(0, QCoreApplication::instance(), [monitor = this->monitor] {
 		if (placementOpener()) placementOpener()(monitor);
 	});
+}
+
+bool Scene::openingReady(Tile& tile, HWND window, qint64 now) {
+	if (!IsWindowVisible(window)) return true;
+	const auto waited = (now - tile.captureStarted) * 1000 / frequency();
+	const auto fits = [&tile](const QSize& size) {
+		return std::abs(size.width() - tile.capturedSize.cx) <= 4 && std::abs(size.height() - tile.capturedSize.cy) <= 4;
+	};
+	auto sized = tile.capturedSize.cx > 0 && fits(tile.openingTarget.size());
+	// A window that does not take its tile's size opens with the size it keeps.
+	if (!sized && tile.capturedSize.cx > 0 && waited >= OpeningSizeWaitMs) {
+		const auto actual = frame(window);
+		sized = fits(actual.size()) && std::abs(actual.x() - tile.openingTarget.x()) <= 4
+		     && std::abs(actual.y() - tile.openingTarget.y()) <= 4;
+	}
+	if (!sized) tile.openingSizedSince = 0;
+	else if (tile.openingSizedSince == 0) tile.openingSizedSince = now;
+	const auto shown = sized ? (now - tile.openingSizedSince) * 1000 / frequency() : 0;
+	const auto drawn = sized && (tile.capturedLook == LiveCapture::Look::Drawn
+	                             || (tile.capturedLook == LiveCapture::Look::Blank && shown >= BlankWaitMs));
+	if (!drawn && waited < OpeningWaitMs) return false;
+	qCDebug(logDwindleScene) << "Dwindle opening" << window << "has its picture" << drawn << "look"
+	                         << static_cast<int>(tile.capturedLook) << "size" << tile.capturedSize.cx << "x"
+	                         << tile.capturedSize.cy << "for" << tile.openingTarget << "after" << waited << "ms";
+	return true;
+}
+
+// Shows the scene as the desktop is now, with the new windows out of sight under it. Nothing moves until
+// each of them has drawn itself, as in Hyprland, where a window does not exist before its first picture.
+bool Scene::waitForPictures(const QList<DwindleTile>& plan, qint64 now, bool fresh) {
+	for (const auto& placement: plan) {
+		auto& tile = *this->tiles.at(placement.window);
+		tile.floating = placement.floating;
+		if (tile.opening) {
+			tile.openingTarget = placement.target;
+			continue;
+		}
+		if (!tile.target.isEmpty() || placement.previous.isEmpty()) continue;
+		if (!this->update(tile, QRectF(placement.previous), placement.previous, now, std::nullopt)) return false;
+	}
+	this->copyFloating(now, nullptr, false);
+	if (!succeeded(this->device->Commit(), "Commit")) return false;
+	if (fresh && !this->raise()) return false;
+	if (this->hideFloatsUnderReal(now)) this->device->Commit();
+	this->publishDragScene();
+	this->awaitingPictures = true;
+	this->retries = 0;
+	this->released = false;
+	this->finishing = false;
+	this->hurrying = false;
+	this->idle.stop();
+	this->sample.start();
+	qCDebug(logDwindleScene) << "Waiting for the first picture of new windows in" << this->work;
+	return true;
 }
 
 bool Scene::stretchCaptured(Tile& tile) {
@@ -1505,6 +1610,10 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 	const auto previous = tile.capturedSize;
 	const auto accept = [&tile, window](SIZE size, const int (&edges)[5]) {
 		const auto now = counter();
+		if (tile.opening) {
+			std::copy(std::begin(edges), std::end(edges), std::begin(tile.capturedEdges));
+			return true;
+		}
 		auto hole = false;
 		for (auto i = 0; i < 5; ++i) hole |= tile.capturedEdges[i] > 0 && edges[i] == 0;
 		const auto age = (now - tile.start) * 1000 / frequency();
@@ -1529,7 +1638,8 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		return true;
 	};
 	const auto took = counter();
-	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept))
+	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept,
+	                        tile.opening ? &tile.capturedLook : nullptr))
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
@@ -1689,7 +1799,7 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	                     [&tile](auto value) { return tile.fade->SetOpacity(value); }, fading.seconds, fading.curve)
 	    && SUCCEEDED(tile.container->SetTransform(tile.pop.Get()))
 	    && SUCCEEDED(tile.container->SetEffect(tile.fade.Get()))
-	    && this->stretchLive(tile);
+	    && this->stretchLive(tile) && this->stretchCaptured(tile);
 }
 
 bool Scene::update(Tile& tile, const QRectF& origin, const QRect& target, qint64 now,
@@ -2036,7 +2146,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			this->retain(tile, {placement.window, tile.target, placement.target, true}, this->coverFrame, true);
 		}
 	}
-	if (DwindleScene::stretchesContent() && continuing) {
+	if (DwindleScene::stretchesContent() && continuing && !this->awaitingPictures) {
 		const auto now = counter();
 		QImage screen;
 		for (const auto& placement: plan) {
@@ -2045,6 +2155,10 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			this->retainMoving(*found->second, placement.window, placement.target, now, screen);
 		}
 	}
+	this->picturesOpenings = DwindleScene::stretchesContent() && focused == nullptr
+	    && std::ranges::all_of(plan, [](const auto& tile) { return tile.fullscreen == DwindleFullscreen::None; });
+	const auto picturing = this->awaitingPictures;
+	auto newOpenings = false;
 	for (auto placement = plan.begin(); placement != plan.end();) {
 		auto [it, added] = this->tiles.try_emplace(placement->window);
 		if (added) {
@@ -2061,6 +2175,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 				placement = plan.erase(placement);
 				continue;
 			}
+			newOpenings |= tile.opening;
 		}
 		++placement;
 	}
@@ -2079,6 +2194,9 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	const auto start = counter();
 	const auto closing = this->addClosingTiles(start);
 	const auto closingReflow = !this->closingTiles.empty();
+	if (this->picturesOpenings && this->hasOpenings() && (newOpenings || picturing))
+		return this->waitForPictures(plan, start, fresh);
+	this->awaitingPictures = false;
 	QList<QRect> targets;
 	targets.reserve(plan.size());
 	QList<std::optional<QRectF>> origins(plan.size());
@@ -2087,6 +2205,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		const auto& placement = plan[i];
 		const auto& tile = *this->tiles.at(placement.window);
 		targets.append(placement.target);
+		if (tile.opening) continue;
 		if (!tile.target.isEmpty()) {
 			origins[i] = tile.at(start);
 		} else if (!placement.previous.isEmpty()) {
@@ -2116,8 +2235,10 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			tile.closingReflow |= closingReflow;
 			scheduled = this->update(tile, *origins[i], placement.target, start, placement.cornerRadius);
 		} else {
-			const auto opening = placement.previous.isEmpty();
-			const auto from = opening && layoutWork.contains(placement.openingFrame)
+			const auto pictured = std::exchange(tile.opening, false);
+			if (pictured && tile.captured != nullptr && !this->setTileContent(tile, tile.captured.Get())) return false;
+			const auto opening = pictured || placement.previous.isEmpty();
+			const auto from = opening && !pictured && layoutWork.contains(placement.openingFrame)
 			                ? placement.openingFrame : placement.target;
 			scheduled = this->pop(tile, from, start, false, opening ? 0.0f : 1.0f);
 			if (scheduled && from != placement.target) {
@@ -2307,7 +2428,7 @@ QList<HWND> Scene::floatingWindows(HWND cover) const {
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr && hwnd != this->backdropWindow;
 	     hwnd = GetWindow(hwnd, GW_HWNDNEXT))
 	{
-		if (hwnd == this->host || isOwnProcessWindow(hwnd)) continue;
+		if (hwnd == this->host || isOwnProcessWindow(hwnd) || peeksEarly(hwnd)) continue;
 		const auto tile = this->tiles.find(hwnd);
 		if (tile != this->tiles.end() && !tile->second->floating && hwnd != cover) continue;
 		if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd) || cloaked(hwnd)) continue;
@@ -2632,7 +2753,7 @@ void Scene::refresh() {
 	}
 	const auto foreground = GetForegroundWindow();
 	const auto intersecting = this->visibleWork.intersects(frame(foreground));
-	if (foreground != nullptr && intersecting && !this->tiles.contains(foreground)
+	if (foreground != nullptr && intersecting && !peeksEarly(foreground) && !this->tiles.contains(foreground)
 	    && !this->floats.contains(foreground))
 	{
 		if (foreground != this->stranger) {
@@ -2846,6 +2967,7 @@ void Scene::hide() {
 		if (captures > 0) qCDebug(logDwindleScene) << "Dwindle captures closed" << captures;
 	}
 	this->tiles.clear();
+	this->awaitingPictures = false;
 	this->lastTileOrder = 0;
 	this->closingTiles.clear();
 	if (this->backdrop.handle != nullptr) {
@@ -3120,7 +3242,7 @@ void DwindleScene::present(HMONITOR monitor, const QRect& work, const QList<Dwin
 		retire(std::move(scene));
 		scene = std::make_unique<Scene>(viewport, underlayDim(monitor), monitor);
 	}
-	if (!scene->show(tiles, work, focused, !changed && !closing)) {
+	if (!scene->show(tiles, work, focused, !changed && !closing && !scene->hasOpenings())) {
 		qCDebug(logDwindleScene) << "Using immediate placement";
 		DwindleScene::dismiss(monitor);
 	}
@@ -3215,6 +3337,36 @@ void DwindleScene::onHidden(std::function<void(HMONITOR)> hidden) {
 bool DwindleScene::waitsForPicture(HMONITOR monitor, HWND window) {
 	auto found = scenes().find(monitor);
 	return found != scenes().end() && found->second != nullptr && found->second->waitsForPicture(window);
+}
+
+std::shared_ptr<LiveCapture> DwindleScene::watchPicture(HWND window) {
+	DWORD affinity = 0;
+	if (!DwindleScene::enabled() || !DwindleScene::stretchesContent()
+	    || (GetWindowDisplayAffinity(window, &affinity) && affinity != WDA_NONE)) return nullptr;
+	MONITORINFO info {.cbSize = sizeof(MONITORINFO)};
+	if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return nullptr;
+	const SIZE room {info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top};
+	return LiveCapture::start(window, graphics().dxgi.Get(), room, {});
+}
+
+bool DwindleScene::hasPicture(LiveCapture& capture, qint64& blankSince) {
+	const auto now = counter();
+	if (const auto look = capture.look(graphics().context.Get())) {
+		if (*look == LiveCapture::Look::Drawn) return true;
+		if (*look == LiveCapture::Look::Empty) blankSince = 0;
+		else if (blankSince == 0) blankSince = now;
+	}
+	return blankSince != 0 && (now - blankSince) * 1000 / frequency() >= BlankWaitMs;
+}
+
+bool DwindleScene::picturesOpening(HMONITOR monitor, HWND window) {
+	auto found = scenes().find(monitor);
+	return found != scenes().end() && found->second != nullptr && found->second->picturesOpening(window);
+}
+
+bool DwindleScene::hasOpenings(HMONITOR monitor) {
+	auto found = scenes().find(monitor);
+	return found != scenes().end() && found->second != nullptr && found->second->hasOpenings();
 }
 
 HWND DwindleScene::hostOver(HWND window) {

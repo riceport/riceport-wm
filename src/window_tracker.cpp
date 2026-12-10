@@ -110,6 +110,8 @@ std::atomic<bool> gParkNew = false;                             // NOLINT
 std::mutex gParkMutex;                                          // NOLINT
 std::unordered_map<HWND, std::pair<RECT, qint64>> gEarlyParked; // NOLINT
 std::atomic<int> gEarlyParkCount = 0;                           // NOLINT
+std::unordered_set<HWND> gPeeking;                              // NOLINT
+std::atomic<int> gPeekCount = 0;                                // NOLINT
 std::unordered_map<HWND, RECT> gHiddenParked; // NOLINT
 std::unordered_set<HWND> gReshown;              // NOLINT
 std::unordered_set<HWND> gParkedAtOpen;         // NOLINT
@@ -138,6 +140,7 @@ void parkEarly(HWND hwnd, bool again = false) {
 		auto lock = std::lock_guard(gParkMutex);
 		auto found = gEarlyParked.find(hwnd);
 		if (again) {
+			if (gPeeking.contains(hwnd)) return;
 			if (found == gEarlyParked.end() || rect.top >= parkedTop() - 50) return;
 			found->second.first = rect;
 		} else {
@@ -181,6 +184,10 @@ void releaseStaleEarlyParks() {
 		auto lock = std::lock_guard(gParkMutex);
 		auto now = static_cast<qint64>(GetTickCount64());
 		for (auto iter = gEarlyParked.begin(); iter != gEarlyParked.end();) {
+			if (gPeeking.contains(iter->first) && IsWindow(iter->first)) {
+				++iter;
+				continue;
+			}
 			auto limit = gTracked.contains(iter->first) ? EARLY_PARK_SAFETY_MS : EARLY_PARK_MS;
 			if (now - iter->second.second >= limit) {
 				stale.emplace_back(iter->first, iter->second.first);
@@ -923,6 +930,37 @@ void releaseEarlyPark(HWND hwnd) {
 	putBack(hwnd, rect);
 }
 
+QRect peekEarlyPark(HWND hwnd, bool peek) {
+	if (!peek) {
+		if (gPeekCount.load() == 0) return {};
+		auto lock = std::lock_guard(gParkMutex);
+		if (gPeeking.erase(hwnd) == 0) return {};
+		gPeekCount.store(static_cast<int>(gPeeking.size()));
+		if (auto found = gEarlyParked.find(hwnd); found != gEarlyParked.end())
+			found->second.second = static_cast<qint64>(GetTickCount64());
+		return {};
+	}
+	const auto byHook = parkedByHook(hwnd);
+	RECT wanted {};
+	if (byHook) wanted = hookWanted(hwnd);
+	else GetWindowRect(hwnd, &wanted);
+	{
+		auto lock = std::lock_guard(gParkMutex);
+		gPeeking.insert(hwnd);
+		gPeekCount.store(static_cast<int>(gPeeking.size()));
+		wanted = gEarlyParked.try_emplace(hwnd, wanted, static_cast<qint64>(GetTickCount64())).first->second.first;
+		gEarlyParkCount.store(static_cast<int>(gEarlyParked.size()));
+	}
+	if (byHook) unmarkHook(hwnd);
+	return {wanted.left, wanted.top, wanted.right - wanted.left, wanted.bottom - wanted.top};
+}
+
+bool peeksEarly(HWND hwnd) {
+	if (gPeekCount.load() == 0) return false;
+	auto lock = std::lock_guard(gParkMutex);
+	return gPeeking.contains(hwnd);
+}
+
 void releaseEarlyParks() {
 	std::vector<std::pair<HWND, RECT>> parked;
 	{
@@ -931,6 +969,8 @@ void releaseEarlyParks() {
 		for (const auto& [hwnd, rect]: gHiddenParked) parked.emplace_back(hwnd, rect);
 		gEarlyParked.clear();
 		gHiddenParked.clear();
+		gPeeking.clear();
+		gPeekCount.store(0);
 		gReshown.clear();
 		gEarlyParkCount.store(0);
 	}

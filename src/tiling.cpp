@@ -630,6 +630,9 @@ TilingManager::TilingManager() {
 	this->healTimer.setSingleShot(true);
 	this->healTimer.setInterval(HEAL_MS);
 	QObject::connect(&this->healTimer, &QTimer::timeout, this, &TilingManager::heal);
+	this->pictureTimer.setTimerType(Qt::PreciseTimer);
+	this->pictureTimer.setInterval(8);
+	QObject::connect(&this->pictureTimer, &QTimer::timeout, this, &TilingManager::checkPictures);
 
 	if (auto* app = QCoreApplication::instance()) {
 		QObject::connect(app, &QCoreApplication::aboutToQuit, this, [this]() {
@@ -1275,6 +1278,8 @@ bool TilingManager::start() {
 				    && this->sceneShows(layout.get(), this->desktops->currentIndex()))
 					this->markLayout(layout.get());
 			}
+			// The new windows have their picture: start the opening now, not after the usual delay.
+			if (DwindleScene::hasOpenings(monitor)) this->syncTimer.start(0);
 		});
 	}
 
@@ -1381,6 +1386,8 @@ bool TilingManager::start() {
 }
 
 void TilingManager::stop() {
+	this->pictureTimer.stop();
+	for (auto& [window, m]: this->managed) this->stopAwaiting(m);
 	setParkNewWindows(false);
 	this->closeCacheTimer.stop();
 	DwindleScene::clearCloseCache();
@@ -1517,6 +1524,7 @@ void TilingManager::unminimize(TrackedWindow* window) {
 void TilingManager::unmanage(TrackedWindow* window) {
 	auto iter = this->managed.find(window);
 	if (iter == this->managed.end()) return;
+	this->stopAwaiting(iter->second);
 	this->restoreTinyCorners(iter->second);
 
 	auto wasFullscreen = iter->second.fullscreen() || window->fullscreen();
@@ -1864,6 +1872,75 @@ bool TilingManager::ignoreMaximize(Managed& m) {
 	return true;
 }
 
+// In Hyprland a window does not exist until it has a picture: it takes no tile, moves nobody and is not seen.
+// The app gets one pixel of the screen meanwhile, or it would think itself covered and never draw.
+bool TilingManager::awaitsPicture(Managed& m) {
+	auto* window = m.window;
+	auto* hwnd = window->hwnd();
+	if (m.picture != nullptr) return true;
+	if (m.pictured || !m.fresh || m.layout != nullptr || m.elevated || m.appFullscreen || !startup::settled()
+	    || !this->sceneAnimationsEnabled() || !isEarlyParked(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)
+	    || (Scratchpad::holds(window) && this->floatsByRule(m)))
+		return false;
+	m.pictured = true;
+	m.picture = DwindleScene::watchPicture(hwnd);
+	if (m.picture == nullptr) return false;
+	m.blankSince = 0;
+	const auto wanted = peekEarlyPark(hwnd, true);
+	// Should Riceport die meanwhile, the next one finds the window and brings it back.
+	rememberParked(hwnd, wanted);
+	m.stageNoted = true;
+	this->peek(m);
+	this->pictureTimer.start();
+	qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << "waits for its first picture";
+	return true;
+}
+
+void TilingManager::peek(Managed& m) {
+	auto* hwnd = m.window->hwnd();
+	const auto now = QDateTime::currentMSecsSinceEpoch();
+	if (now - m.peekedAt < 100) return;
+	const auto actual = this->managedFrame(m);
+	MONITORINFO info {.cbSize = sizeof(MONITORINFO)};
+	if (actual.isEmpty() || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) return;
+	// With more monitors it stays under its own one, or it would count as a window of the next.
+	const auto x = GetSystemMetrics(SM_CMONITORS) == 1 ? static_cast<int>(info.rcMonitor.right) - 1 : actual.x();
+	const QPoint corner(x, static_cast<int>(info.rcMonitor.bottom) - 1);
+	if (actual.topLeft() == corner) return;
+	m.peekedAt = now;
+	setFrame(hwnd, QRect(corner, actual.size()));
+}
+
+void TilingManager::stopAwaiting(Managed& m) {
+	if (m.picture == nullptr) return;
+	m.picture.reset();
+	peekEarlyPark(m.window->hwnd(), false);
+	this->forgetStage(m);
+}
+
+void TilingManager::checkPictures() {
+	QList<TrackedWindow*> ready;
+	auto waiting = false;
+	for (auto& [window, m]: this->managed) {
+		if (m.picture == nullptr) continue;
+		auto* hwnd = window->hwnd();
+		const auto gone = !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd);
+		if (gone || DwindleScene::hasPicture(*m.picture, m.blankSince)) {
+			qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << (gone ? "left before drawing" : "has its first picture")
+			                   << "after" << QDateTime::currentMSecsSinceEpoch() - m.managedAt << "ms";
+			this->stopAwaiting(m);
+			if (gone) m.pictured = false;
+			ready.append(window);
+			continue;
+		}
+		waiting = true;
+		this->peek(m);
+	}
+	if (!waiting) this->pictureTimer.stop();
+	for (auto* window: ready) this->markWindow(window);
+	if (!ready.isEmpty()) this->syncTimer.start(0);
+}
+
 void TilingManager::syncWindow(TrackedWindow* window) {
 	auto iter = this->managed.find(window);
 	if (iter == this->managed.end()) return;
@@ -1872,6 +1949,7 @@ void TilingManager::syncWindow(TrackedWindow* window) {
 	if (window == this->dragging) return;
 	if (Scratchpad::stashes(window)) return;
 	if (ignoreMaximize(m)) return;
+	if (this->awaitsPicture(m)) return;
 	if (m.layout == nullptr && m.focusMaximized() && (window->minimized() || window->maximized())) {
 		if (!m.fullscreenRestore.isNull()) restorePlacement(window->hwnd(), m.fullscreenRestore);
 		this->forgetFloat(m);
@@ -2440,11 +2518,16 @@ void TilingManager::apply(Layout* layout) {
 		}
 		const auto opening = m.target.isNull() && !m.dropped
 		    && (m.fresh || isEarlyParked(window->hwnd()));
-		if (scenePlacement && (m.staged() || opening)) {
+		const auto underScene = opening && !m.staged() && DwindleScene::picturesOpening(monitor, window->hwnd());
+		if (scenePlacement && (m.staged() || opening) && !underScene) {
 			this->stage(m, tile);
 			continue;
 		}
+		if (underScene && !layout->special)
+			elevated::setWindowPos(window->hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,
+			             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 		this->placeMoving(m, layout, tile);
+		if (underScene && layout->special) Scratchpad::raiseWindow(window->hwnd());
 		if (m.maximizePending && !this->moving.contains(window)) this->finishMaximize(m);
 	}
 	this->applyFloats(layout, presenting);
@@ -2473,7 +2556,9 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 			if (!m->fullscreen()) m->fullscreenTileRadius.reset();
 		}
 		const auto goal = this->floatGoal(*m, layout);
-		if (m->floatOpening && presenting) {
+		const auto underScene = m->floatOpening && presenting
+		    && DwindleScene::picturesOpening(monitorForScreen(layout->screen), hwnd);
+		if (m->floatOpening && presenting && !underScene) {
 			m->floatPending = false;
 			continue;
 		}
@@ -2501,6 +2586,12 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 			}
 			if (goal != actual) setFrame(hwnd, goal);
 		}
+		if (underScene) {
+			if (layout->special) Scratchpad::raiseWindow(hwnd);
+			else
+				elevated::setWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+				             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+		}
 		if (!presenting) {
 			m->floatMoving = false;
 			if (m->mode == TileMode::Normal) restoreTopmost(*m);
@@ -2510,7 +2601,7 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 
 bool TilingManager::floats(const Managed& m) const {
 	auto* window = m.window;
-	return m.layout == nullptr && !m.stuck() && !window->minimized() && !window->maximized()
+	return m.layout == nullptr && m.picture == nullptr && !m.stuck() && !window->minimized() && !window->maximized()
 	    && window->screen() != nullptr && this->stateOf(m) == State::Out
 	    && (Scratchpad::holds(window) ? Scratchpad::instance()->shown() : window->desktop() >= 0);
 }
@@ -2581,10 +2672,7 @@ bool TilingManager::openFloat(Managed& m) {
 	    || !this->floats(m))
 		return false;
 	auto* home = this->floatHome(m, true);
-	if (home == nullptr
-	    || !this->dwindleRouteMonitors.contains(monitorForScreen(home->screen))
-	    || !this->sceneShows(home, this->desktops->currentIndex()))
-		return false;
+	if (home == nullptr || !this->sceneShows(home, this->desktops->currentIndex())) return false;
 	const auto reshown = takeReshown(hwnd);
 	auto raw = takeEarlyPark(hwnd);
 	if (raw.isEmpty()) return false;
@@ -2927,7 +3015,7 @@ bool TilingManager::dwindlePlan(
 		    || participants.contains(window->hwnd()) || !IsWindowVisible(window->hwnd())
 		    || (GetWindowLongPtrW(window->hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
 			continue;
-		if (this->floatsFreely(window)) continue;
+		if (this->floatsFreely(window) || peeksEarly(window->hwnd())) continue;
 		QRect raw;
 		QRect actual;
 		if (!layout->special && readFrame(window->hwnd(), raw, actual) && actual.intersects(work)) return false;
@@ -2939,7 +3027,7 @@ bool TilingManager::floatsFreely(TrackedWindow* window) const {
 	auto found = this->managed.find(window);
 	if (found == this->managed.end()) return false;
 	const auto& m = found->second;
-	return m.layout == nullptr && !m.fullscreen() && !m.appFullscreen && !window->maximized()
+	return m.layout == nullptr && m.picture == nullptr && !m.fullscreen() && !m.appFullscreen && !window->maximized()
 	    && !window->fullscreen() && !window->borderlessFullscreen() && this->stateOf(m) == State::Out;
 }
 

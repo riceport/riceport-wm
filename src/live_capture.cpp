@@ -1,6 +1,7 @@
 #include "live_capture.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 
 #include <d3d10.h>
@@ -32,6 +33,7 @@ struct LiveCapture::State {
 	winrt::event_token token {};
 	bool open = true;
 	ComPtr<ID3D11Texture2D> probe;
+	ComPtr<ID3D11Texture2D> grid;
 };
 
 namespace {
@@ -42,6 +44,53 @@ void protectDevice(IDXGIDevice* device) {
 	ComPtr<ID3D10Multithread> multithread;
 	if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(multithread.GetAddressOf()))))
 		multithread->SetMultithreadProtected(TRUE);
+}
+
+constexpr int GridSide = 8;
+
+// Reads a grid of points over the picture. Anything it cannot read counts as drawn.
+LiveCapture::Look lookAt(ID3D11DeviceContext* context, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& grid,
+                         DXGI_FORMAT format, int width, int height) {
+	constexpr auto Points = GridSide * GridSide;
+	if (grid == nullptr) {
+		D3D11_TEXTURE2D_DESC description {};
+		description.Width = Points;
+		description.Height = 1;
+		description.MipLevels = 1;
+		description.ArraySize = 1;
+		description.Format = format;
+		description.SampleDesc.Count = 1;
+		description.Usage = D3D11_USAGE_STAGING;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Device> device;
+		source->GetDevice(device.GetAddressOf());
+		if (device == nullptr || FAILED(device->CreateTexture2D(&description, nullptr, grid.GetAddressOf())))
+			return LiveCapture::Look::Drawn;
+	}
+	for (auto i = 0; i < Points; ++i) {
+		const auto x = static_cast<UINT>(width * (2 * (i % GridSide) + 1) / (2 * GridSide));
+		const auto y = static_cast<UINT>(height * (2 * (i / GridSide) + 1) / (2 * GridSide));
+		const D3D11_BOX pixel {x, y, 0, x + 1, y + 1, 1};
+		context->CopySubresourceRegion(grid.Get(), 0, i, 0, 0, source, 0, &pixel);
+	}
+	D3D11_MAPPED_SUBRESOURCE map {};
+	if (FAILED(context->Map(grid.Get(), 0, D3D11_MAP_READ, 0, &map))) return LiveCapture::Look::Drawn;
+	const auto* pixels = static_cast<const uint32_t*>(map.pData);
+	auto empty = true;
+	auto uniform = true;
+	for (auto i = 0; i < Points; ++i) {
+		empty &= pixels[i] == 0;
+		for (auto shift = 0; shift < 32; shift += 8) {
+			const auto here = static_cast<int>(pixels[i] >> shift & 0xff);
+			const auto first = static_cast<int>(pixels[0] >> shift & 0xff);
+			uniform &= std::abs(here - first) <= 2;
+		}
+	}
+	// One translucent colour is what a terminal without text looks like: that is its real content.
+	const auto opaque = pixels[0] >> 24 == 255;
+	context->Unmap(grid.Get(), 0);
+	if (empty) return LiveCapture::Look::Empty;
+	return uniform && opaque ? LiveCapture::Look::Blank : LiveCapture::Look::Drawn;
 }
 
 } // namespace
@@ -117,8 +166,31 @@ LiveCapture::~LiveCapture() {
 	}
 }
 
+std::optional<LiveCapture::Look> LiveCapture::look(ID3D11DeviceContext* context) {
+	Direct3D11CaptureFrame frame {nullptr};
+	{
+		auto guard = std::lock_guard(this->state->lock);
+		frame = std::exchange(this->state->frame, nullptr);
+	}
+	if (frame == nullptr) return std::nullopt;
+	try {
+		const auto content = frame.ContentSize();
+		if (content.Width <= 0 || content.Height <= 0) return std::nullopt;
+		auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+		ComPtr<ID3D11Texture2D> source;
+		winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.GetAddressOf())));
+		D3D11_TEXTURE2D_DESC description {};
+		source->GetDesc(&description);
+		if (static_cast<UINT>(content.Width) > description.Width || static_cast<UINT>(content.Height) > description.Height)
+			return std::nullopt;
+		return lookAt(context, source.Get(), this->state->grid, description.Format, content.Width, content.Height);
+	} catch (...) {
+		return std::nullopt;
+	}
+}
+
 bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* context,
-                       ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept) {
+                       ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept, Look* look) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
 		auto guard = std::lock_guard(this->state->lock);
@@ -171,6 +243,8 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 			}
 		}
 		if (accept && !accept(SIZE {content.Width, content.Height}, edges)) return false;
+		if (look != nullptr)
+			*look = lookAt(context, source.Get(), this->state->grid, description.Format, content.Width, content.Height);
 
 		if (surface == nullptr || size.cx != content.Width || size.cy != content.Height) {
 			ComPtr<IDCompositionSurface> fresh;
