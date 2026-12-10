@@ -67,6 +67,7 @@ public:
 	static bool picturesOpening(HMONITOR monitor, HWND window);
 	// New windows of this scene that have not started their opening animation yet.
 	static bool hasOpenings(HMONITOR monitor);
+	static bool hasOpenings();
 	// The host of the visible scene that draws this window, which must stay above it.
 	static HWND hostOver(HWND window);
 	static void setDuringDrag(bool during);

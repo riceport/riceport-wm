@@ -124,6 +124,8 @@ constexpr int NOTICE_SETTLE_MS = 150;
 constexpr double FLOATING_MAXIMUM = 0.9;
 constexpr int DWINDLE_FIRST_OPENING_INTERVAL_MS = 72;
 constexpr int DWINDLE_OPENING_INTERVAL_MS = 28;
+// A new window waits no longer than this for the one before it to start opening.
+constexpr int JOIN_WAIT_LIMIT_MS = 1500;
 constexpr int VERIFY_DELAY_MS = 150;
 constexpr int DEADLINE_MS = 2000;
 constexpr int HUNG_RETRY_MS = 500;
@@ -1886,6 +1888,7 @@ bool TilingManager::awaitsPicture(Managed& m) {
 	m.picture = DwindleScene::watchPicture(hwnd);
 	if (m.picture == nullptr) return false;
 	m.blankSince = 0;
+	m.drawnAt = 0;
 	const auto wanted = peekEarlyPark(hwnd, true);
 	// Should Riceport die meanwhile, the next one finds the window and brings it back.
 	rememberParked(hwnd, wanted);
@@ -1918,23 +1921,44 @@ void TilingManager::stopAwaiting(Managed& m) {
 	this->forgetStage(m);
 }
 
+// Windows join one at a time, in the order they drew, as Hyprland maps them: each starts opening in the tile it
+// has then, and the next one pushes it from wherever it is. Together they would all open in their last tile.
 void TilingManager::checkPictures() {
 	QList<TrackedWindow*> ready;
+	const auto now = QDateTime::currentMSecsSinceEpoch();
+	Managed* next = nullptr;
 	auto waiting = false;
 	for (auto& [window, m]: this->managed) {
 		if (m.picture == nullptr) continue;
 		auto* hwnd = window->hwnd();
 		const auto gone = !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd);
-		if (gone || DwindleScene::hasPicture(*m.picture, m.blankSince)) {
-			qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << (gone ? "left before drawing" : "has its first picture")
-			                   << "after" << QDateTime::currentMSecsSinceEpoch() - m.managedAt << "ms";
+		if (gone) {
+			qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << "left before joining";
 			this->stopAwaiting(m);
-			if (gone) m.pictured = false;
+			m.pictured = false;
 			ready.append(window);
 			continue;
 		}
+		if (m.drawnAt == 0 && DwindleScene::hasPicture(*m.picture, m.blankSince)) {
+			m.drawnAt = now;
+			qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << "has its first picture"
+			                   << "after" << now - m.managedAt << "ms";
+		}
+		if (m.drawnAt != 0
+		    && (next == nullptr || std::pair(m.drawnAt, m.managedAt) < std::pair(next->drawnAt, next->managedAt)))
+			next = &m;
 		waiting = true;
 		this->peek(m);
+	}
+	const auto since = this->lastJoin.isValid() ? this->lastJoin.elapsed() : JOIN_WAIT_LIMIT_MS;
+	if (next != nullptr
+	    && (since >= JOIN_WAIT_LIMIT_MS || (since >= DWINDLE_OPENING_INTERVAL_MS && !DwindleScene::hasOpenings())))
+	{
+		qCDebug(logTiling) << "Window" << next->window->addressHex() << "joins" << now - next->drawnAt
+		                   << "ms after its first picture";
+		this->stopAwaiting(*next);
+		this->lastJoin.start();
+		ready.append(next->window);
 	}
 	if (!waiting) this->pictureTimer.stop();
 	for (auto* window: ready) this->markWindow(window);

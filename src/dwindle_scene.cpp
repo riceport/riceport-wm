@@ -3404,6 +3404,12 @@ bool DwindleScene::hasOpenings(HMONITOR monitor) {
 	return found != scenes().end() && found->second != nullptr && found->second->hasOpenings();
 }
 
+bool DwindleScene::hasOpenings() {
+	return std::ranges::any_of(scenes(), [](const auto& entry) {
+		return entry.second != nullptr && entry.second->hasOpenings();
+	});
+}
+
 HWND DwindleScene::hostOver(HWND window) {
 	for (const auto& [monitor, scene]: scenes()) {
 		if (scene != nullptr && scene->shows(window)) return scene->hostWindow();

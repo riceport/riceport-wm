@@ -8,6 +8,7 @@
 #include <qt_windows.h>
 
 #include <qdeadlinetimer.h>
+#include <qelapsedtimer.h>
 #include <qlist.h>
 #include <qmargins.h>
 #include <qhash.h>
@@ -282,6 +283,8 @@ private:
 		std::shared_ptr<LiveCapture> picture;
 		bool pictured = false;
 		qint64 blankSince = 0;
+		// When it drew its first picture; new windows join the desktop in this order.
+		qint64 drawnAt = 0;
 		qint64 peekedAt = 0;
 		bool wasTopmost = false;
 		int unmaximized = 0;
@@ -507,6 +510,8 @@ private:
 	QTimer verifyTimer;
 	QTimer deadlineTimer;
 	QTimer pictureTimer;
+	// Since the last new window joined the desktop.
+	QElapsedTimer lastJoin;
 	QTimer healTimer;
 	QTimer closeCacheTimer;
 	qsizetype nextCloseWindow = 0;
