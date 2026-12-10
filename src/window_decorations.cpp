@@ -22,11 +22,14 @@
 #include "window_tracker.hpp"
 
 #include <dwmapi.h>
+#include <qloggingcategory.h>
 #include <sddl.h>
 
 namespace qs::windows {
 
 namespace {
+
+Q_LOGGING_CATEGORY(logDecorations, "riceport.wm.decorations", QtWarningMsg);
 
 constexpr DWORD WINDOWS_11_BUILD = 22000;
 constexpr std::size_t CRASH_SLOTS = 512;
@@ -92,6 +95,18 @@ bool coversMonitor(HWND hwnd) {
 }
 
 bool layered(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
+
+// Layered but fully opaque, with no colour key: it looks like a window that is not layered, so taking its alpha
+// over changes nothing the app wants. Chromium leaves its windows like this.
+bool plainLayered(HWND hwnd) {
+	COLORREF key = 0;
+	BYTE alpha = 0;
+	DWORD flags = 0;
+	return layered(hwnd) && GetLayeredWindowAttributes(hwnd, &key, &alpha, &flags) && flags == LWA_ALPHA && alpha == 255;
+}
+
+// An app that keeps taking its alpha back is let be after this many times.
+constexpr int MAX_ALPHA_LOSSES = 5;
 
 void stripTitle(HWND hwnd) { elevated::stripTitle(hwnd); }
 void giveTitleBack(HWND hwnd) { elevated::giveTitleBack(hwnd); }
@@ -504,7 +519,10 @@ void DecorationManager::apply(TrackedWindow* window) {
 		state.addedLayered = false;
 		state.opacity = false;
 		state.alpha = 255;
-		state.foreign = true;
+		state.foreign = !plainLayered(hwnd) || ++state.lost > MAX_ALPHA_LOSSES;
+		this->fades.remove(hwnd);
+		qCInfo(logDecorations) << "Window" << hwnd << window->linuxClass() << "took its opacity back, times" << state.lost
+		                       << "left to it" << state.foreign;
 	}
 
 	auto alpha = this->alphaFor(window, active);
@@ -516,11 +534,13 @@ void DecorationManager::apply(TrackedWindow* window) {
 		if (!state.addedLayered) {
 			if (layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {
 				state.addedLayered = true;
-			} else if (layered(hwnd)) {
+			} else if (layered(hwnd) && !plainLayered(hwnd)) {
 				state.foreign = true;
+				qCInfo(logDecorations) << "Window" << hwnd << window->linuxClass() << "has an opacity of its own; left to it";
 			} else {
 				state.addedLayered = elevated::addLayered(hwnd);
 				state.denied = !state.addedLayered;
+				if (state.denied) qCInfo(logDecorations) << "Window" << hwnd << window->linuxClass() << "refused its opacity";
 			}
 		}
 		if (state.addedLayered) this->fadeAlpha(hwnd, state, alpha);

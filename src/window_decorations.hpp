@@ -79,6 +79,8 @@ private:
 		bool addedLayered = false;
 		bool foreign = false;
 		bool denied = false;
+		// How many times the app put its own alpha over ours.
+		int lost = 0;
 		bool title = false;
 		COLORREF color = 0;
 		DWORD preference = 0;

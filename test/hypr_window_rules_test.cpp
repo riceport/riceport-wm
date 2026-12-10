@@ -148,7 +148,8 @@ private slots:
 		    .className = QStringLiteral("discord"),
 		    .classStandIns = linuxClassStandIns(QStringLiteral("discord")),
 		});
-		QVERIFY(discord.tags.contains(QStringLiteral("opaque")));
+		// Another client's rules are not its own: dots name discord as such.
+		QVERIFY(!discord.tags.contains(QStringLiteral("opaque")));
 
 		const auto vesktop = evaluateWindowRules(rules, {
 		    .className = QStringLiteral("vesktop"),
