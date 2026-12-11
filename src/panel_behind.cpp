@@ -11,6 +11,10 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 
+#include <cstring>
+
+#include <qfileinfo.h>
+#include <qimage.h>
 #include <qloggingcategory.h>
 #include <qregion.h>
 
@@ -94,6 +98,7 @@ struct PanelBehind::Impl {
 	// Where a window's picture goes on the screen.
 	[[nodiscard]] static QRect placeOf(const blur::Behind& source, SIZE size);
 	void compose(Monitor& monitor, const QList<std::pair<const Panel*, QRect>>& parts);
+	void dump(const Monitor& monitor);
 };
 
 bool PanelBehind::Impl::prepare() {
@@ -234,6 +239,48 @@ void PanelBehind::Impl::compose(Monitor& monitor, const QList<std::pair<const Pa
 	this->blur->SetInput(0, nullptr);
 	this->context->Flush();
 	monitor.painted = ++this->painted;
+	this->dump(monitor);
+}
+
+// With logs\panel-behind-dump present, the next pictures put together are written there as files, with what each
+// window behind gave: to see what the blur is made of.
+void PanelBehind::Impl::dump(const Monitor& monitor) {
+	static const auto folder = QString::fromLocal8Bit(qgetenv("LOCALAPPDATA")) + QStringLiteral("/Riceport/logs/panel-behind-dump");
+	static auto written = 0;
+	if (!QFileInfo(folder).isDir()) {
+		written = 0;
+		return;
+	}
+	if (written >= 40) return;
+	const auto save = [this](ID3D11Texture2D* texture, SIZE size, const QString& path) {
+		D3D11_TEXTURE2D_DESC description {};
+		texture->GetDesc(&description);
+		description.Usage = D3D11_USAGE_STAGING;
+		description.BindFlags = 0;
+		description.MiscFlags = 0;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Texture2D> staging;
+		if (FAILED(this->d3d->CreateTexture2D(&description, nullptr, staging.GetAddressOf()))) return;
+		this->context->CopyResource(staging.Get(), texture);
+		D3D11_MAPPED_SUBRESOURCE map {};
+		if (FAILED(this->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+		QImage image(static_cast<int>(size.cx), static_cast<int>(size.cy), QImage::Format_ARGB32_Premultiplied);
+		for (auto y = 0; y < size.cy; ++y)
+			std::memcpy(image.scanLine(y), static_cast<const char*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, static_cast<size_t>(size.cx) * 4);
+		this->context->Unmap(staging.Get(), 0);
+		image.save(path);
+	};
+	const auto stamp = QString::number(GetTickCount64() % 1000000);
+	const auto prefix = QStringLiteral("%1/%2-%3").arg(folder).arg(written, 2, 10, QChar('0')).arg(stamp);
+	save(monitor.composite.Get(), SIZE {monitor.rect.width(), monitor.rect.height()}, prefix + QStringLiteral("-junto.png"));
+	save(monitor.shared.Get(), SIZE {monitor.rect.width(), monitor.rect.height()}, prefix + QStringLiteral("-borroso.png"));
+	for (const auto& [hwnd, kept]: this->kept) {
+		if (kept.texture == nullptr) continue;
+		wchar_t name[64] {};
+		GetClassNameW(hwnd, name, 64);
+		save(kept.texture.Get(), kept.size, prefix + QStringLiteral("-%1.png").arg(QString::fromWCharArray(name)));
+	}
+	++written;
 }
 
 PanelBehind* PanelBehind::instance() {
@@ -310,7 +357,10 @@ void PanelBehind::tick() {
 		// Everything, as the eye sees it: the animations are windows of our own (scenes, stages, dims) over the real
 		// ones. A window that shows only where it is not one colour cannot be put together from its capture.
 		auto sources = blur::behind(panel.hwnd, {}, bounds, true);
-		sources.removeIf([](const blur::Behind& source) {
+		// The panels share one picture per monitor: one that blurs must not show up in the picture of another, or it
+		// would draw itself blurred under itself, more or less depending on which part was made last.
+		sources.removeIf([&impl](const blur::Behind& source) {
+			if (std::ranges::any_of(impl.panels, [&source](const auto& entry) { return entry.second.hwnd == source.hwnd; })) return true;
 			DWORD flags = 0;
 			return (GetWindowLongPtrW(source.hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0
 			    && GetLayeredWindowAttributes(source.hwnd, nullptr, nullptr, &flags) && (flags & LWA_COLORKEY) != 0;
