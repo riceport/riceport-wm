@@ -458,12 +458,11 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 				                    description.Format, content.Width, content.Height, down, border, fresh))
 					border.Reset();
 			};
-			if (borders->box.cx > size.cx || borders->box.cy > size.cy) {
+			// Also for the first one of each size: the box may grow before the next picture comes.
+			if (fresh || borders->box.cx > size.cx || borders->box.cy > size.cy) {
 				paint(false, borders->right);
 				paint(true, borders->bottom);
 				borders->size = size;
-			} else if (borders->right != nullptr || borders->bottom != nullptr) {
-				*borders = {};
 			}
 		}
 		return true;

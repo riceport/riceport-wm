@@ -114,8 +114,10 @@ constexpr qint64 OpeningSizeWaitMs = 200;
 constexpr qint64 HalfPaintedWaitMs = 1500;
 // The corner is taken further in: windows have theirs rounded.
 constexpr LONG CornerInset = 24;
-// How long a window that grows is waited for. One that takes longer grows with its last pixels repeated.
-constexpr qint64 GrowthWaitMs = 250;
+// How long a window that grows waits for a first picture of itself, whose last pixels fill what its box gains.
+constexpr qint64 GrowthWaitMs = 100;
+// How much bigger than its place the box of a shrinking window may still be when its picture is let go on.
+constexpr double ShrunkWithin = 2.0;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
@@ -470,8 +472,8 @@ struct Mirror {
 };
 
 struct Tile: AnimatedFrame {
-	// A bigger place it will go to as soon as its app has painted itself for it: until then it goes on where it was
-	// going. As in Hyprland, the box only ever uncovers what the window already shows.
+	// A bigger place it will go to as soon as there is a picture of it to repeat the last pixels of: until then it
+	// goes on where it was going. As in Hyprland, it does not wait for its app to paint the new size.
 	struct Growth {
 		QRect target;
 		std::optional<float> cornerRadius;
@@ -527,6 +529,8 @@ struct Tile: AnimatedFrame {
 	// The edges of the last picture shown; a resized window can arrive with its old content and a hole.
 	int capturedEdges[5] {-1, -1, -1, -1, -1};
 	qint64 capturedRefusedSince = 0;
+	// Since when it keeps its picture while its box shrinks: holdsPicture().
+	qint64 pictureHeldSince = 0;
 	ComPtr<IDCompositionVisual> retained;
 	ComPtr<IDCompositionScaleTransform> retainedScale;
 	QSize retainedSize;
@@ -834,6 +838,8 @@ private:
 	bool stretchRetained(Tile& tile);
 	void startCapture(Tile& tile, HWND window);
 	bool takeCapture(Tile& tile, HWND window);
+	[[nodiscard]] static bool shrinking(const Tile& tile, qint64 now);
+	[[nodiscard]] static bool holdsPicture(const Tile& tile, qint64 now);
 	bool attachCaptured(Tile& tile);
 	bool seedCapture(Tile& tile, HWND window);
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
@@ -855,7 +861,6 @@ private:
 	bool scaleContent(IDCompositionVisual* content, ComPtr<IDCompositionScaleTransform>& scale, const Tile& tile, double width, double height);
 	bool extendEdges(Tile& tile);
 	[[nodiscard]] static QSizeF boxOf(const Tile& tile);
-	[[nodiscard]] static bool paintedFor(const Tile& tile, const QRect& target);
 	bool startGrowths(qint64 now);
 	void openPlacements(qint64 now, bool all);
 	[[nodiscard]] static bool openingReady(Tile& tile, HWND window, qint64 now);
@@ -1863,21 +1868,16 @@ bool Scene::scaleContent(IDCompositionVisual* content, ComPtr<IDCompositionScale
 	    && SUCCEEDED(content->SetTransform(scale.Get())) && (kept = std::move(scale), true);
 }
 
-bool Scene::paintedFor(const Tile& tile, const QRect& target) {
-	const auto shown = tile.capturedSize.cx > 0 ? QSize(tile.capturedSize.cx, tile.capturedSize.cy) : tile.liveSize;
-	return shown.width() >= target.width() - 4 && shown.height() >= target.height() - 4;
-}
-
 bool Scene::startGrowths(qint64 now) {
 	auto started = false;
 	for (auto& [hwnd, tile]: this->tiles) {
 		if (!tile->growth.has_value()) continue;
 		const auto waited = (now - tile->growth->since) * 1000 / frequency();
-		const auto painted = Scene::paintedFor(*tile, tile->growth->target);
-		if (!painted && waited < GrowthWaitMs && tile->capture != nullptr && !tile->capture->failed()) continue;
+		const auto pictured = tile->capturedSize.cx > 0;
+		if (!pictured && waited < GrowthWaitMs && tile->capture != nullptr && !tile->capture->failed()) continue;
 		const auto growth = *std::exchange(tile->growth, std::nullopt);
 		started |= this->update(*tile, tile->at(now), growth.target, now, growth.cornerRadius);
-		qCDebug(logDwindleScene) << "Growing" << hwnd << "to" << growth.target << (painted ? "painted" : "not painted yet") << "after" << waited << "ms";
+		qCDebug(logDwindleScene) << "Growing" << hwnd << "to" << growth.target << (pictured ? "with its picture" : "without a picture") << "after" << waited << "ms";
 	}
 	if (started)
 		this->idle.start(static_cast<int>(std::max(dwindle::animations().move.seconds, dwindle::animations().popIn.seconds) * 1000) + SettleMs);
@@ -2126,8 +2126,43 @@ bool Scene::seedCapture(Tile& tile, HWND window) {
 	return this->stretchCaptured(tile) && this->setTileContent(tile, tile.captured.Get());
 }
 
+bool Scene::shrinking(const Tile& tile, qint64 now) {
+	if (tile.opening || tile.leaving || tile.start == 0 || tile.target.isEmpty() || !Scene::expandsEdges()) return false;
+	// A window left alone gains half the screen across and loses the few pixels of a gap down: that one grows.
+	const auto lost = tile.from.width() - tile.target.width() + tile.from.height() - tile.target.height();
+	if (lost <= 0) return false;
+	const auto box = tile.at(now);
+	return box.width() > tile.target.width() + ShrunkWithin || box.height() > tile.target.height() + ShrunkWithin;
+}
+
+// A window that shrinks keeps the first picture of its new size until its box is there. Browsers give that one at once,
+// with the page still laid out for the old size, and the page laid out anew some 100 ms later: taken halfway, what its
+// last pixels fill changes at once in the middle of the move. Hyprland does take it: this is the user's choice.
+// An empty or plain picture is not worth keeping.
+bool Scene::holdsPicture(const Tile& tile, qint64 now) {
+	if (tile.capturedSize.cx <= 0 || tile.capturedLook != LiveCapture::Look::Drawn || !Scene::shrinking(tile, now)) return false;
+	const auto box = tile.at(now);
+	const auto fits = [](double side, int target, LONG picture) { return side <= target + ShrunkWithin || picture <= target + 4; };
+	return fits(box.width(), tile.target.width(), tile.capturedSize.cx) && fits(box.height(), tile.target.height(), tile.capturedSize.cy);
+}
+
 bool Scene::takeCapture(Tile& tile, HWND window) {
 	if (tile.capture == nullptr) return false;
+	// The capture goes on meanwhile and keeps the newest picture for when this one is let go.
+	const auto asked = counter();
+	if (Scene::holdsPicture(tile, asked)) {
+		if (tile.pictureHeldSince == 0) {
+			tile.pictureHeldSince = asked;
+			qCDebug(logDwindleScene) << "Shrinking" << window << "keeps its picture of" << tile.capturedSize.cx << "x" << tile.capturedSize.cy
+			                         << "in a box of" << tile.at(asked).size();
+		}
+		return false;
+	}
+	if (tile.pictureHeldSince != 0) {
+		qCDebug(logDwindleScene) << "Shrinking" << window << "lets its picture go after" << (asked - tile.pictureHeldSince) * 1000 / frequency()
+		                         << "ms in a box of" << tile.at(asked).size();
+		tile.pictureHeldSince = 0;
+	}
 	const auto previous = tile.capturedSize;
 	const auto accept = [&tile, window](SIZE size, const int (&edges)[5], bool padded) {
 		const auto now = counter();
@@ -2178,7 +2213,7 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 	const auto box = Scene::expandsEdges() ? Scene::boxOf(tile) : QSizeF();
 	tile.capturedPast.borders.box = {std::lround(box.width()), std::lround(box.height())};
 	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept,
-	                        tile.opening ? &tile.capturedLook : nullptr, &tile.capturedPast.borders))
+	                        tile.opening || Scene::shrinking(tile, took) ? &tile.capturedLook : nullptr, &tile.capturedPast.borders))
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
@@ -2951,7 +2986,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 			tile.growth.reset();
 			const auto grows = placement.target.width() > origins[i]->width() + 1 || placement.target.height() > origins[i]->height() + 1;
 			if (DwindleScene::stretchesContent() && Scene::expandsEdges() && grows && !instant && placement.fullscreen == DwindleFullscreen::None
-			    && tile.capture != nullptr && !tile.capture->failed() && !Scene::paintedFor(tile, placement.target))
+			    && tile.capture != nullptr && !tile.capture->failed() && tile.capturedSize.cx <= 0)
 			{
 				// The first time it has no animation to go on with: it stays where it is.
 				if (tile.target.isEmpty() && !this->update(tile, *origins[i], origins[i]->toRect(), start, std::nullopt)) return false;

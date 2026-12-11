@@ -46,7 +46,7 @@ public:
 		static constexpr LONG Beside = 18;
 		static constexpr LONG Deep = 24;
 		static constexpr LONG Corner = 8;
-		// The box it is shown in: they are only made for a picture smaller than it.
+		// The box it is shown in: for a picture smaller than it they are made again each time, else once for its size.
 		SIZE box {};
 		Microsoft::WRL::ComPtr<IDCompositionSurface> right;
 		Microsoft::WRL::ComPtr<IDCompositionSurface> bottom;
