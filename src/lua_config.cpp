@@ -202,6 +202,7 @@ void LuaConfig::close() {
 	this->recorded.clear();
 	this->mWindowRules.clear();
 	this->mWorkspaceRules.clear();
+	this->mLayerRules.clear();
 	this->mAnimations.reset();
 	this->mErrors.clear();
 	this->currentSubmap.clear();
@@ -272,6 +273,7 @@ bool LuaConfig::load() {
 	this->refreshAnimations();
 	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
 	HyprBlur::instance()->notifyChanged();
+	if (this->layerRulesChanged) this->layerRulesChanged();
 	return true;
 }
 
@@ -311,6 +313,7 @@ QByteArray LuaConfig::evaluate(const QString& code) {
 	if (!this->call(0, QStringLiteral("eval"))) return this->mErrors.last().toUtf8();
 	QTimer::singleShot(0, DecorationManager::instance(), [] { DecorationManager::instance()->rulesChanged(); });
 	HyprBlur::instance()->notifyChanged();
+	if (this->layerRulesChanged) this->layerRulesChanged();
 	return QByteArray("ok");
 }
 
@@ -379,7 +382,9 @@ void LuaConfig::registerApi() {
 	setFn("curve", LuaConfig::curve);
 	setFn("animation", LuaConfig::animation);
 
-	for (const auto* name: {"layer_rule", "monitor", "gesture", "device", "permission", "plugin", "timer"})
+	setFn("layer_rule", LuaConfig::layerRule);
+
+	for (const auto* name: {"monitor", "gesture", "device", "permission", "plugin", "timer"})
 	{
 		lua_pushstring(L, name);
 		lua_pushcclosure(L, LuaConfig::record, 1);
@@ -660,12 +665,10 @@ int LuaConfig::notificationCreate(lua_State* L) {
 	return 0;
 }
 
-int LuaConfig::windowRule(lua_State* L) {
-	auto* self = LuaConfig::self(L);
-	if (!lua_istable(L, 1)) {
-		self->addError(sourceInfo(L) + QStringLiteral(": hl.window_rule: argument must be a table"));
-		return 0;
-	}
+namespace {
+
+// The table of hl.window_rule and hl.layer_rule: what it matches and what it does.
+HyprWindowRule readRule(lua_State* L) {
 	const auto scalar = [L](int index) {
 		if (lua_isboolean(L, index)) return QString(lua_toboolean(L, index) != 0 ? "true" : "false");
 		if (lua_istable(L, index)) return QString();
@@ -692,7 +695,28 @@ int LuaConfig::windowRule(lua_State* L) {
 		}
 		lua_pop(L, 1);
 	}
-	self->mWindowRules.append(rule);
+	return rule;
+}
+
+} // namespace
+
+int LuaConfig::windowRule(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	if (!lua_istable(L, 1)) {
+		self->addError(sourceInfo(L) + QStringLiteral(": hl.window_rule: argument must be a table"));
+		return 0;
+	}
+	self->mWindowRules.append(readRule(L));
+	return 0;
+}
+
+int LuaConfig::layerRule(lua_State* L) {
+	auto* self = LuaConfig::self(L);
+	if (!lua_istable(L, 1)) {
+		self->addError(sourceInfo(L) + QStringLiteral(": hl.layer_rule: argument must be a table"));
+		return 0;
+	}
+	self->mLayerRules.append(readRule(L));
 	return 0;
 }
 

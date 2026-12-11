@@ -42,6 +42,19 @@ public:
 	// A slide may be showing the picture: it is not repainted under it.
 	void setBusy(bool busy) { this->busy = busy; }
 
+	// A picture other processes can open (a legacy shared handle), of the monitor's whole area.
+	struct Shared {
+		QRect monitor;
+		quintptr handle = 0;
+		// Grows every time a picture is painted into it.
+		quint64 painted = 0;
+		bool operator==(const Shared&) const = default;
+	};
+	// The newest shared picture of each monitor's wallpaper.
+	[[nodiscard]] static std::vector<Shared> shared();
+	// `published` runs on the main thread whenever shared() may have changed.
+	static void setPublished(std::function<void()> published);
+
 private:
 	void capturePicture();
 	void arrived();
@@ -65,8 +78,9 @@ private:
 	std::vector<quint32> painted;
 	ComPtr<IDCompositionSurface> surface;
 	// The same picture where other Direct3D devices can open it.
-	ComPtr<ID3D11Texture2D> shared;
+	ComPtr<ID3D11Texture2D> sharedPicture;
 	HANDLE sharedHandle = nullptr;
+	quint64 sharedPainted = 0;
 	QRect monitor;
 	HWND window = nullptr;
 	QRect area;

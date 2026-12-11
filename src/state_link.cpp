@@ -33,6 +33,9 @@
 #include "output_names.hpp"
 #include "focus_shadow.hpp"
 #include "hypr_blur.hpp"
+#include "blur_layer.hpp"
+#include "blurred_wallpaper.hpp"
+#include "hypr_window_rules.hpp"
 
 namespace qs::windows {
 
@@ -195,6 +198,41 @@ void StateLink::sendBinds() {
 	});
 }
 
+void StateLink::sendLayerRules(bool always) {
+	const auto pairs = [](const QList<std::pair<QString, QString>>& list) {
+		QCborArray array;
+		for (const auto& [key, value]: list) array.append(QCborArray {key, value});
+		return array;
+	};
+	QCborArray list;
+	auto blurs = false;
+	for (const auto& rule: LuaConfig::instance()->layerRules()) {
+		list.append(QCborMap {{QStringLiteral("match"), pairs(rule.match)}, {QStringLiteral("fx"), pairs(rule.effects)}});
+		for (const auto& [key, value]: rule.effects)
+			if (key == QStringLiteral("blur") && hyprRuleEnabled(value)) blurs = true;
+	}
+	BlurLayer::instance()->setWallpaperWanted(blurs);
+	const QCborMap message {{QStringLiteral("t"), QStringLiteral("layerRules")}, {QStringLiteral("list"), list}};
+	if (!always && message == this->layerRulesSent) return;
+	this->layerRulesSent = message;
+	this->send(message);
+}
+
+void StateLink::sendWallpaperBlur(bool always) {
+	QCborArray list;
+	for (const auto& picture: BlurredWallpaper::shared()) {
+		list.append(QCborMap {
+		    {QStringLiteral("mon"), rectValue(picture.monitor)},
+		    {QStringLiteral("h"), static_cast<qint64>(picture.handle)},
+		    {QStringLiteral("n"), static_cast<qint64>(picture.painted)},
+		});
+	}
+	const QCborMap message {{QStringLiteral("t"), QStringLiteral("wallBlur")}, {QStringLiteral("list"), list}};
+	if (!always && message == this->wallpaperBlurSent) return;
+	this->wallpaperBlurSent = message;
+	this->send(message);
+}
+
 void StateLink::loadHyprlandConfig() {
 	if (this->hyprlandConfig) {
 		this->sendBinds();
@@ -217,6 +255,7 @@ void StateLink::loadHyprlandConfig() {
 		if (auto* bridge = ShellBridge::instance()) bridge->publishEvent("submap", submap.toUtf8());
 		return true;
 	});
+	lua->setLayerRulesChangedCallback([this] { this->sendLayerRules(false); });
 	if (lua->load()) {
 		KeyBinds::instance()->load();
 		QTimer::singleShot(0, this, [lua] { lua->start(); });
@@ -406,10 +445,15 @@ void StateLink::attach(Sink sink) {
 		PanelStack::instance()->setLayerRequest([this](qint64 id) {
 			this->send({{QStringLiteral("t"), QStringLiteral("panelLayer")}, {QStringLiteral("id"), id}});
 		});
+		BlurredWallpaper::setPublished([this] { this->sendWallpaperBlur(false); });
 	}
 
 	this->sendDesktops();
-	if (this->hyprlandConfig) this->sendBinds();
+	if (this->hyprlandConfig) {
+		this->sendBinds();
+		this->sendLayerRules(true);
+	}
+	this->sendWallpaperBlur(true);
 	this->shownSent = -2;
 	this->sendShown();
 	this->send({

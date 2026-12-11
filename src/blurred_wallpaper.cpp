@@ -108,6 +108,26 @@ std::vector<BlurredWallpaper*>& all() {
 	return *list;
 }
 
+quint64& paintedCount() {
+	static quint64 count = 0;
+	return count;
+}
+
+std::function<void()>& publishedCallback() {
+	static auto* callback = new std::function<void()>();
+	return *callback;
+}
+
+// Told on the next turn, once: several pictures may change at once, and an owner may be in the middle of something.
+void publish() {
+	static auto pending = false;
+	if (!publishedCallback() || std::exchange(pending, true)) return;
+	QTimer::singleShot(0, [] {
+		pending = false;
+		if (publishedCallback()) publishedCallback()();
+	});
+}
+
 ComPtr<IDCompositionSurface> copyShared(HANDLE shared, IDCompositionDevice* composition, ID3D11DeviceContext* context, const QRect& monitor) {
 	if (composition == nullptr || context == nullptr) return nullptr;
 	ComPtr<ID3D11Device> device;
@@ -119,7 +139,10 @@ ComPtr<IDCompositionSurface> copyShared(HANDLE shared, IDCompositionDevice* comp
 
 } // namespace
 
-BlurredWallpaper::~BlurredWallpaper() { std::erase(all(), this); }
+BlurredWallpaper::~BlurredWallpaper() {
+	std::erase(all(), this);
+	if (this->sharedHandle != nullptr) publish();
+}
 
 Microsoft::WRL::ComPtr<IDCompositionSurface> BlurredWallpaper::copyFor(IDCompositionDevice* composition, ID3D11DeviceContext* context,
                                                                        HWND window, const QRect& monitor) {
@@ -278,7 +301,7 @@ bool BlurredWallpaper::paint() {
 }
 
 void BlurredWallpaper::paintShared(ID2D1Effect* blurred) {
-	if (this->shared == nullptr) {
+	if (this->sharedPicture == nullptr) {
 		D3D11_TEXTURE2D_DESC description {};
 		description.Width = static_cast<UINT>(this->area.width());
 		description.Height = static_cast<UINT>(this->area.height());
@@ -288,21 +311,41 @@ void BlurredWallpaper::paintShared(ID2D1Effect* blurred) {
 		description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 		description.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
 		ComPtr<IDXGIResource> resource;
-		if (FAILED(this->d3d->CreateTexture2D(&description, nullptr, this->shared.GetAddressOf()))
-		    || FAILED(this->shared.As(&resource)) || FAILED(resource->GetSharedHandle(&this->sharedHandle)))
+		if (FAILED(this->d3d->CreateTexture2D(&description, nullptr, this->sharedPicture.GetAddressOf()))
+		    || FAILED(this->sharedPicture.As(&resource)) || FAILED(resource->GetSharedHandle(&this->sharedHandle)))
 		{
 			qCWarning(logWallpaper) << "The blurred wallpaper cannot be shared; the tiles' scene blurs live";
-			this->shared.Reset();
+			this->sharedPicture.Reset();
 			this->sharedHandle = nullptr;
 			return;
 		}
 	}
 	ComPtr<IDXGISurface> into;
-	if (FAILED(this->shared.As(&into)) || !drawInto(this->draw.Get(), this->area, into.Get(), {}, blurred)) return;
+	if (FAILED(this->sharedPicture.As(&into)) || !drawInto(this->draw.Get(), this->area, into.Get(), {}, blurred)) return;
 	ComPtr<ID3D11DeviceContext> context;
 	this->d3d->GetImmediateContext(context.GetAddressOf());
 	context->Flush();
+	this->sharedPainted = ++paintedCount();
+	publish();
 }
+
+std::vector<BlurredWallpaper::Shared> BlurredWallpaper::shared() {
+	std::vector<Shared> pictures;
+	for (const auto* one: all()) {
+		if (one->sharedHandle == nullptr || one->sharedPainted == 0) continue;
+		const auto found = std::ranges::find_if(pictures, [one](const Shared& known) { return known.monitor == one->monitor; });
+		const auto picture = Shared {
+		    .monitor = one->monitor,
+		    .handle = reinterpret_cast<quintptr>(one->sharedHandle),
+		    .painted = one->sharedPainted,
+		};
+		if (found == pictures.end()) pictures.push_back(picture);
+		else if (found->painted < picture.painted) *found = picture;
+	}
+	return pictures;
+}
+
+void BlurredWallpaper::setPublished(std::function<void()> published) { publishedCallback() = std::move(published); }
 
 std::unique_ptr<MovingWallpaper> MovingWallpaper::follow(IDCompositionDevice* composition, ID3D11DeviceContext* context, HWND window,
                                                          const QRect& monitor) {

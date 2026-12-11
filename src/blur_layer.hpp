@@ -43,6 +43,10 @@ public:
 	// Any thread: the pointer moved.
 	static void notePointer();
 
+	// The shell's panels blur the wallpaper: each monitor keeps its picture of it (BlurredWallpaper), even with
+	// no blurred window to show.
+	void setWallpaperWanted(bool wanted);
+
 	void schedule();
 	// Brings every blur up to date now and waits for it to reach the screen: for whoever hands the
 	// picture back to the real windows (the scene, before it hides).
@@ -70,6 +74,7 @@ private:
 	QTimer orderTimer;
 	QTimer calmTimer;
 	bool watchingPointer = false;
+	bool wallpaperWanted = false;
 };
 
 } // namespace qs::windows

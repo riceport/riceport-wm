@@ -60,6 +60,10 @@ public:
 	[[nodiscard]] QString ruleEffectFor(TrackedWindow* window, const QString& key) const;
 	[[nodiscard]] bool hasRuleEffect(const QString& key) const;
 	[[nodiscard]] const QList<HyprWorkspaceRule>& workspaceRules() const { return this->mWorkspaceRules; }
+	// hl.layer_rule calls in the order they came, from the config and from eval.
+	[[nodiscard]] const QList<HyprWindowRule>& layerRules() const { return this->mLayerRules; }
+	// Runs after the config is loaded and after each eval: the layer rules may have changed.
+	void setLayerRulesChangedCallback(std::function<void()> callback) { this->layerRulesChanged = std::move(callback); }
 	[[nodiscard]] const QHash<QString, QString>& environment() const { return this->mEnvironment; }
 	[[nodiscard]] const HyprAnimationTree& animations() const { return this->mAnimations; }
 	[[nodiscard]] const QStringList& errors() const { return this->mErrors; }
@@ -111,6 +115,7 @@ private:
 	static int curve(lua_State* L);
 	static int animation(lua_State* L);
 	static int windowRule(lua_State* L);
+	static int layerRule(lua_State* L);
 	static int workspaceRule(lua_State* L);
 	static bool pushDispatcherFunction(lua_State* L, int index);
 
@@ -126,9 +131,11 @@ private:
 	QHash<QString, int> recorded;
 	QList<HyprWindowRule> mWindowRules;
 	QList<HyprWorkspaceRule> mWorkspaceRules;
+	QList<HyprWindowRule> mLayerRules;
 	HyprAnimationTree mAnimations;
 	QStringList mErrors;
 	std::function<void()> bindsChanged;
+	std::function<void()> layerRulesChanged;
 	std::function<bool(const QString&)> submapHandler;
 	QString mActiveSubmap;
 };

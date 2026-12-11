@@ -322,6 +322,12 @@ void BlurLayer::onOrder(HWND window, bool lowered) {
 
 bool BlurLayer::isLayerWindow(HWND hwnd) { return hwnd != nullptr && GetPropW(hwnd, LAYER_PROP) != nullptr; }
 
+void BlurLayer::setWallpaperWanted(bool wanted) {
+	if (std::exchange(this->wallpaperWanted, wanted) == wanted) return;
+	qCInfo(logBlurLayer) << "The shell's panels" << (wanted ? "blur" : "no longer blur") << "the wallpaper";
+	this->schedule();
+}
+
 void BlurLayer::schedule() {
 	if (this->pending) return;
 	this->pending = true;
@@ -368,7 +374,7 @@ void BlurLayer::update() {
 		}
 		if (blurs.empty()) {
 			if (monitor.layer) monitor.layer->hide();
-			continue;
+			if (!this->wallpaperWanted) continue;
 		}
 
 		const auto sources = SlideBackdrop::wallpaperSources(rect);
@@ -382,11 +388,13 @@ void BlurLayer::update() {
 			}
 			layer->useStill();
 			SetPropW(layer->window(), LAYER_PROP, reinterpret_cast<HANDLE>(1));
-			ShowWindow(layer->window(), SW_SHOWNOACTIVATE);
+			if (!blurs.empty()) ShowWindow(layer->window(), SW_SHOWNOACTIVATE);
 			pinLater(layer->window());
 			monitor.layer = std::move(layer);
 			monitor.sources = sources;
 		}
+		// Kept only for its picture of the wallpaper.
+		if (blurs.empty()) continue;
 
 		auto* host = monitor.layer->window();
 		auto* top = sources.last();

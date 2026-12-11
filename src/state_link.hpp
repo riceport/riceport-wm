@@ -47,6 +47,10 @@ private:
 	void sendShown();
 	void sendDesktops();
 	void sendBinds();
+	// The dot's hl.layer_rule calls, for the shell's panels.
+	void sendLayerRules(bool always);
+	// The pictures of the blurred wallpaper the shell's panels draw under them.
+	void sendWallpaperBlur(bool always);
 	void watchSettings(const QString& group);
 	void publishSetting(const QString& key, bool changed) const;
 
@@ -59,6 +63,8 @@ private:
 	QHash<QString, SettingEntry> settings;
 	QSet<QString> settingGroups;
 	bool touchpadWatched = false;
+	QCborMap layerRulesSent;
+	QCborMap wallpaperBlurSent;
 	bool hyprlandConfig = false;
 };
 
