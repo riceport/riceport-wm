@@ -16,6 +16,10 @@ public:
 	// `arrived` runs on a capture thread whenever a new picture is waiting.
 	// The buffers are made at least `room` big, so a window that grows never loses a picture.
 	static std::unique_ptr<LiveCapture> start(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived);
+	// The same from another thread, as setting a capture up takes longer than a frame: it never holds the caller
+	// back. One that cannot be made tells so in failed().
+	static std::unique_ptr<LiveCapture> startSoon(HWND window, IDXGIDevice* device, SIZE room);
+	[[nodiscard]] bool failed() const;
 	~LiveCapture();
 
 	LiveCapture(const LiveCapture&) = delete;
@@ -48,5 +52,6 @@ public:
 
 private:
 	LiveCapture() = default;
+	static void setUp(const std::shared_ptr<State>& state, HWND window, IDXGIDevice* device, SIZE room);
 	std::shared_ptr<State> state;
 };

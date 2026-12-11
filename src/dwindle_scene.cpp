@@ -714,7 +714,8 @@ public:
 	[[nodiscard]] bool lacksPicture(HWND window) const {
 		if (!this->ownsPlacement()) return false;
 		const auto found = this->tiles.find(window);
-		return found != this->tiles.end() && found->second->capture != nullptr && found->second->captured == nullptr;
+		return found != this->tiles.end() && found->second->capture != nullptr && !found->second->capture->failed()
+		    && found->second->captured == nullptr;
 	}
 	[[nodiscard]] bool showsPicture(HWND window) const {
 		if (!this->ownsPlacement() || !IsWindowVisible(this->host)) return false;
@@ -1732,7 +1733,7 @@ bool Scene::stretchRetained(Tile& tile) {
 
 void Scene::startCapture(Tile& tile, HWND window) {
 	if (!DwindleScene::stretchesContent() || tile.capture != nullptr) return;
-	tile.capture = LiveCapture::start(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()}, {});
+	tile.capture = LiveCapture::startSoon(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()});
 	qCDebug(logDwindleScene) << "Dwindle capture" << window << (tile.capture != nullptr ? "started" : "unavailable");
 	if (tile.capture == nullptr) return;
 	tile.holdsPlacement = true;
@@ -1756,7 +1757,7 @@ void Scene::openPlacements(qint64 now, bool all) {
 		if (!tile->holdsPlacement) continue;
 		const auto pictured = tile->capturedSize.cx > 0;
 		const auto waited = (now - tile->captureStarted) * 1000 / frequency();
-		if (!all && !pictured && waited < FirstPictureWaitMs) continue;
+		if (!all && !pictured && waited < FirstPictureWaitMs && tile->capture != nullptr && !tile->capture->failed()) continue;
 		tile->holdsPlacement = false;
 		opened = true;
 		qCDebug(logDwindleScene) << "Dwindle placement opens" << hwnd
@@ -1771,6 +1772,7 @@ void Scene::openPlacements(qint64 now, bool all) {
 bool Scene::openingReady(Tile& tile, HWND window, qint64 now) {
 	if (!IsWindowVisible(window)) return true;
 	const auto waited = (now - tile.captureStarted) * 1000 / frequency();
+	if (tile.capture != nullptr && tile.capture->failed()) return true;
 	const auto fits = [&tile](const QSize& size) {
 		return std::abs(size.width() - tile.capturedSize.cx) <= 4 && std::abs(size.height() - tile.capturedSize.cy) <= 4;
 	};
@@ -1928,7 +1930,7 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 }
 
 void Scene::retainMoving(Tile& tile, HWND window, const QRect& target, qint64 now, QImage& screen) {
-	if (tile.target.isEmpty() || tile.retained != nullptr || tile.waitingForSize || tile.closeSourceUntil != 0
+	if (tile.target.isEmpty() || tile.holdsPlacement || tile.retained != nullptr || tile.waitingForSize || tile.closeSourceUntil != 0
 	    || tile.visibleContent != tile.liveFrame.Get() || tile.opacityAt(now) < 0.999f
 	    || (tile.popStart != 0 && now - tile.popStart < dwindle::animations().popIn.seconds * frequency()))
 		return;
@@ -1987,7 +1989,8 @@ bool Scene::alignLiveReflow(Tile& tile) {
 }
 
 void Scene::retain(Tile& tile, const DwindleTile& placement, const QImage& before, bool dimmed) {
-	if (before.isNull() || placement.previous.isEmpty()
+	if (before.isNull()) return;
+	if (placement.previous.isEmpty()
 	    || placement.previous.size() == placement.target.size()
 	    || !this->work.contains(placement.previous) || frame(placement.window) != placement.previous
 	    || !isUncovered(placement.window, placement.previous, this->host, !DwindleScene::stretchesContent())) {
@@ -2528,7 +2531,8 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		if (releaser()) releaser()({it->first});
 		it = this->tiles.erase(it);
 	}
-	const auto needFrame = this->tiles.empty() && std::ranges::any_of(plan, [](const auto& tile) {
+	// Where windows stretch, their live copies do from the start, and hold still until the captures take over.
+	const auto needFrame = !DwindleScene::stretchesContent() && this->tiles.empty() && std::ranges::any_of(plan, [](const auto& tile) {
 		return !tile.previous.isEmpty() && tile.previous.size() != tile.target.size();
 	});
 	this->beforeDimmed = InactiveDim::instance()->showing();

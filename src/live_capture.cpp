@@ -1,8 +1,11 @@
 #include "live_capture.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
+
+#include <qthreadpool.h>
 
 #include <d3d10.h>
 #include <d3d11.h>
@@ -32,6 +35,7 @@ struct LiveCapture::State {
 	GraphicsCaptureSession session {nullptr};
 	winrt::event_token token {};
 	bool open = true;
+	std::atomic<bool> failed = false;
 	ComPtr<ID3D11Texture2D> probe;
 	ComPtr<ID3D11Texture2D> grid;
 	ComPtr<ID3D11Texture2D> seam;
@@ -157,60 +161,102 @@ bool isPadded(ID3D11DeviceContext* context, ID3D11Texture2D* source, ComPtr<ID3D
 
 } // namespace
 
+// Throws when the window cannot be captured.
+void LiveCapture::setUp(const std::shared_ptr<State>& state, HWND window, IDXGIDevice* device, SIZE room) {
+	if (!GraphicsCaptureSession::IsSupported()) winrt::throw_hresult(E_NOTIMPL);
+	protectDevice(device);
+
+	winrt::com_ptr<::IInspectable> inspectable;
+	winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(device, inspectable.put()));
+	state->device = inspectable.as<IDirect3DDevice>();
+
+	auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+	GraphicsCaptureItem item {nullptr};
+	winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item)));
+	const auto itemSize = item.Size();
+	if (itemSize.Width <= 0 || itemSize.Height <= 0) winrt::throw_hresult(E_INVALIDARG);
+	state->poolSize = {std::max<int32_t>(itemSize.Width, room.cx), std::max<int32_t>(itemSize.Height, room.cy)};
+
+	auto pool = Direct3D11CaptureFramePool::CreateFreeThreaded(state->device, Format, 2, state->poolSize);
+	auto session = pool.CreateCaptureSession(item);
+	session.IsBorderRequired(false);
+	session.IsCursorCaptureEnabled(false);
+
+	std::weak_ptr<State> weak = state;
+	const auto token = pool.FrameArrived([weak](const Direct3D11CaptureFramePool& pool, auto const&) {
+		auto state = weak.lock();
+		if (state == nullptr) return;
+		auto frame = pool.TryGetNextFrame();
+		if (frame == nullptr) return;
+		const auto content = frame.ContentSize();
+		std::function<void()> notify;
+		{
+			auto guard = std::lock_guard(state->lock);
+			if (!state->open) return;
+			if (content.Width > state->poolSize.Width || content.Height > state->poolSize.Height) {
+				state->poolSize = content;
+				pool.Recreate(state->device, Format, 2, content);
+				return;
+			}
+			state->frame = frame;
+			notify = state->arrived;
+		}
+		if (notify) notify();
+	});
+	auto wanted = false;
+	{
+		auto guard = std::lock_guard(state->lock);
+		wanted = state->open;
+		if (wanted) {
+			state->token = token;
+			state->pool = pool;
+			state->session = session;
+		}
+	}
+	if (!wanted) {
+		pool.FrameArrived(token);
+		session.Close();
+		pool.Close();
+		return;
+	}
+	session.StartCapture();
+}
+
 std::unique_ptr<LiveCapture> LiveCapture::start(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived) {
 	if (window == nullptr || device == nullptr || !IsWindow(window)) return nullptr;
+	auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
+	capture->state = std::make_shared<State>();
+	capture->state->arrived = std::move(arrived);
 	try {
-		if (!GraphicsCaptureSession::IsSupported()) return nullptr;
-		protectDevice(device);
-		auto state = std::make_shared<State>();
-		state->arrived = std::move(arrived);
-
-		winrt::com_ptr<::IInspectable> inspectable;
-		winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(device, inspectable.put()));
-		state->device = inspectable.as<IDirect3DDevice>();
-
-		auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-		GraphicsCaptureItem item {nullptr};
-		winrt::check_hresult(interop->CreateForWindow(window, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item)));
-		const auto itemSize = item.Size();
-		if (itemSize.Width <= 0 || itemSize.Height <= 0) return nullptr;
-		state->poolSize = {std::max<int32_t>(itemSize.Width, room.cx), std::max<int32_t>(itemSize.Height, room.cy)};
-
-		state->pool = Direct3D11CaptureFramePool::CreateFreeThreaded(state->device, Format, 2, state->poolSize);
-		state->session = state->pool.CreateCaptureSession(item);
-		state->session.IsBorderRequired(false);
-		state->session.IsCursorCaptureEnabled(false);
-
-		std::weak_ptr<State> weak = state;
-		state->token = state->pool.FrameArrived([weak](const Direct3D11CaptureFramePool& pool, auto const&) {
-			auto state = weak.lock();
-			if (state == nullptr) return;
-			auto frame = pool.TryGetNextFrame();
-			if (frame == nullptr) return;
-			const auto content = frame.ContentSize();
-			std::function<void()> notify;
-			{
-				auto guard = std::lock_guard(state->lock);
-				if (!state->open) return;
-				if (content.Width > state->poolSize.Width || content.Height > state->poolSize.Height) {
-					state->poolSize = content;
-					pool.Recreate(state->device, Format, 2, content);
-					return;
-				}
-				state->frame = frame;
-				notify = state->arrived;
-			}
-			if (notify) notify();
-		});
-		state->session.StartCapture();
-
-		auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
-		capture->state = std::move(state);
-		return capture;
+		LiveCapture::setUp(capture->state, window, device, room);
 	} catch (...) {
 		return nullptr;
 	}
+	return capture;
 }
+
+std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* device, SIZE room) {
+	if (window == nullptr || device == nullptr || !IsWindow(window)) return nullptr;
+	static auto* workers = [] {
+		auto* pool = new QThreadPool(); // NOLINT
+		pool->setMaxThreadCount(4);
+		return pool;
+	}();
+	auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
+	capture->state = std::make_shared<State>();
+	workers->start([state = capture->state, window, device = ComPtr<IDXGIDevice>(device), room] {
+		static thread_local const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		(void) apartment;
+		try {
+			LiveCapture::setUp(state, window, device.Get(), room);
+		} catch (...) {
+			state->failed.store(true);
+		}
+	});
+	return capture;
+}
+
+bool LiveCapture::failed() const { return this->state->failed.load(); }
 
 LiveCapture::~LiveCapture() {
 	if (this->state == nullptr) return;
