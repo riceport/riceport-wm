@@ -944,6 +944,7 @@ private:
 	bool shareFade(Tile& tile);
 	bool addBlur(Tile& tile, HWND window, bool floating);
 	bool attachBlur(Tile& tile, bool live);
+	bool blursLive(bool floating);
 	IDCompositionSurface* wallpaperPicture();
 	bool fadeLeavingBlur(Tile& tile, float from, qint64 now);
 	Mirror* mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created);
@@ -1290,8 +1291,10 @@ bool Scene::makeTileColor() {
 	return this->tileColor != nullptr;
 }
 
+// A window that has left the screen is forgotten by the rules, whose opacity then reads as full: its copy keeps the
+// one it had, which is also where Hyprland fades a closing window from.
 bool Scene::syncAlpha(Thumbnail& thumb, HWND window) {
-	if (thumb.handle == nullptr) return false;
+	if (thumb.handle == nullptr || !IsWindowVisible(window)) return false;
 	const auto alpha = thumbnailOpacity(window, DecorationManager::opacityOf(window).now());
 	if (alpha == thumb.alpha) return false;
 	DWM_THUMBNAIL_PROPERTIES props {};
@@ -1493,11 +1496,15 @@ bool Scene::shareFade(Tile& tile) {
 // Hyprland's shouldUseNewBlurOptimizations(): under a tiled window the blur is always the wallpaper's, made
 // beforehand; only floating and special windows blur what is behind them live. Here it also spares each tile a blur
 // with a copy of every other tile in it, which DWM left out of some frames when many opened in a row.
-bool Scene::addBlur(Tile& tile, HWND window, bool floating) {
-	if (!blursBehind(window) || this->backdropWindow == nullptr) return false;
+bool Scene::blursLive(bool floating) {
 	const auto still = hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()
 	                || (hypr::optionValue(QStringLiteral("decoration:blur:new_optimizations")).toBool() && !floating && this->dim == nullptr);
-	const auto live = !still || this->wallpaperPicture() == nullptr;
+	return !still || this->wallpaperPicture() == nullptr;
+}
+
+bool Scene::addBlur(Tile& tile, HWND window, bool floating) {
+	if (!blursBehind(window) || this->backdropWindow == nullptr) return false;
+	const auto live = this->blursLive(floating);
 	const auto attached = this->attachBlur(tile, live);
 	qCDebug(logDwindleScene) << "Blur under" << window << (attached ? live ? "live" : "from the picture" : "unavailable");
 	return attached;
@@ -2177,10 +2184,11 @@ bool Scene::stretchCaptured(Tile& tile) {
 }
 
 bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
-	if (tile.capturedFade == nullptr) return false;
+	if (tile.capturedFade == nullptr || !IsWindowVisible(window)) return false;
 	const auto alpha = static_cast<float>(DecorationManager::opacityOf(window).now());
 	if (alpha == tile.capturedAlpha) return false;
 	if (FAILED(tile.capturedFade->SetOpacity(alpha))) return false;
+	qCDebug(logDwindleScene) << "Copy of" << window << "opacity" << tile.capturedAlpha << "->" << alpha;
 	tile.capturedAlpha = alpha;
 	return true;
 }
@@ -2709,7 +2717,8 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	    || FAILED(tile.container->SetClip(tile.clip.Get()))
 	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf())) || !this->makeBody(tile))
 		return false;
-	if (close.blurred && this->backdropWindow != nullptr) this->attachBlur(tile, !hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool());
+	// The blur it had while open, so it goes on from that same picture: a live one would start out empty for a frame.
+	if (close.blurred && this->backdropWindow != nullptr) this->attachBlur(tile, this->blursLive(close.floating));
 	tile.capturedSurface = close.surface != nullptr
 	                         ? close.surface
 	                         : LiveCapture::paint(this->device.Get(), graphics().context.Get(), close.texture.Get(), close.size);
@@ -2742,7 +2751,8 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	const auto end = now + static_cast<qint64>((animations.fadeOut.seconds > 0 ? animations.fadeOut.seconds : 0.0) * frequency());
 	qCDebug(logDwindleScene) << "Closing" << window << close.bounds << "to" << goal << "picture"
 	                         << (close.surface != nullptr ? "scene" : close.texture != nullptr ? "kept" : "none")
-	                         << "blur" << (tile.blurVisual != nullptr) << "alpha" << close.alpha << "opacity" << close.opacity;
+	                         << "blur" << (tile.blurVisual == nullptr ? "none" : tile.liveBlur != nullptr ? "live" : "from the picture")
+	                         << "alpha" << close.alpha << "opacity" << close.opacity;
 	this->closingTiles.push_back({std::move(leaving), close.bounds, end});
 	return true;
 }
