@@ -4341,6 +4341,10 @@ void DwindleScene::handPicture(HWND window, std::shared_ptr<LiveCapture> picture
 	});
 }
 
+std::shared_ptr<LiveCapture> DwindleScene::sharedCapture(HWND window) { return shareCapture(window); }
+
+ID3D11DeviceContext* DwindleScene::captureContext() { return graphics().context.Get(); }
+
 std::shared_ptr<LiveCapture> DwindleScene::watchPicture(HWND window, std::function<void()> arrived) {
 	DWORD affinity = 0;
 	if (!DwindleScene::enabled() || !DwindleScene::stretchesContent()

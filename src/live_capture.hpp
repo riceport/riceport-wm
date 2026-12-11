@@ -4,12 +4,15 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include <d3d11.h>
 #include <dcomp.h>
 #include <dxgi.h>
 #include <windows.h>
 #include <wrl/client.h>
+
+#include <qstring.h>
 
 class LiveCapture {
 public:
@@ -27,6 +30,13 @@ public:
 	[[nodiscard]] std::unique_ptr<LiveCapture> share() const;
 	// Some other reader holds it too.
 	[[nodiscard]] bool shared() const;
+	// Whether a picture that changes something came since this reader last asked. Pictures Windows hands over
+	// again unchanged do not count, where Windows tells (11 24H2 and later).
+	bool changedSinceAsked();
+	// The same, telling also what changed, in the picture's pixels. Left empty when it is not known: all of it.
+	bool takeChanges(std::vector<RECT>& changed);
+	// For the log: whether Windows tells what changed, and what it told of the newest picture.
+	[[nodiscard]] QString changeReport() const;
 
 	LiveCapture(const LiveCapture&) = delete;
 	LiveCapture& operator=(const LiveCapture&) = delete;
@@ -72,8 +82,9 @@ public:
 	// so with `last` such a picture does not replace the one already kept.
 	bool keep(ID3D11DeviceContext* context, Microsoft::WRL::ComPtr<ID3D11Texture2D>& kept, SIZE& size, bool last);
 	// Hands the newest picture to `see` as it came, without copying it nor looking at what it holds. The texture is
-	// only good until `see` returns. False when there is none, or it does not fill its texture.
-	bool lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see);
+	// only good until `see` returns. False when there is none, or, with `filled`, it does not fill its texture; without
+	// it, the picture is the top left `size` of the texture.
+	bool lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see, bool filled = true);
 	static Microsoft::WRL::ComPtr<IDCompositionSurface> paint(IDCompositionDevice* composition, ID3D11DeviceContext* context,
 	                                                          ID3D11Texture2D* kept, SIZE size);
 
@@ -87,4 +98,5 @@ private:
 	std::shared_ptr<Closer> closer;
 	// The serial of the last picture this reader took.
 	std::uint64_t taken = 0;
+	std::uint64_t changesSeen = 0;
 };

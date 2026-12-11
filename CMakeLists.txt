@@ -138,6 +138,7 @@ if (WIN32)
         src/black_box.cpp
         src/blur_layer.cpp
         src/blur_sources.cpp
+        src/panel_behind.cpp
         src/drag_stage.cpp
         src/hypr_binds.cpp
         src/lua_config.cpp

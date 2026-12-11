@@ -12,8 +12,12 @@
 #include <d3d11.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <deque>
+#include <vector>
+
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.Graphics.DirectX.h>
@@ -32,6 +36,16 @@ struct LiveCapture::State {
 	Direct3D11CaptureFrame frame {nullptr};
 	// Counts the pictures that came, so each reader tells a new one from one it had.
 	std::uint64_t serial = 0;
+	// Counts the pictures that changed something. Windows hands the same picture over again while other windows
+	// draw; where it tells what changed in each, those do not count.
+	std::uint64_t changes = 0;
+	bool reportsChanges = false;
+	// What the newest picture said changed: -1 unknown, else how many regions and their area.
+	int dirtyCount = -1;
+	long long dirtyArea = 0;
+	// What the last pictures that changed something changed, by their count in `changes`; empty: all of it.
+	static constexpr size_t HISTORY = 16;
+	std::deque<std::pair<std::uint64_t, std::vector<RECT>>> history;
 	std::function<void()> arrived;
 	winrt::Windows::Graphics::SizeInt32 poolSize {};
 	IDirect3DDevice device {nullptr};
@@ -193,6 +207,12 @@ void LiveCapture::setUp(const std::shared_ptr<State>& state, HWND window, IDXGID
 	auto session = pool.CreateCaptureSession(item);
 	session.IsBorderRequired(false);
 	session.IsCursorCaptureEnabled(false);
+	try {
+		// Windows 11 24H2 and later: each picture tells what changed in it.
+		session.DirtyRegionMode(winrt::Windows::Graphics::Capture::GraphicsCaptureDirtyRegionMode::ReportOnly);
+		state->reportsChanges = true;
+	} catch (...) {
+	}
 
 	std::weak_ptr<State> weak = state;
 	const auto token = pool.FrameArrived([weak](const Direct3D11CaptureFramePool& pool, auto const&) {
@@ -201,6 +221,24 @@ void LiveCapture::setUp(const std::shared_ptr<State>& state, HWND window, IDXGID
 		auto frame = pool.TryGetNextFrame();
 		if (frame == nullptr) return;
 		const auto content = frame.ContentSize();
+		auto changed = true;
+		auto dirtyCount = -1;
+		auto dirtyArea = 0LL;
+		std::vector<RECT> dirty;
+		if (state->reportsChanges) {
+			try {
+				const auto regions = frame.DirtyRegions();
+				dirtyCount = static_cast<int>(regions.Size());
+				for (const auto& region: regions) {
+					dirtyArea += static_cast<long long>(region.Width) * region.Height;
+					dirty.push_back({region.X, region.Y, region.X + region.Width, region.Y + region.Height});
+				}
+				changed = dirtyCount != 0;
+			} catch (...) {
+				dirtyCount = -1;
+				dirty.clear();
+			}
+		}
 		std::function<void()> notify;
 		{
 			auto guard = std::lock_guard(state->lock);
@@ -211,6 +249,15 @@ void LiveCapture::setUp(const std::shared_ptr<State>& state, HWND window, IDXGID
 				return;
 			}
 			state->frame = frame;
+			if (changed || state->serial == 0) {
+				++state->changes;
+				// Unknown (no report, or the first picture): all of it.
+				if (dirtyCount <= 0) dirty.clear();
+				state->history.emplace_back(state->changes, std::move(dirty));
+				if (state->history.size() > State::HISTORY) state->history.pop_front();
+			}
+			state->dirtyCount = dirtyCount;
+			state->dirtyArea = dirtyArea;
 			++state->serial;
 			notify = state->arrived;
 		}
@@ -284,6 +331,35 @@ std::unique_ptr<LiveCapture> LiveCapture::share() const {
 }
 
 bool LiveCapture::shared() const { return this->closer.use_count() > 1; }
+
+QString LiveCapture::changeReport() const {
+	auto guard = std::lock_guard(this->state->lock);
+	return QStringLiteral("reports %1 last %2 regions %3 px").arg(this->state->reportsChanges).arg(this->state->dirtyCount).arg(this->state->dirtyArea);
+}
+
+bool LiveCapture::changedSinceAsked() {
+	auto guard = std::lock_guard(this->state->lock);
+	return std::exchange(this->changesSeen, this->state->changes) != this->state->changes;
+}
+
+bool LiveCapture::takeChanges(std::vector<RECT>& changed) {
+	changed.clear();
+	auto guard = std::lock_guard(this->state->lock);
+	const auto seen = std::exchange(this->changesSeen, this->state->changes);
+	if (seen == this->state->changes) return false;
+	const auto& history = this->state->history;
+	// Some of them are no longer kept: all of it.
+	if (history.empty() || history.front().first > seen + 1) return true;
+	for (const auto& [count, rects]: history) {
+		if (count <= seen) continue;
+		if (rects.empty()) {
+			changed.clear();
+			return true;
+		}
+		changed.insert(changed.end(), rects.begin(), rects.end());
+	}
+	return true;
+}
 
 LiveCapture::Closer::~Closer() {
 	if (this->state == nullptr) return;
@@ -542,7 +618,7 @@ bool LiveCapture::keep(ID3D11DeviceContext* context, ComPtr<ID3D11Texture2D>& ke
 	}
 }
 
-bool LiveCapture::lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see) {
+bool LiveCapture::lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see, bool filled) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
 		frame = next(*this->state, this->taken);
@@ -555,7 +631,10 @@ bool LiveCapture::lend(const std::function<bool(ID3D11Texture2D* picture, SIZE s
 		winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.GetAddressOf())));
 		D3D11_TEXTURE2D_DESC description {};
 		source->GetDesc(&description);
-		if (static_cast<UINT>(content.Width) != description.Width || static_cast<UINT>(content.Height) != description.Height) return false;
+		if (content.Width <= 0 || content.Height <= 0) return false;
+		if (static_cast<UINT>(content.Width) > description.Width || static_cast<UINT>(content.Height) > description.Height) return false;
+		if (filled && (static_cast<UINT>(content.Width) != description.Width || static_cast<UINT>(content.Height) != description.Height))
+			return false;
 		return see(source.Get(), SIZE {content.Width, content.Height});
 	} catch (...) {
 		return false;

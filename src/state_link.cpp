@@ -35,6 +35,7 @@
 #include "hypr_blur.hpp"
 #include "blur_layer.hpp"
 #include "blurred_wallpaper.hpp"
+#include "panel_behind.hpp"
 #include "hypr_window_rules.hpp"
 
 namespace qs::windows {
@@ -220,7 +221,17 @@ void StateLink::sendLayerRules(bool always) {
 
 void StateLink::sendWallpaperBlur(bool always) {
 	QCborArray list;
+	// What lies behind the panels, where it is made; the blurred wallpaper elsewhere.
+	const auto behind = PanelBehind::instance()->shared();
+	for (const auto& picture: behind) {
+		list.append(QCborMap {
+		    {QStringLiteral("mon"), rectValue(picture.monitor)},
+		    {QStringLiteral("h"), static_cast<qint64>(picture.handle)},
+		    {QStringLiteral("n"), static_cast<qint64>(picture.painted)},
+		});
+	}
 	for (const auto& picture: BlurredWallpaper::shared()) {
+		if (std::ranges::any_of(behind, [&picture](const auto& made) { return made.monitor == picture.monitor; })) continue;
 		list.append(QCborMap {
 		    {QStringLiteral("mon"), rectValue(picture.monitor)},
 		    {QStringLiteral("h"), static_cast<qint64>(picture.handle)},
@@ -446,6 +457,7 @@ void StateLink::attach(Sink sink) {
 			this->send({{QStringLiteral("t"), QStringLiteral("panelLayer")}, {QStringLiteral("id"), id}});
 		});
 		BlurredWallpaper::setPublished([this] { this->sendWallpaperBlur(false); });
+		PanelBehind::instance()->setPublished([this] { this->sendWallpaperBlur(false); });
 	}
 
 	this->sendDesktops();
@@ -520,6 +532,13 @@ void StateLink::handle(const QCborMap& command) {
 		auto panel = panelFrom(command);
 		stack->updatePanel(panel);
 		stack->stack(panel.id);
+	} else if (type == QStringLiteral("blurZones")) {
+		QList<QRect> zones;
+		for (const auto& zone: command.value(QStringLiteral("r")).toArray()) {
+			const auto rect = rectFrom(zone);
+			if (!rect.isEmpty()) zones.append(rect);
+		}
+		PanelBehind::instance()->setZones(command.value(QStringLiteral("id")).toInteger(), hwndFrom(command), zones);
 	} else if (type == QStringLiteral("hyprConfig")) {
 		this->loadHyprlandConfig();
 	} else if (type == QStringLiteral("luaInvoke")) {

@@ -10,6 +10,7 @@
 #include <qrect.h>
 
 class LiveCapture;
+struct ID3D11DeviceContext;
 
 namespace qs::windows {
 
@@ -70,6 +71,10 @@ public:
 	// Watches what a window draws before it joins the desktop. Null when its picture cannot be read.
 	// `arrived` runs on a capture thread with each picture.
 	static std::shared_ptr<LiveCapture> watchPicture(HWND window, std::function<void()> arrived = {});
+	// A reader of the window's capture shared by everyone who draws it, set up now unless there is one already.
+	// Null when it cannot be read. Its pictures live on the device of captureContext().
+	static std::shared_ptr<LiveCapture> sharedCapture(HWND window);
+	static ID3D11DeviceContext* captureContext();
 	// The window joins now: the scene goes on with this capture and the picture it already has.
 	static void handPicture(HWND window, std::shared_ptr<LiveCapture> picture);
 	// True once the watched window has drawn something; `blankSince` keeps when it painted one flat colour.
