@@ -25,6 +25,7 @@
 #include <qlist.h>
 #include <qlogging.h>
 #include <qloggingcategory.h>
+#include <qmutex.h>
 #include <qobject.h>
 #include <qpoint.h>
 #include <qrect.h>
@@ -455,15 +456,47 @@ HWND lowestTopPanel() {
 constexpr INT_PTR FLOAT_RAISED = 1;
 constexpr INT_PTR FLOAT_LOWERING = 2;
 
-INT_PTR floatTopmostState(HWND hwnd) { return reinterpret_cast<INT_PTR>(GetPropW(hwnd, FLOAT_TOPMOST_PROP)); }
+// Windows refuses the property on a more privileged window: its mark is kept here instead. The thread tells a
+// window from a later one that got the same handle.
+struct HeldMark {
+	DWORD thread = 0;
+	INT_PTR state = 0;
+};
+
+QHash<HWND, HeldMark> gHeldMarks; // NOLINT
+QMutex gHeldMarksMutex;           // NOLINT
+
+INT_PTR floatTopmostState(HWND hwnd) {
+	if (auto* mark = GetPropW(hwnd, FLOAT_TOPMOST_PROP); mark != nullptr) return reinterpret_cast<INT_PTR>(mark);
+	const auto lock = QMutexLocker(&gHeldMarksMutex);
+	const auto held = gHeldMarks.constFind(hwnd);
+	if (held == gHeldMarks.constEnd() || held->thread != GetWindowThreadProcessId(hwnd, nullptr)) return 0;
+	return held->state;
+}
+
+void setFloatTopmostState(HWND hwnd, INT_PTR state) {
+	const auto stored = state != 0 && SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(state)) != FALSE; // NOLINT(performance-no-int-to-ptr)
+	if (state == 0) RemovePropW(hwnd, FLOAT_TOPMOST_PROP);
+	const auto lock = QMutexLocker(&gHeldMarksMutex);
+	if (state == 0 || stored) {
+		gHeldMarks.remove(hwnd);
+		return;
+	}
+	gHeldMarks.removeIf([](const auto& held) { return IsWindow(held.key()) == FALSE; });
+	auto& held = gHeldMarks[hwnd];
+	const auto mark = HeldMark {.thread = GetWindowThreadProcessId(hwnd, nullptr), .state = state};
+	if (held.thread == mark.thread && held.state == state) return;
+	held = mark;
+	qCDebug(logTiling) << "Float mark of" << hwnd << "kept here:" << (state == FLOAT_RAISED ? "raised" : "lowering");
+}
 
 void raiseFloat(HWND hwnd, HWND under) {
 	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
 		// Still up from our own raise, caught while lowering: it stays ours. An app's own topmost stays the app's.
-		if (floatTopmostState(hwnd) != 0) SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
+		if (floatTopmostState(hwnd) != 0) setFloatTopmostState(hwnd, FLOAT_RAISED);
 		return;
 	}
-	SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
+	setFloatTopmostState(hwnd, FLOAT_RAISED);
 	elevated::setWindowPos(hwnd, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0,
 	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
@@ -483,10 +516,10 @@ void tuckFloatsUnder(HWND under) {
 void lowerFloat(HWND hwnd) {
 	if (floatTopmostState(hwnd) == 0) return;
 	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
-		RemovePropW(hwnd, FLOAT_TOPMOST_PROP);
+		setFloatTopmostState(hwnd, 0);
 		return;
 	}
-	SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_LOWERING)); // NOLINT(performance-no-int-to-ptr)
+	setFloatTopmostState(hwnd, FLOAT_LOWERING);
 	elevated::setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
 	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
@@ -1654,7 +1687,7 @@ bool TilingManager::floatsByRule(const Managed& m) const {
 	auto floatingEx = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME;
 	if (m.wasTopmost) return true;
 	// Topmost only because Riceport keeps floating windows above tiles (raiseFloat) is not the app's.
-	if (!Scratchpad::holds(m.window) && GetPropW(hwnd, FLOAT_TOPMOST_PROP) == nullptr) floatingEx |= WS_EX_TOPMOST;
+	if (!Scratchpad::holds(m.window) && floatTopmostState(hwnd) == 0) floatingEx |= WS_EX_TOPMOST;
 	if ((exStyle & floatingEx) != 0) return true;
 
 	// An unowned window that asks for a taskbar button is an app's main window even without a frame,
@@ -2636,8 +2669,9 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 		m->floatFrame = goal;
 		if (pending) {
 			m->placement = nextPlacement(m->placement, TilePlacementEvent::Unhold);
-			if (presenting && goal.width() <= actual.width() && goal.height() <= actual.height()
-			    && goal.size() != actual.size())
+			// Only the live copies need it to keep its size: captures stretch, and want its new picture soon.
+			if (presenting && !DwindleScene::stretchesContent() && goal.width() <= actual.width()
+			    && goal.height() <= actual.height() && goal.size() != actual.size())
 			{
 				m->placement = nextPlacement(m->placement, TilePlacementEvent::Hold);
 				if (!this->healTimer.isActive()) this->healTimer.start();
@@ -3468,7 +3502,7 @@ Layer untiledLayer(HWND hwnd, bool tracked) {
 bool looseFloating(HWND hwnd) {
 	if (isOwnProcessWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd)) return false;
 	auto exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-	auto ours = GetPropW(hwnd, FLOAT_TOPMOST_PROP) != nullptr;
+	auto ours = floatTopmostState(hwnd) != 0;
 	if ((exStyle & WS_EX_TOPMOST) != 0 && !ours) return false;
 	if ((exStyle & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != 0) return false;
 	DWORD cloaked = 0;
@@ -3514,7 +3548,7 @@ void TilingManager::raiseForDrag(HWND hwnd, HWND under) {
 	const auto topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 	if (under != nullptr) {
 		// Up for as long as it floats: whoever settles the floating windows takes it down if it ends as a tile.
-		if (!topmost) SetPropW(hwnd, FLOAT_TOPMOST_PROP, reinterpret_cast<HANDLE>(FLOAT_RAISED)); // NOLINT(performance-no-int-to-ptr)
+		if (!topmost) setFloatTopmostState(hwnd, FLOAT_RAISED);
 		elevated::setWindowPos(hwnd, under, 0, 0, 0, 0, flags);
 		return;
 	}

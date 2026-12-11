@@ -1908,6 +1908,9 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
+	if (previous.cx > 0 && (previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy))
+		qCDebug(logDwindleScene) << "Dwindle capture resized" << window << tile.capturedSize.cx << "x"
+		                         << tile.capturedSize.cy << "at" << (took - tile.start) * 1000 / frequency() << "ms";
 	if (!this->attachCaptured(tile)) return false;
 	Scene::syncCapturedAlpha(tile, window);
 	if ((previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy || tile.capturedScale == nullptr)

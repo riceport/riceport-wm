@@ -255,6 +255,7 @@ QString fileFault(const QString& note) {
 	save(folder + QStringLiteral("/ventanas.txt"), listing.text);
 	save(folder + QStringLiteral("/escritorios.log"), tailOf(QStringLiteral("slide-frames.log"), 6000));
 	save(folder + QStringLiteral("/cierres.log"), tailOf(QStringLiteral("close-wait.log"), 4000));
+	save(folder + QStringLiteral("/bandeja.log"), tailOf(QStringLiteral("traymenu-dll.log"), 64 * 1024));
 	// What the shell was doing: its panels move without the window manager ever knowing.
 	const auto shells = QDir(logsFolder() + QStringLiteral("/by-id")).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
 	if (!shells.isEmpty())
