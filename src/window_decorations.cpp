@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -17,6 +18,10 @@
 #include "elevated_helper/client.hpp"
 #include "hypr_window_rules.hpp"
 #include "lua_config.hpp"
+#include "inactive_dim.hpp"
+#include "scratchpad.hpp"
+#include "thumbnail_alpha.hpp"
+#include "tiling.hpp"
 #include "title_style.hpp"
 #include "util.hpp"
 #include "window_tracker.hpp"
@@ -291,12 +296,20 @@ bool DecorationManager::opacityOverriding() const {
 
 BYTE DecorationManager::windowAlpha(HWND hwnd) const {
 	const auto found = this->applied.constFind(hwnd);
+	if (found != this->applied.constEnd() && found->painted) return DecorationManager::copyAlpha(hwnd);
 	return found != this->applied.constEnd() && found->opacity ? found->alpha : BYTE(255);
 }
 
 namespace {
 std::mutex gOpacityMutex;                         // NOLINT
 std::unordered_map<HWND, DimLevel> gOpacityShown; // NOLINT
+std::unordered_set<HWND> gPainted;                // NOLINT
+
+void notePainted(HWND hwnd, bool painted) {
+	auto lock = std::lock_guard(gOpacityMutex);
+	if (painted) gPainted.insert(hwnd);
+	else gPainted.erase(hwnd);
+}
 
 void publishOpacity(HWND hwnd, const DimLevel& level) {
 	auto lock = std::lock_guard(gOpacityMutex);
@@ -309,6 +322,38 @@ DimLevel DecorationManager::opacityOf(HWND hwnd) {
 	auto lock = std::lock_guard(gOpacityMutex);
 	const auto found = gOpacityShown.find(hwnd);
 	return found == gOpacityShown.end() ? DimLevel {.from = 1.0f, .to = 1.0f, .kind = FadeKind::Switch} : found->second;
+}
+
+bool DecorationManager::painted(HWND hwnd) {
+	auto lock = std::lock_guard(gOpacityMutex);
+	return gPainted.contains(hwnd);
+}
+
+BYTE DecorationManager::copyAlpha(HWND hwnd) {
+	if (!DecorationManager::painted(hwnd)) return layeredWindowAlpha(hwnd);
+	return static_cast<BYTE>(std::clamp(qRound(DecorationManager::opacityOf(hwnd).now() * 255), 0, 255));
+}
+
+// Behind a tiled window there is only the wallpaper, or its blur. A floating one may have others behind.
+bool DecorationManager::canPaint(TrackedWindow* window) {
+	auto* tiling = TilingManager::active();
+	return tiling != nullptr && InactiveDim::instance()->enabled() && tiling->isTiled(window) && !Scratchpad::holds(window)
+	    && !window->fullscreen() && !window->minimized() && !window->isUwpFrame();
+}
+
+void DecorationManager::recheckPainted() {
+	if (!this->running || this->tracker == nullptr) return;
+	for (auto* window: this->tracker->windows()) {
+		const auto state = this->applied.value(window->hwnd());
+		if (!state.foreign && !state.denied && DecorationManager::canPaint(window) != state.painted) this->apply(window);
+	}
+}
+
+void DecorationManager::fadePainted(HWND hwnd, float goal) {
+	const auto level = DecorationManager::opacityOf(hwnd);
+	if (level.to == goal) return;
+	publishOpacity(hwnd, {.from = level.now(), .to = goal, .start = dimNowMs(), .kind = FadeKind::Switch});
+	InactiveDim::instance()->refreshSoon();
 }
 
 void DecorationManager::fadeAlpha(HWND hwnd, Applied& state, BYTE alpha) {
@@ -339,6 +384,11 @@ bool DecorationManager::fadesOpacity(HWND hwnd) const {
 
 void DecorationManager::fadeTo(HWND hwnd, const DimLevel& level) {
 	const auto found = this->applied.constFind(hwnd);
+	if (found != this->applied.constEnd() && found->painted) {
+		publishOpacity(hwnd, level);
+		InactiveDim::instance()->refreshSoon();
+		return;
+	}
 	if (found == this->applied.constEnd() || !found->addedLayered || !found->opacity || !this->fadesOpacity(hwnd)) return;
 	this->fades.insert(hwnd, level);
 	publishOpacity(hwnd, level);
@@ -429,6 +479,12 @@ void DecorationManager::start() {
 	    this,
 	    &DecorationManager::onActiveWindowChanged
 	));
+
+	const auto recheck = [this] { this->recheckPainted(); };
+	c.append(QObject::connect(this->tracker, &WindowTracker::flushed, this, recheck));
+	c.append(QObject::connect(InactiveDim::instance(), &InactiveDim::enabledChanged, this, recheck));
+	c.append(QObject::connect(Scratchpad::instance(), &Scratchpad::membershipChanged, this, recheck));
+	if (auto* tiling = TilingManager::instance()) c.append(QObject::connect(tiling, &TilingManager::layoutChanged, this, recheck));
 
 	auto* active = this->tracker->activeWindow();
 	this->lastActive = active == nullptr ? nullptr : active->hwnd();
@@ -530,7 +586,26 @@ void DecorationManager::apply(TrackedWindow* window) {
 	// A minimized window may come back fullscreen (games minimize on focus loss): never leave it layered,
 	// or Windows composes it instead of letting it flip, and every animation stutters while it runs.
 	auto eligible = !state.foreign && !state.denied && !window->isUwpFrame() && !fullscreen && !window->minimized();
-	if (alpha != 255 && eligible) {
+	const auto paint = eligible && DecorationManager::canPaint(window);
+	// What it looks like now, for whichever of the two ways takes over.
+	const auto shown = DecorationManager::opacityOf(hwnd);
+	const auto wasPainted = state.painted;
+	if (wasPainted && !paint) {
+		state.painted = false;
+		notePainted(hwnd, false);
+		publishOpacity(hwnd, DimLevel {.from = 1.0f, .to = 1.0f, .kind = FadeKind::Switch});
+		InactiveDim::instance()->refreshSoon();
+	}
+	if (paint) {
+		if (state.opacity || state.addedLayered) {
+			this->fades.remove(hwnd);
+			DecorationManager::restoreOpacity(hwnd, state);
+			publishOpacity(hwnd, shown);
+		}
+		state.painted = true;
+		notePainted(hwnd, true);
+		DecorationManager::fadePainted(hwnd, static_cast<float>(alpha) / 255);
+	} else if (alpha != 255 && eligible) {
 		if (!state.addedLayered) {
 			if (layered(hwnd) && GetPropW(hwnd, LAYERED_MARK) != nullptr) {
 				state.addedLayered = true;
@@ -541,6 +616,13 @@ void DecorationManager::apply(TrackedWindow* window) {
 				state.addedLayered = elevated::addLayered(hwnd);
 				state.denied = !state.addedLayered;
 				if (state.denied) qCInfo(logDecorations) << "Window" << hwnd << window->linuxClass() << "refused its opacity";
+			}
+		}
+		if (wasPainted && state.addedLayered) {
+			const auto carried = static_cast<BYTE>(std::clamp(qRound(shown.now() * 255), 26, 255));
+			if (elevated::setLayeredAlpha(hwnd, carried)) {
+				state.alpha = carried;
+				state.opacity = true;
 			}
 		}
 		if (state.addedLayered) this->fadeAlpha(hwnd, state, alpha);
@@ -566,7 +648,7 @@ void DecorationManager::apply(TrackedWindow* window) {
 	}
 
 	if (state.border || state.corner || state.opacity || state.addedLayered || state.foreign || state.denied
-	    || state.title)
+	    || state.title || state.painted)
 	{
 		this->applied.insert(hwnd, state);
 		if (state.border || state.corner || state.title) rememberForCrash(hwnd);
@@ -583,6 +665,7 @@ void DecorationManager::forget(TrackedWindow* window) {
 
 	auto* hwnd = window->hwnd();
 	if (hwnd == this->lastActive) this->lastActive = nullptr;
+	notePainted(hwnd, false);
 	for (const auto& connection: this->watched.take(window)) QObject::disconnect(connection);
 
 	auto iter = this->applied.find(hwnd);
@@ -678,6 +761,7 @@ void DecorationManager::restoreOpacity(HWND hwnd, Applied& state) {
 	state.opacity = false;
 	state.addedLayered = false;
 	state.alpha = 255;
+	notePainted(hwnd, false);
 	publishOpacity(hwnd, DimLevel {.from = 1.0f, .to = 1.0f, .kind = FadeKind::Switch});
 }
 

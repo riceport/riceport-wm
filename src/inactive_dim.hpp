@@ -26,6 +26,8 @@ struct DimLevel {
 	[[nodiscard]] float now() const;
 	[[nodiscard]] DimLevel toward(float goal) const;
 	[[nodiscard]] bool finished() const;
+	// The shade on screen: between one and the next the picture is the same.
+	[[nodiscard]] int shade() const;
 	[[nodiscard]] bool operator==(const DimLevel& other) const = default;
 };
 
@@ -55,9 +57,12 @@ public:
 	);
 	[[nodiscard]] static HTHUMBNAIL shadeThumbnail(HWND destination, float level);
 	[[nodiscard]] bool showing() const;
-	void stepAside();
-	void comeBack();
-	void comeBackNow();
+	// With a batch (DeferWindowPos), the overlay goes or comes in the same order as whatever draws the windows
+	// meanwhile: what it paints twice, or not at all, would show for a frame.
+	void stepAside(HDWP* batch = nullptr);
+	void comeBack(HDWP* batch = nullptr);
+	void comeBackNow(HDWP* batch = nullptr);
+	void refreshSoon();
 
 signals:
 	void enabledChanged();
@@ -77,6 +82,8 @@ private:
 	std::unique_ptr<Scene> scene;
 	std::map<HWND, DimLevel> levels;
 	QTimer timer;
+	QTimer fadeClock;
+	HDWP* batch = nullptr;
 	HWND focused = nullptr;
 	bool mEnabled = false;
 	float mStrength = 0.5f;

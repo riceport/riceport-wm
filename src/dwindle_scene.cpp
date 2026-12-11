@@ -3021,8 +3021,12 @@ bool Scene::raise() {
 		    || (!underTile && this->staysAbove(hwnd)))
 			above = hwnd;
 	}
-	auto shown = elevated::setWindowPos(this->host, above, 0, 0, 0, 0,
-	                          SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW) != FALSE;
+	constexpr UINT showFlags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+	auto* batch = InactiveDim::instance()->showing() ? BeginDeferWindowPos(2) : nullptr;
+	if (batch != nullptr) batch = DeferWindowPos(batch, this->host, above, 0, 0, 0, 0, showFlags);
+	if (batch != nullptr) InactiveDim::instance()->stepAside(&batch);
+	auto shown = batch != nullptr && EndDeferWindowPos(batch) != FALSE;
+	if (!shown) shown = elevated::setWindowPos(this->host, above, 0, 0, 0, 0, showFlags) != FALSE;
 	if (shown) {
 		QList<HWND> lifted;
 		for (auto* over = GetWindow(this->host, GW_HWNDPREV); over != nullptr; over = GetWindow(over, GW_HWNDPREV)) {
@@ -3392,9 +3396,15 @@ void Scene::hide() {
 	this->holdBlack.Reset();
 	this->coveredFloats.clear();
 	if (this->host != nullptr && IsWindowVisible(this->host)) {
-		InactiveDim::instance()->comeBackNow();
+		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+		auto* batch = BeginDeferWindowPos(2);
+		InactiveDim::instance()->comeBackNow(&batch);
 		BlurLayer::instance()->settleNow();
-		elevated::showWindow(this->host, SW_HIDE);
+		if (batch != nullptr) batch = DeferWindowPos(batch, this->host, nullptr, 0, 0, 0, 0, hideFlags);
+		if (batch == nullptr || !EndDeferWindowPos(batch)) {
+			InactiveDim::instance()->comeBackNow();
+			elevated::showWindow(this->host, SW_HIDE);
+		}
 	}
 	if (hadHost) PanelStack::instance()->finishReturn(this->monitor);
 	this->release();

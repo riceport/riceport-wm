@@ -303,6 +303,11 @@ HWND BlurLayer::floatBlurWindow(HWND window) const {
 	return found == this->floatsImpl->entries.end() ? nullptr : found->second.host;
 }
 
+HWND BlurLayer::layerWindow(const QRect& monitor) const {
+	const auto found = std::ranges::find_if(this->monitors, [&monitor](const Monitor& m) { return m.rect == monitor; });
+	return found == this->monitors.end() || found->layer == nullptr ? nullptr : found->layer->window();
+}
+
 // The window moves when its app gets to it. One that leaves the topmost band lands on top of the normal one:
 // its blur goes there first and stays under it.
 void BlurLayer::onOrder(HWND window, bool lowered) {

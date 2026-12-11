@@ -494,9 +494,10 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	// Both at once. With the cover alone for a frame, the copy of a translucent window lies over the real one
 	// and looks darker; with the backdrop alone, the wallpaper covers everything.
 	constexpr UINT showFlags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-	auto* batch = this->slideBackdrop.window() != nullptr ? BeginDeferWindowPos(2) : nullptr;
+	auto* batch = this->slideBackdrop.window() != nullptr ? BeginDeferWindowPos(3) : nullptr;
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->slideBackdrop.window(), this->overlay, 0, 0, 0, 0, showFlags);
+	if (batch != nullptr) InactiveDim::instance()->stepAside(&batch);
 	if (batch == nullptr || !EndDeferWindowPos(batch)) {
 		ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
 		this->slideBackdrop.show(this->overlay);
@@ -1618,7 +1619,11 @@ void DesktopSlide::finish() {
 		// Both at once, the backdrop first: with the cover gone before it, a frame composed in between
 		// showed the blurred wallpaper over the real windows.
 		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-		auto* batch = BeginDeferWindowPos(2);
+		auto* batch = BeginDeferWindowPos(3);
+		// Not busy any more for the dim, which comes back in the same order.
+		auto* cover = std::exchange(this->overlay, nullptr);
+		InactiveDim::instance()->comeBack(&batch);
+		this->overlay = cover;
 		if (batch != nullptr && this->slideBackdrop.window() != nullptr)
 			batch = DeferWindowPos(batch, this->slideBackdrop.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, hideFlags);

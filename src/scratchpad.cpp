@@ -1531,6 +1531,7 @@ void Scratchpad::stepDim() {
 		this->dimAlpha = qMax(this->dimTarget, this->dimAlpha - DIM_STEP);
 	}
 	SetLayeredWindowAttributes(this->dim, 0, static_cast<BYTE>(this->dimAlpha), LWA_ALPHA);
+	InactiveDim::instance()->refreshSoon();
 
 	if (this->dimAlpha == this->dimTarget) {
 		this->dimTimer.stop();

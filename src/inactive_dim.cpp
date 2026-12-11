@@ -29,7 +29,12 @@
 #include "desktop_slide.hpp"
 #include "dim_plan.hpp"
 #include "dwindle_scene.hpp"
+#include "blur_layer.hpp"
+#include "blur_sources.hpp"
 #include "panel_stack.hpp"
+#include "slide_backdrop.hpp"
+#include "thumbnail_alpha.hpp"
+#include "window_decorations.hpp"
 #include "scratchpad.hpp"
 #include "util.hpp"
 #include "virtual_desktops.hpp"
@@ -156,6 +161,16 @@ bool isShown(HWND hwnd) {
 	return cloaked == 0;
 }
 
+// Something a program opens over its windows or others', in the same band as them: not tracked, not ours.
+bool isPopup(HWND hwnd) {
+	if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || isOwnProcessWindow(hwnd) || hwnd == GetShellWindow()) return false;
+	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TRANSPARENT)) != 0 || layeredWindowAlpha(hwnd) == 0) return false;
+	DWORD pid = 0;
+	GetWindowThreadProcessId(hwnd, &pid);
+	if (isRiceportProcess(pid) || blur::windowRect(hwnd).contains(blur::monitorOf(hwnd))) return false;
+	return !blur::cloaked(hwnd);
+}
+
 LRESULT CALLBACK dimProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 	if (msg == WM_NCHITTEST) return HTTRANSPARENT;
 	if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
@@ -165,28 +180,51 @@ LRESULT CALLBACK dimProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }
 
 struct InactiveDim::Scene {
+	// What goes over one window: a part of what is behind it, for a window that should let it through, and then
+	// the dim. A window at 90 % is the opaque one with a tenth of its background over it.
 	struct Shade {
 		ComPtr<IDCompositionVisual> visual;
-		ComPtr<IDCompositionEffectGroup> effect;
 		ComPtr<IDCompositionRectangleClip> clip;
+		ComPtr<IDCompositionVisual> dark;
+		ComPtr<IDCompositionEffectGroup> effect;
+		ComPtr<IDCompositionVisual2> behind;
+		ComPtr<IDCompositionEffectGroup> behindEffect;
+		ComPtr<IDCompositionVisual> veil;
+		ComPtr<IDCompositionEffectGroup> veilEffect;
+		std::vector<blur::Copy> copies;
+		QList<HWND> sources;
+		QRegion seen;
 		QRect rect;
 		QRegion region;
 		float radius = -1;
 		DimLevel level;
+		DimLevel opacity = OPAQUE_LEVEL;
+		int drawnDim = -1;
+		int drawnOpacity = -1;
+		bool settled = false;
 
-		[[nodiscard]] bool gone() const { return this->level.to == 0 && this->level.now() == 0; }
+		[[nodiscard]] bool gone() const {
+			return this->level.to == 0 && this->level.now() == 0 && this->opacity.to == 1 && this->opacity.now() == 1;
+		}
 	};
+	static constexpr DimLevel OPAQUE_LEVEL {.from = 1, .to = 1, .start = 0, .kind = FadeKind::Switch};
 
 	~Scene() {
+		for (auto& [hwnd, shade]: this->shades) blur::dropCopies(shade.copies, nullptr);
 		if (this->host != nullptr) DestroyWindow(this->host);
 	}
 
 	bool create();
 	bool makeColor();
 	bool shape(HWND hwnd, Shade& shade, const DimArea& area);
-	bool update(const QList<DimArea>& areas, const std::map<HWND, DimLevel>& levels);
+	bool update(const QList<DimArea>& areas, const std::map<HWND, DimLevel>& levels, const QHash<HWND, QRegion>& popups);
+	bool paintBehind(HWND hwnd, Shade& shade, const DimArea& area, const QRegion& popups);
+	static void draw(Shade& shade);
+	// Brings the fades up to the moment; returns whether any is still on.
+	bool step();
+	void setVeil(float veil);
 	void clear();
-	void place(const QList<HWND>& windows);
+	void place(const QList<HWND>& windows, HDWP* batch);
 
 	HWND host = nullptr;
 	QRect bounds;
@@ -197,6 +235,7 @@ struct InactiveDim::Scene {
 	ComPtr<IDCompositionVisual> root;
 	ComPtr<IDCompositionSurface> color;
 	std::map<HWND, Shade> shades;
+	float veil = 0;
 };
 
 bool InactiveDim::Scene::create() {
@@ -295,10 +334,12 @@ bool InactiveDim::Scene::makeColor() {
 bool InactiveDim::Scene::shape(HWND hwnd, Shade& shade, const DimArea& area) {
 	if (shade.visual == nullptr) {
 		if (FAILED(this->device->CreateVisual(shade.visual.GetAddressOf()))
+		    || FAILED(this->device->CreateVisual(shade.dark.GetAddressOf()))
 		    || FAILED(this->device->CreateEffectGroup(shade.effect.GetAddressOf()))
 		    || FAILED(this->device->CreateRectangleClip(shade.clip.GetAddressOf()))
 		    || FAILED(shade.effect->SetOpacity(0.0f))
-		    || FAILED(shade.visual->SetEffect(shade.effect.Get()))
+		    || FAILED(shade.dark->SetEffect(shade.effect.Get()))
+		    || FAILED(shade.visual->AddVisual(shade.dark.Get(), FALSE, nullptr))
 		    || FAILED(shade.visual->SetClip(shade.clip.Get()))
 		    || FAILED(this->root->AddVisual(shade.visual.Get(), FALSE, nullptr)))
 		{
@@ -311,8 +352,9 @@ bool InactiveDim::Scene::shape(HWND hwnd, Shade& shade, const DimArea& area) {
 	shade.rect = area.rect;
 	shade.region = area.region;
 	shade.radius = radius;
+	shade.drawnOpacity = -1;
 
-	if (FAILED(shade.visual->RemoveAllVisuals())
+	if (FAILED(shade.dark->RemoveAllVisuals())
 	    || FAILED(shade.visual->SetOffsetX(static_cast<float>(area.rect.x() - this->bounds.x())))
 	    || FAILED(shade.visual->SetOffsetY(static_cast<float>(area.rect.y() - this->bounds.y())))
 	    || FAILED(shade.clip->SetLeft(0.0f)) || FAILED(shade.clip->SetTop(0.0f))
@@ -339,7 +381,7 @@ bool InactiveDim::Scene::shape(HWND hwnd, Shade& shade, const DimArea& area) {
 		    || FAILED(piece->SetContent(this->color.Get())) || FAILED(piece->SetTransform(stretch))
 		    || FAILED(piece->SetOffsetX(static_cast<float>(part.x() - area.rect.x())))
 		    || FAILED(piece->SetOffsetY(static_cast<float>(part.y() - area.rect.y())))
-		    || FAILED(shade.visual->AddVisual(piece.Get(), FALSE, nullptr)))
+		    || FAILED(shade.dark->AddVisual(piece.Get(), FALSE, nullptr)))
 		{
 			return false;
 		}
@@ -347,10 +389,103 @@ bool InactiveDim::Scene::shape(HWND hwnd, Shade& shade, const DimArea& area) {
 	return true;
 }
 
+// Live copies of what is behind the window, in the part of it that shows. Menus and the like open over it are
+// left out: the overlay is above them, and they are not see-through.
+bool InactiveDim::Scene::paintBehind(HWND hwnd, Shade& shade, const DimArea& area, const QRegion& popups) {
+	const auto wanted = DecorationManager::painted(hwnd);
+	QList<HWND> sources;
+	const auto monitor = blur::monitorOf(hwnd);
+	const auto seen = wanted ? area.region.subtracted(popups) : QRegion();
+	if (wanted) {
+		sources = SlideBackdrop::wallpaperSources(monitor);
+		if (BlurLayer::draws(WindowTracker::instance()->windowFor(hwnd)))
+			if (auto* layer = BlurLayer::instance()->layerWindow(monitor)) sources.append(layer);
+	}
+	// `drawnOpacity` is cleared by shape() when the window moved: the copies are placed from its corner.
+	if (shade.sources == sources && shade.seen == seen && shade.drawnOpacity >= 0) return true;
+	if (shade.behind != nullptr) shade.visual->RemoveVisual(shade.behind.Get());
+	blur::dropCopies(shade.copies, nullptr);
+	shade.behind.Reset();
+	shade.veil.Reset();
+	shade.sources = sources;
+	shade.seen = seen;
+	shade.drawnOpacity = -1;
+	if (sources.isEmpty() || seen.isEmpty()) return true;
+
+	if (FAILED(this->desktopDevice->CreateVisual(shade.behind.GetAddressOf()))
+	    || FAILED(this->device->CreateEffectGroup(shade.behindEffect.ReleaseAndGetAddressOf()))
+	    || FAILED(shade.behindEffect->SetOpacity(0.0f)) || FAILED(shade.behind->SetEffect(shade.behindEffect.Get())))
+		return false;
+	for (const auto& part: seen) {
+		ComPtr<IDCompositionVisual2> piece;
+		const auto local = part.translated(-area.rect.topLeft());
+		const D2D_RECT_F bounds {
+		    static_cast<float>(local.x()),
+		    static_cast<float>(local.y()),
+		    static_cast<float>(local.x() + local.width()),
+		    static_cast<float>(local.y() + local.height()),
+		};
+		if (FAILED(this->desktopDevice->CreateVisual(piece.GetAddressOf())) || FAILED(piece->SetClip(bounds))
+		    || FAILED(shade.behind->AddVisual(piece.Get(), FALSE, nullptr)))
+			return false;
+		QList<blur::Behind> copied;
+		for (auto* source: sources) copied.append({.hwnd = source, .rect = blur::windowRect(source)});
+		blur::addCopies(this->host, this->desktopDevice.Get(), piece.Get(), copied, area.rect.topLeft(), shade.copies);
+	}
+	// The special workspace darkens what is behind it, and with it what shows through these windows.
+	D2D_MATRIX_3X2_F cover {};
+	cover._11 = static_cast<float>(area.rect.width());
+	cover._22 = static_cast<float>(area.rect.height());
+	return SUCCEEDED(this->device->CreateVisual(shade.veil.GetAddressOf()))
+	    && SUCCEEDED(this->device->CreateEffectGroup(shade.veilEffect.ReleaseAndGetAddressOf()))
+	    && SUCCEEDED(shade.veilEffect->SetOpacity(this->veil)) && SUCCEEDED(shade.veil->SetEffect(shade.veilEffect.Get()))
+	    && SUCCEEDED(shade.veil->SetContent(this->color.Get())) && SUCCEEDED(shade.veil->SetTransform(cover))
+	    && SUCCEEDED(shade.behind->AddVisual(shade.veil.Get(), FALSE, nullptr))
+	    && SUCCEEDED(shade.visual->AddVisual(shade.behind.Get(), FALSE, shade.dark.Get()));
+}
+
+void InactiveDim::Scene::setVeil(float veil) {
+	if (veil == this->veil) return;
+	this->veil = veil;
+	for (auto& [hwnd, shade]: this->shades)
+		if (shade.veil != nullptr) shade.veilEffect->SetOpacity(veil);
+}
+
+// Both go in one order and only when their shade changes: a composition animation would compose every window
+// under it again in each frame of the fade, over a hundred, for a dozen shades of dim and some twenty of opacity.
+void InactiveDim::Scene::draw(Shade& shade) {
+	shade.settled = (shade.level.from == shade.level.to || shade.level.finished())
+	             && (shade.opacity.from == shade.opacity.to || shade.opacity.finished());
+	shade.drawnDim = shade.level.shade();
+	shade.drawnOpacity = shade.opacity.shade();
+	shade.effect->SetOpacity(shade.settled ? shade.level.to : static_cast<float>(shade.drawnDim) / 255);
+	if (shade.behind != nullptr)
+		shade.behindEffect->SetOpacity(shade.settled ? 1 - shade.opacity.to : static_cast<float>(255 - shade.drawnOpacity) / 255);
+}
+
+bool InactiveDim::Scene::step() {
+	auto fading = false;
+	auto changed = false;
+	for (auto& [hwnd, shade]: this->shades) {
+		if (shade.settled) continue;
+		const auto ended = (shade.level.from == shade.level.to || shade.level.finished())
+		                && (shade.opacity.from == shade.opacity.to || shade.opacity.finished());
+		if (ended || shade.level.shade() != shade.drawnDim || shade.opacity.shade() != shade.drawnOpacity) {
+			Scene::draw(shade);
+			changed = true;
+		}
+		fading = fading || !shade.settled;
+	}
+	if (changed) this->device->Commit();
+	return fading;
+}
+
 bool InactiveDim::Scene::update(
     const QList<DimArea>& areas,
-    const std::map<HWND, DimLevel>& levels
+    const std::map<HWND, DimLevel>& levels,
+    const QHash<HWND, QRegion>& popups
 ) {
+	auto opacityOf = [](HWND hwnd) { return DecorationManager::painted(hwnd) ? DecorationManager::opacityOf(hwnd) : OPAQUE_LEVEL; };
 	auto levelOf = [&levels](HWND hwnd) {
 		auto found = levels.find(hwnd);
 		return found == levels.end() ? DimLevel() : found->second;
@@ -359,27 +494,30 @@ bool InactiveDim::Scene::update(
 		auto listed = std::ranges::any_of(areas, [hwnd = it->first](const auto& area) {
 			return area.id == reinterpret_cast<quintptr>(hwnd);
 		});
-		if (listed && !(it->second.level == levelOf(it->first) && it->second.gone())) {
+		if (listed && !(it->second.level == levelOf(it->first) && it->second.opacity == opacityOf(it->first) && it->second.gone())) {
 			++it;
 			continue;
 		}
 		this->root->RemoveVisual(it->second.visual.Get());
+		blur::dropCopies(it->second.copies, nullptr);
 		it = this->shades.erase(it);
 	}
 
 	for (const auto& area: areas) {
 		auto* hwnd = reinterpret_cast<HWND>(area.id); // NOLINT(performance-no-int-to-ptr)
 		auto level = levelOf(hwnd);
+		const auto opacity = opacityOf(hwnd);
 		auto found = this->shades.find(hwnd);
 		if (found == this->shades.end()) {
-			if (level.to == 0 && level.now() == 0) continue;
+			if (level.to == 0 && level.now() == 0 && opacity.to == 1 && opacity.now() == 1) continue;
 			found = this->shades.try_emplace(hwnd).first;
 		}
 		auto& shade = found->second;
-		if (!this->shape(hwnd, shade, area)) return false;
-		if (shade.level == level) continue;
-		if (!InactiveDim::applyLevel(this->device.Get(), shade.effect.Get(), level)) return false;
+		if (!this->shape(hwnd, shade, area) || !this->paintBehind(hwnd, shade, area, popups.value(hwnd))) return false;
+		if (shade.level == level && shade.opacity == opacity && shade.drawnOpacity >= 0) continue;
 		shade.level = level;
+		shade.opacity = opacity;
+		Scene::draw(shade);
 	}
 	return SUCCEEDED(this->device->Commit());
 }
@@ -387,11 +525,12 @@ bool InactiveDim::Scene::update(
 void InactiveDim::Scene::clear() {
 	if (this->shades.empty()) return;
 	this->root->RemoveAllVisuals();
+	for (auto& [hwnd, shade]: this->shades) blur::dropCopies(shade.copies, nullptr);
 	this->shades.clear();
 	this->device->Commit();
 }
 
-void InactiveDim::Scene::place(const QList<HWND>& windows) {
+void InactiveDim::Scene::place(const QList<HWND>& windows, HDWP* batch) {
 	const auto panels = PanelStack::instance()->aboveWindowHandles();
 	HWND lowest = nullptr;
 	auto overPanel = false;
@@ -409,15 +548,10 @@ void InactiveDim::Scene::place(const QList<HWND>& windows) {
 		}
 	}
 	if (IsWindowVisible(this->host) && !overPanel && !underWindow) return;
-	SetWindowPos(
-	    this->host,
-	    lowest == nullptr ? HWND_TOPMOST : lowest,
-	    0,
-	    0,
-	    0,
-	    0,
-	    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW
-	);
+	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+	auto* over = lowest == nullptr ? HWND_TOPMOST : lowest;
+	if (batch != nullptr && *batch != nullptr) *batch = DeferWindowPos(*batch, this->host, over, 0, 0, 0, 0, flags);
+	else SetWindowPos(this->host, over, 0, 0, 0, 0, flags);
 }
 
 InactiveDim* InactiveDim::instance() {
@@ -430,6 +564,12 @@ InactiveDim::InactiveDim(QObject* parent): QObject(parent) {
 	this->timer.setSingleShot(true);
 	this->timer.setTimerType(Qt::PreciseTimer);
 	QObject::connect(&this->timer, &QTimer::timeout, this, &InactiveDim::refresh);
+	this->fadeClock.setTimerType(Qt::PreciseTimer);
+	// About a frame at 144 Hz: how soon a new shade is noticed, not how often it is drawn.
+	this->fadeClock.setInterval(7);
+	QObject::connect(&this->fadeClock, &QTimer::timeout, this, [this] {
+		if (this->scene == nullptr || !this->scene->step()) this->fadeClock.stop();
+	});
 }
 
 InactiveDim::~InactiveDim() = default;
@@ -480,6 +620,8 @@ float DimLevel::now() const {
 	auto progress = timing.ms <= 0 ? 1.0 : static_cast<double>(nowMs() - this->start) / timing.ms;
 	return this->from + (this->to - this->from) * static_cast<float>(fadeCurve(this->kind, progress));
 }
+
+int DimLevel::shade() const { return qRound(this->now() * 255); }
 
 bool DimLevel::finished() const { return static_cast<double>(nowMs() - this->start) >= fadeTiming(this->kind).ms; }
 
@@ -557,19 +699,27 @@ bool InactiveDim::showing() const {
 	return this->scene != nullptr && IsWindowVisible(this->scene->host);
 }
 
-void InactiveDim::stepAside() {
-	if (this->scene != nullptr && IsWindowVisible(this->scene->host)) ShowWindow(this->scene->host, SW_HIDE);
+void InactiveDim::stepAside(HDWP* batch) {
+	if (this->scene == nullptr || !IsWindowVisible(this->scene->host)) return;
+	constexpr UINT flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	if (batch != nullptr && *batch != nullptr) *batch = DeferWindowPos(*batch, this->scene->host, nullptr, 0, 0, 0, 0, flags);
+	else ShowWindow(this->scene->host, SW_HIDE);
 }
 
-void InactiveDim::comeBack() {
-	if (this->mEnabled && this->watching) this->refresh();
+void InactiveDim::comeBack(HDWP* batch) {
+	if (!this->mEnabled || !this->watching) return;
+	this->batch = batch;
+	this->refresh();
+	this->batch = nullptr;
 }
 
-void InactiveDim::comeBackNow() {
+void InactiveDim::comeBackNow(HDWP* batch) {
 	this->ignoreScene = true;
-	this->comeBack();
+	this->comeBack(batch);
 	this->ignoreScene = false;
 }
+
+void InactiveDim::refreshSoon() { this->schedule(REFRESH_MS); }
 
 void InactiveDim::updateLevels(const QList<HWND>& shown) {
 	std::erase_if(this->levels, [](const auto& entry) { return !IsWindow(entry.first); });
@@ -598,9 +748,15 @@ void InactiveDim::refresh() {
 	QList<DimWindow> windows;
 	QList<HWND> handles;
 	QList<HWND> shown;
+	QHash<HWND, QRegion> popups;
+	QRegion opened;
 	auto* foreground = GetForegroundWindow();
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-		if (!isShown(hwnd)) continue;
+		if (!isShown(hwnd)) {
+			if (isPopup(hwnd)) opened += blur::windowRect(hwnd);
+			continue;
+		}
+		if (!opened.isEmpty()) popups.insert(hwnd, opened);
 		shown.append(hwnd);
 		if (hwnd == foreground) this->focused = hwnd;
 		auto rect = visibleFrame(hwnd).intersected(screen);
@@ -619,7 +775,8 @@ void InactiveDim::refresh() {
 	auto areas = planDim(windows, reinterpret_cast<quintptr>(this->focused));
 	auto dims = std::ranges::any_of(handles, [](HWND hwnd) {
 		auto level = InactiveDim::levelOf(hwnd);
-		return level.to != 0 || level.now() != 0;
+		const auto opacity = DecorationManager::painted(hwnd) ? DecorationManager::opacityOf(hwnd) : Scene::OPAQUE_LEVEL;
+		return level.to != 0 || level.now() != 0 || opacity.to != 1 || opacity.now() != 1;
 	});
 	if (!dims) {
 		this->hide();
@@ -635,21 +792,25 @@ void InactiveDim::refresh() {
 			return;
 		}
 	}
-	if (!this->scene->update(areas, this->levels)) {
+	auto* special = Scratchpad::instance()->dimWindow();
+	this->scene->setVeil(special != nullptr && IsWindowVisible(special) ? static_cast<float>(layeredWindowAlpha(special)) / 255 : 0.0f);
+	if (!this->scene->update(areas, this->levels, popups)) {
 		qCWarning(logDim) << "Could not update the dim overlay";
 		this->scene.reset();
 		return;
 	}
 	const auto animating = (!this->ignoreScene && DwindleScene::animating()) || Scratchpad::instance()->moving();
+	if (this->scene->step() && !this->fadeClock.isActive()) this->fadeClock.start();
 	if (animating) this->schedule(REFRESH_MS);
-	else this->scene->place(handles);
+	else this->scene->place(handles, this->batch);
 	if (!animating) qCDebug(logDim) << "Dimming" << this->scene->shades.size() << "of" << handles.length()
 	                << "windows, focused" << this->focused;
 	const auto fading = std::ranges::any_of(handles, [](HWND hwnd) {
 		auto level = InactiveDim::levelOf(hwnd);
-		return level.to == 0 && level.now() != 0;
+		const auto opacity = DecorationManager::painted(hwnd) ? DecorationManager::opacityOf(hwnd) : Scene::OPAQUE_LEVEL;
+		return (level.to == 0 && level.now() != 0) || (opacity.to == 1 && opacity.now() != 1);
 	});
-	if (fading) this->schedule(static_cast<int>(fadeTiming(FadeKind::Dim).ms) + REFRESH_MS);
+	if (fading) this->schedule(static_cast<int>(std::max(fadeTiming(FadeKind::Dim).ms, fadeTiming(FadeKind::Switch).ms)) + REFRESH_MS);
 }
 
 }

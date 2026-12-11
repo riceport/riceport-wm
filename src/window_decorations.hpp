@@ -55,6 +55,11 @@ public:
 	[[nodiscard]] bool fadesOpacity(HWND hwnd) const;
 	void fadeTo(HWND hwnd, const DimLevel& level);
 	[[nodiscard]] static DimLevel opacityOf(HWND hwnd);
+	// Whether what should show through the window is painted over it (InactiveDim) and the window itself stays
+	// opaque. Changing a real window's opacity makes DWM compose its corners, shadow and content again each time.
+	[[nodiscard]] static bool painted(HWND hwnd);
+	// The opacity a copy of the window needs to look like it.
+	[[nodiscard]] static BYTE copyAlpha(HWND hwnd);
 	void rulesChanged() { this->update(); }
 
 signals:
@@ -82,12 +87,17 @@ private:
 		// How many times the app put its own alpha over ours.
 		int lost = 0;
 		bool title = false;
+		bool painted = false;
 		COLORREF color = 0;
 		DWORD preference = 0;
 		BYTE alpha = 255;
 	};
 
 	void fadeAlpha(HWND hwnd, Applied& state, BYTE alpha);
+	[[nodiscard]] static bool canPaint(TrackedWindow* window);
+	// Windows that joined or left the tiles, or a special workspace: their opacity changes hands.
+	void recheckPainted();
+	static void fadePainted(HWND hwnd, float goal);
 	void stepFades();
 
 	[[nodiscard]] BorderMode borderMode() const;

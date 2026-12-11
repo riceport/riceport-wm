@@ -37,6 +37,8 @@ public:
 	[[nodiscard]] static bool isLayerWindow(HWND hwnd);
 	// The composition window drawing a floating window's blur, if it has one.
 	[[nodiscard]] HWND floatBlurWindow(HWND window) const;
+	// The window of the layer holding the tiled windows' blur on a monitor, if it has one.
+	[[nodiscard]] HWND layerWindow(const QRect& monitor) const;
 
 	// Any thread: the pointer moved.
 	static void notePointer();

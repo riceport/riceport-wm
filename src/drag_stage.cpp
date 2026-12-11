@@ -20,7 +20,7 @@
 #include "elevated_helper/client.hpp"
 #include "hypr_blur.hpp"
 #include "panel_stack.hpp"
-#include "thumbnail_alpha.hpp"
+#include "window_decorations.hpp"
 #include "tiling.hpp"
 #include "window_tracker.hpp"
 
@@ -200,7 +200,7 @@ bool build(Stage& stage) {
 	auto* tracker = WindowTracker::instance();
 	auto* tracked = tracker != nullptr ? tracker->windowFor(window) : nullptr;
 	stage.blurred = HyprBlur::wanted(tracked);
-	stage.alpha = layeredWindowAlpha(window);
+	stage.alpha = DecorationManager::copyAlpha(window);
 	stage.overAll = TilingManager::active() != nullptr;
 
 	static auto registered = false; // NOLINT

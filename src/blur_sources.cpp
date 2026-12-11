@@ -5,6 +5,7 @@
 #include "util.hpp"
 #include "panel_stack.hpp"
 #include "scratchpad.hpp"
+#include "window_decorations.hpp"
 
 namespace qs::windows::blur {
 
@@ -72,7 +73,7 @@ QList<Behind> behind(HWND window, const QList<HWND>& skip, const QRect& area, bo
 			const auto wallpaper = rect.contains(monitor) && PanelStack::instance()->isWallpaper(hwnd);
 			if (isRiceportProcess(pid) && !BlurLayer::isLayerWindow(hwnd) && !wallpaper) continue;
 		}
-		found.prepend({.hwnd = hwnd, .rect = rect, .opacity = layeredWindowAlpha(hwnd)});
+		found.prepend({.hwnd = hwnd, .rect = rect, .opacity = DecorationManager::copyAlpha(hwnd)});
 		if (hwnd == shell || found.size() >= MAX_BEHIND) break;
 	}
 	return found;
