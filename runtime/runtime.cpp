@@ -12,6 +12,7 @@
 #include <qhash.h>
 #include <qlist.h>
 #include <qregularexpression.h>
+#include <qset.h>
 #include <qsysinfo.h>
 #include <qurl.h>
 
@@ -527,6 +528,56 @@ QString quoteArgument(const QString& argument) {
 
 } // namespace
 
+namespace {
+
+// Bash only to start one program costs a whole process more, some 20 ms between the key and what it does. Names that
+// bash would not take for a plain program of ours are left to it.
+bool plainCommand(const QString& command, const QProcessEnvironment& env, QString& program, QStringList& arguments) {
+	static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_@%+:,. -]+$"));
+	static const QSet<QString> builtins {
+	    QStringLiteral("."),       QStringLiteral(":"),        QStringLiteral("alias"),   QStringLiteral("bg"),
+	    QStringLiteral("bind"),    QStringLiteral("break"),    QStringLiteral("builtin"), QStringLiteral("caller"),
+	    QStringLiteral("case"),    QStringLiteral("cd"),       QStringLiteral("command"), QStringLiteral("compgen"),
+	    QStringLiteral("complete"), QStringLiteral("compopt"), QStringLiteral("continue"), QStringLiteral("coproc"),
+	    QStringLiteral("declare"), QStringLiteral("dirs"),     QStringLiteral("disown"),  QStringLiteral("echo"),
+	    QStringLiteral("enable"),  QStringLiteral("eval"),     QStringLiteral("exec"),    QStringLiteral("exit"),
+	    QStringLiteral("export"),  QStringLiteral("false"),    QStringLiteral("fc"),      QStringLiteral("fg"),
+	    QStringLiteral("for"),     QStringLiteral("function"), QStringLiteral("getopts"), QStringLiteral("hash"),
+	    QStringLiteral("help"),    QStringLiteral("history"),  QStringLiteral("if"),      QStringLiteral("jobs"),
+	    QStringLiteral("kill"),    QStringLiteral("let"),      QStringLiteral("local"),   QStringLiteral("logout"),
+	    QStringLiteral("mapfile"), QStringLiteral("popd"),     QStringLiteral("printf"),  QStringLiteral("pushd"),
+	    QStringLiteral("pwd"),     QStringLiteral("read"),     QStringLiteral("readarray"), QStringLiteral("readonly"),
+	    QStringLiteral("return"),  QStringLiteral("select"),   QStringLiteral("set"),     QStringLiteral("shift"),
+	    QStringLiteral("shopt"),   QStringLiteral("source"),   QStringLiteral("suspend"), QStringLiteral("test"),
+	    QStringLiteral("time"),    QStringLiteral("times"),    QStringLiteral("trap"),    QStringLiteral("true"),
+	    QStringLiteral("type"),    QStringLiteral("typeset"),  QStringLiteral("ulimit"),  QStringLiteral("umask"),
+	    QStringLiteral("unalias"), QStringLiteral("unset"),    QStringLiteral("until"),   QStringLiteral("wait"),
+	    QStringLiteral("while"),
+	};
+	if (!plain.match(command).hasMatch() || env.contains(QStringLiteral("BASH_ENV"))) return false;
+	// A dot may put folders of its own before ours.
+	const auto ours = linuxPathDirectories();
+	if (!env.value(QStringLiteral("PATH")).startsWith(ours.join(u';'), Qt::CaseInsensitive)) return false;
+	auto words = command.split(u' ', Qt::SkipEmptyParts);
+	if (words.size() > 1 && words.first() == QStringLiteral("exec")) words.removeFirst();
+	if (words.isEmpty() || words.first().startsWith(u'-') || builtins.contains(words.first())) return false;
+
+	const auto name = words.takeFirst();
+	for (const auto& dir: ours) {
+		const QDir directory(dir);
+		// A script, which bash finds before a program of the same name.
+		if (QFileInfo(directory.filePath(name)).isFile()) return false;
+		const auto candidate = directory.filePath(name + QStringLiteral(".exe"));
+		if (!QFileInfo(candidate).isFile()) continue;
+		program = candidate;
+		arguments = words;
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
 void prepareShellCommand(QProcess& process, const QString& command, const QHash<QString, QString>& environment) {
 	auto env = linuxEnvironment(initialEnvironment());
 	for (auto it = environment.cbegin(); it != environment.cend(); ++it) env.insert(it.key(), it.value());
@@ -534,6 +585,7 @@ void prepareShellCommand(QProcess& process, const QString& command, const QHash<
 	process.setProcessEnvironment(env);
 	QString program = QStringLiteral("bash");
 	QStringList arguments {QStringLiteral("-c"), command};
+	plainCommand(command, env, program, arguments);
 	prepareCommand(process, program, arguments);
 	process.setProgram(program);
 	process.setArguments(arguments);
