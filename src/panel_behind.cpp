@@ -13,7 +13,8 @@
 
 #include <cstring>
 
-#include <qfileinfo.h>
+#include <qdir.h>
+#include <qtenvironmentvariables.h>
 #include <qimage.h>
 #include <qloggingcategory.h>
 #include <qregion.h>
@@ -242,16 +243,15 @@ void PanelBehind::Impl::compose(Monitor& monitor, const QList<std::pair<const Pa
 	this->dump(monitor);
 }
 
-// With logs\panel-behind-dump present, the next pictures put together are written there as files, with what each
-// window behind gave: to see what the blur is made of.
+// With RICEPORT_PANEL_BEHIND_DUMP=1, the first pictures put together are written to logs\panel-behind-dump as
+// files, with what each window behind gave: to see what the blur is made of. Writing them holds the window manager
+// back for a second each, so only on purpose, never by a folder left behind (11-dic-2026: it held it 16 s).
 void PanelBehind::Impl::dump(const Monitor& monitor) {
+	static const auto wanted = qEnvironmentVariableIntValue("RICEPORT_PANEL_BEHIND_DUMP") == 1;
 	static const auto folder = QString::fromLocal8Bit(qgetenv("LOCALAPPDATA")) + QStringLiteral("/Riceport/logs/panel-behind-dump");
 	static auto written = 0;
-	if (!QFileInfo(folder).isDir()) {
-		written = 0;
-		return;
-	}
-	if (written >= 40) return;
+	if (!wanted || written >= 20) return;
+	if (written == 0) QDir().mkpath(folder);
 	const auto save = [this](ID3D11Texture2D* texture, SIZE size, const QString& path) {
 		D3D11_TEXTURE2D_DESC description {};
 		texture->GetDesc(&description);
