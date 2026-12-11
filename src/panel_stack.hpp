@@ -68,6 +68,9 @@ public:
 
 	[[nodiscard]] static bool isCornerWindow(HWND hwnd);
 	[[nodiscard]] static HWND cornerStackingAnchor();
+	// Windows leaves a plain window placed under the last topmost one out of the band, and still reports success.
+	// Called before placing it there, it goes over everything first and comes down from within.
+	static void liftIntoBand(HWND hwnd, HWND after, UINT flags);
 	[[nodiscard]] static bool staysAbove(HWND hwnd);
 	[[nodiscard]] HWND layerAnchor(const std::function<bool(HWND)>& skip = {}) const;
 	bool applyLayers(const QList<HWND>& chain);

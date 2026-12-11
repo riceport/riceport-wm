@@ -497,6 +497,7 @@ void raiseFloat(HWND hwnd, HWND under) {
 		return;
 	}
 	setFloatTopmostState(hwnd, FLOAT_RAISED);
+	PanelStack::liftIntoBand(hwnd, under, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 	elevated::setWindowPos(hwnd, under != nullptr ? under : HWND_TOPMOST, 0, 0, 0, 0,
 	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
@@ -511,6 +512,25 @@ void tuckFloatsUnder(HWND under) {
 		elevated::setWindowPos(above[i], under, 0, 0, 0, 0,
 		             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 	}
+}
+
+// Even when there is nothing to change, Windows waits for the app to answer: one that is busy opening windows
+// held up every animation. Only asked of a window that needs it, and without waiting.
+void leaveTopmost(HWND hwnd) {
+	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return;
+	elevated::setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+}
+
+// A window placed right under a topmost one becomes topmost too. One that is up, or on its way there, is over the
+// plain ones already: the window only has to be plain.
+void keepUnder(HWND hwnd, HWND over) {
+	if ((GetWindowLongPtrW(over, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 || floatTopmostState(over) == FLOAT_RAISED) {
+		leaveTopmost(hwnd);
+		return;
+	}
+	elevated::setWindowPos(hwnd, over, 0, 0, 0, 0,
+	             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
 
 void lowerFloat(HWND hwnd) {
@@ -1542,7 +1562,7 @@ void TilingManager::manage(TrackedWindow* window) {
 		if (!window->minimized()) {
 			QTimer::singleShot(150, this, [hwnd = window->hwnd()] {
 				if (!IsWindow(hwnd) || IsIconic(hwnd)) return;
-				elevated::setWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				elevated::setWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 				RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 				PanelStack::instance()->lowerBackgrounds();
 			});
@@ -2671,9 +2691,7 @@ void TilingManager::apply(Layout* layout) {
 			this->stage(m, tile);
 			continue;
 		}
-		if (underScene && !layout->special)
-			elevated::setWindowPos(window->hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,
-			             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+		if (underScene && !layout->special) leaveTopmost(window->hwnd());
 		this->placeMoving(m, layout, tile);
 		if (underScene && layout->special) Scratchpad::raiseWindow(window->hwnd());
 		if (m.maximizePending && !this->moving.contains(window)) this->finishMaximize(m);
@@ -2739,7 +2757,7 @@ void TilingManager::applyFloats(Layout* layout, bool presenting) {
 			if (layout->special) Scratchpad::raiseWindow(hwnd);
 			else
 				elevated::setWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-				             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+				             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 		}
 		if (!presenting) {
 			m->floatMoving = false;
@@ -3059,7 +3077,7 @@ void TilingManager::releaseStaged(const QList<HWND>& windows) {
 				if (Scratchpad::holds(window)) Scratchpad::raiseWindow(window->hwnd());
 				else
 					elevated::setWindowPos(window->hwnd(), HWND_TOP, 0, 0, 0, 0,
-					             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+					             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 			}
 			if ((held || opening) && !m.floatFrame.isNull() && IsWindow(window->hwnd()))
 				setFrame(window->hwnd(), m.floatFrame);
@@ -3073,9 +3091,7 @@ void TilingManager::releaseStaged(const QList<HWND>& windows) {
 		m.accepted = QRect();
 		if (m.target.isNull() || this->stateOf(m) != State::Tiled) continue;
 		if (wasStaged && m.layout != nullptr && m.layout->special) Scratchpad::raiseWindow(window->hwnd());
-		else if (wasStaged)
-			elevated::setWindowPos(window->hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,
-			             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+		else if (wasStaged) leaveTopmost(window->hwnd());
 		if (wasHeld)
 			qCDebug(logTiling) << "Finishing Dwindle contraction" << window->hwnd() << m.target;
 		this->updateTinyCorners(m, m.target);
@@ -3605,6 +3621,7 @@ void TilingManager::raiseForDrag(HWND hwnd, HWND under) {
 	if (under != nullptr) {
 		// Up for as long as it floats: whoever settles the floating windows takes it down if it ends as a tile.
 		if (!topmost) setFloatTopmostState(hwnd, FLOAT_RAISED);
+		PanelStack::liftIntoBand(hwnd, under, flags);
 		elevated::setWindowPos(hwnd, under, 0, 0, 0, 0, flags);
 		return;
 	}
@@ -3706,9 +3723,7 @@ void TilingManager::restack() {
 
 	for (auto* hwnd: search.above) {
 		qCDebug(logTiling) << "Keeping" << hwnd << "under" << search.lowest << windowClass(search.lowest);
-		constexpr UINT flags =
-		    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
-		elevated::setWindowPos(hwnd, search.lowest, 0, 0, 0, 0, flags);
+		keepUnder(hwnd, search.lowest);
 	}
 	if (dwmClipsOversizedTiles()) this->tuckClippedTiles();
 }
@@ -4391,8 +4406,7 @@ void TilingManager::tuckUnderNeighbours(const Managed& m, const QRect& frame) {
 		if (neighbours.contains(walk)) lowest = walk;
 	}
 	if (lowest == nullptr || !isAbove(hwnd, lowest)) return;
-	elevated::setWindowPos(hwnd, lowest, 0, 0, 0, 0,
-	                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+	keepUnder(hwnd, lowest);
 }
 
 void TilingManager::tuckClippedTiles() {

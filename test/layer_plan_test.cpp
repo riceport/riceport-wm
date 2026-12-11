@@ -75,6 +75,23 @@ private slots:
 		QCOMPARE(after(windows, moves), QList<quintptr>({PANEL, PICTURE, FIRST, DIM, TILE}));
 	}
 
+	void aTopmostWindowSunkUnderAPlainOneComesBackUp() {
+		QList<LayerWindow> windows {
+		    {.id = PANEL, .topmost = true},
+		    {.id = TILE, .covers = true},
+		    {.id = COVER, .topmost = true},
+		    {.id = DIM, .topmost = true},
+		    {.id = FIRST},
+		};
+		auto moves = planLayers(windows, PANEL, {COVER, FIRST, DIM});
+		QCOMPARE(after(windows, moves), QList<quintptr>({PANEL, COVER, FIRST, DIM, TILE}));
+	}
+
+	void aPlainWindowNobodySeesChangesNothing() {
+		QList<LayerWindow> windows {{.id = PANEL, .topmost = true}, {.id = TILE}, {.id = FIRST, .topmost = true}};
+		QVERIFY(planLayers(windows, PANEL, {FIRST}).isEmpty());
+	}
+
 	void theCoverStaysOverEveryWindow() {
 		auto windows = order({PANEL, SECOND, FIRST, COVER, DIM}, {TILE});
 		auto moves = planLayers(windows, PANEL, {COVER, FIRST, SECOND, DIM});

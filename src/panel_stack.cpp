@@ -15,6 +15,7 @@
 #include <qtimer.h>
 
 #include "dwindle_scene.hpp"
+#include "elevated_helper/client.hpp"
 #include "layer_plan.hpp"
 #include "tiling.hpp"
 #include "util.hpp"
@@ -39,10 +40,20 @@ HWND windowOf(quintptr id) {
 	return reinterpret_cast<HWND>(id); // NOLINT(performance-no-int-to-ptr)
 }
 
+bool plainlySeen(HWND hwnd) {
+	if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+	RECT rect {};
+	if (!GetWindowRect(hwnd, &rect) || rect.right - rect.left < MINIMUM_SIZE || rect.bottom - rect.top < MINIMUM_SIZE)
+		return false;
+	DWORD cloaked = 0;
+	DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+	return cloaked == 0;
+}
+
 QList<LayerWindow> currentOrder() {
 	QList<LayerWindow> order;
 	for (auto* hwnd = GetTopWindow(nullptr); hwnd != nullptr; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-		order.append({.id = idOf(hwnd), .topmost = topmost(hwnd)});
+		order.append({.id = idOf(hwnd), .topmost = topmost(hwnd), .covers = !topmost(hwnd) && plainlySeen(hwnd)});
 	}
 	return order;
 }
@@ -496,6 +507,15 @@ bool PanelStack::staysAbove(HWND hwnd) {
 	    && rect.bottom - rect.top >= MINIMUM_SIZE;
 }
 
+void PanelStack::liftIntoBand(HWND hwnd, HWND after, UINT flags) {
+	if (after == nullptr || after == HWND_TOPMOST || topmost(hwnd) || !topmost(after)) return;
+	auto* next = GetWindow(after, GW_HWNDNEXT);
+	if (next == hwnd) next = GetWindow(next, GW_HWNDNEXT);
+	if (next != nullptr && topmost(next)) return;
+	elevated::setWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags & ~static_cast<UINT>(SWP_SHOWWINDOW));
+	qCDebug(logLayers) << "Lifted" << hwnd << "first:" << after << "is the last of the topmost windows";
+}
+
 HWND PanelStack::layerAnchor(const std::function<bool(HWND)>& skip) const {
 	const auto panels = this->aboveWindowHandles();
 	HWND lowest = nullptr;
@@ -529,6 +549,7 @@ bool PanelStack::applyLayers(const QList<HWND>& chain) {
 	for (const auto& move: moves) {
 		auto* hwnd = windowOf(move.id);
 		auto* after = move.after == 0 ? HWND_TOPMOST : windowOf(move.after);
+		PanelStack::liftIntoBand(hwnd, after, flags);
 		auto moved = SetWindowPos(hwnd, after, 0, 0, 0, 0, flags) != FALSE;
 		qCDebug(logLayers) << "Moved" << hwnd << "after" << after << moved;
 	}

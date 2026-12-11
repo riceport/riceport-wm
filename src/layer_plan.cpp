@@ -25,7 +25,9 @@ planLayers(const QList<LayerWindow>& current, quintptr anchor, const QList<quint
 		auto position = positionOf(order, id);
 		if (position == -1) continue;
 		auto above = previous == 0 ? -1 : positionOf(order, previous);
-		if (order[position].topmost && position > above) {
+		const auto sunk = std::any_of(order.begin() + above + 1, order.begin() + std::max(position, above + 1),
+		                              [](const LayerWindow& window) { return window.covers; });
+		if (order[position].topmost && position > above && !sunk) {
 			previous = id;
 			continue;
 		}

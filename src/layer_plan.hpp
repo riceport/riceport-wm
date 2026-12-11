@@ -8,6 +8,8 @@ namespace qs::windows {
 struct LayerWindow {
 	quintptr id = 0;
 	bool topmost = false;
+	// A plain window that is seen: a topmost one found below it has sunk out of the band, whatever its mark says.
+	bool covers = false;
 };
 
 struct LayerMove {

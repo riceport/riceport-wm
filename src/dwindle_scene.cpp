@@ -29,6 +29,7 @@
 #include <qtimer.h>
 
 #include "dwindle_scene_geometry.hpp"
+#include "focus_shadow.hpp"
 #include "blur_layer.hpp"
 #include "blur_sources.hpp"
 #include "blurred_wallpaper.hpp"
@@ -110,7 +111,7 @@ constexpr qint64 BlankWaitMs = 150;
 // How long a new window may take to reach its tile's size before its own size is taken as final.
 constexpr qint64 OpeningSizeWaitMs = 200;
 // A new window whose picture is only painted in part may take this long to paint the rest.
-constexpr qint64 HalfPaintedWaitMs = 600;
+constexpr qint64 HalfPaintedWaitMs = 1500;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
@@ -847,6 +848,7 @@ private:
 	bool holdNow();
 	[[nodiscard]] HWND activeTile() const;
 	[[nodiscard]] HWND coveringHost() const;
+	HWND raisedUnder = nullptr;
 	[[nodiscard]] QList<HWND> occludingTiles() const;
 	bool parkOccluders(qint64 now);
 	bool animate(float from, float to, qint64 time, auto setter, double duration = dwindle::animations().move.seconds,
@@ -877,6 +879,7 @@ private:
 	ComPtr<IDCompositionSurface> blackColor;
 	// The blurred wallpaper, for the tiles of this scene. Looked for once.
 	std::optional<ComPtr<IDCompositionSurface>> blurredWallpaper;
+	std::unique_ptr<MovingWallpaper> movingWallpaper;
 	// The same black while the scene waits under the fullscreen window, with its tile out of sight.
 	ComPtr<IDCompositionVisual> holdBlack;
 	ComPtr<IDCompositionVisual> handoffFrame;
@@ -1358,6 +1361,10 @@ bool Scene::addBlur(Tile& tile, HWND window, bool floating) {
 IDCompositionSurface* Scene::wallpaperPicture() {
 	if (!this->blurredWallpaper)
 		this->blurredWallpaper = BlurredWallpaper::copyFor(this->device.Get(), graphics().context.Get(), this->backdropWindow, this->work);
+	if (*this->blurredWallpaper == nullptr && this->movingWallpaper == nullptr) {
+		this->movingWallpaper = MovingWallpaper::follow(this->device.Get(), graphics().context.Get(), this->backdropWindow, this->work);
+		if (this->movingWallpaper != nullptr) this->blurredWallpaper = this->movingWallpaper->picture();
+	}
 	return this->blurredWallpaper->Get();
 }
 
@@ -1850,7 +1857,8 @@ bool Scene::openingReady(Tile& tile, HWND window, qint64 now) {
 	const auto shown = sized ? (now - tile.openingSizedSince) * 1000 / frequency() : 0;
 	const auto drawn = sized && (tile.capturedLook == LiveCapture::Look::Drawn
 	                             || (tile.capturedLook == LiveCapture::Look::Blank && shown >= BlankWaitMs));
-	if (!drawn && waited < OpeningWaitMs) return false;
+	// One known to be half painted is worth a longer wait than one nothing is known of.
+	if (!drawn && waited < (tile.capturedRefusedSince != 0 ? HalfPaintedWaitMs : OpeningWaitMs)) return false;
 	qCDebug(logDwindleScene) << "Dwindle opening" << window << "has its picture" << drawn << "look"
 	                         << static_cast<int>(tile.capturedLook) << "size" << tile.capturedSize.cx << "x"
 	                         << tile.capturedSize.cy << "for" << tile.openingTarget << "after" << waited << "ms";
@@ -1953,7 +1961,10 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 			// Windows Terminal leaves such a picture for up to half a second, and it is not yet what it will show.
 			const auto noRight = edges[0] == 0 && edges[2] == 0 && edges[3] == 0 && edges[4] > 0;
 			const auto noBottom = edges[1] == 0 && edges[2] == 0 && edges[4] == 0 && edges[3] > 0;
-			if (noRight || noBottom) {
+			// Grown both ways, all five points are in what it gained.
+			const auto bare = std::ranges::all_of(edges, [](int alpha) { return alpha == 0; })
+			               && tile.capturedSize.cx > 0 && size.cx > tile.capturedSize.cx + 4 && size.cy > tile.capturedSize.cy + 4;
+			if (noRight || noBottom || bare) {
 				if (tile.capturedRefusedSince == 0) tile.capturedRefusedSince = now;
 				if ((now - tile.capturedRefusedSince) * 1000 / frequency() < HalfPaintedWaitMs) {
 					qCDebug(logDwindleScene) << "Opening picture of" << window << "refused, half painted:" << size.cx << "x" << size.cy;
@@ -3141,6 +3152,8 @@ bool Scene::raise() {
 			above = hwnd;
 	}
 	constexpr UINT showFlags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+	PanelStack::liftIntoBand(this->host, above, showFlags);
+	this->raisedUnder = above;
 	auto* batch = InactiveDim::instance()->showing() ? BeginDeferWindowPos(2) : nullptr;
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->host, above, 0, 0, 0, 0, showFlags);
 	if (batch != nullptr) InactiveDim::instance()->stepAside(&batch);
@@ -3290,6 +3303,7 @@ void Scene::refresh() {
 			qCDebug(logDwindleScene) << "Scene host stays hidden: cloaked" << wasCloaked << "topmost"
 			                         << ((GetWindowLongPtrW(this->host, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
 			                         << "under" << over << QString::fromWCharArray(name) << "raised" << raised
+			                         << "placed under" << this->raisedUnder
 			                         << "foreground" << GetForegroundWindow();
 			this->hide();
 			return;
@@ -3309,6 +3323,8 @@ void Scene::refresh() {
 	const auto intersecting = seen && this->visibleWork.intersects(frame(foreground));
 	if (foreground != nullptr && intersecting && !peeksEarly(foreground) && !this->tiles.contains(foreground)
 	    && foreground != drag_stage::stagedWindow()
+	    // Our own window, unseen, that holds the focus when no other does.
+	    && foreground != FocusShadow::instance()->placeholder()
 	    && !this->floats.contains(foreground))
 	{
 		if (foreground != this->stranger) {
@@ -3324,6 +3340,7 @@ void Scene::refresh() {
 		this->stranger = nullptr;
 	}
 	bool changed = this->removeFinishedClosingTiles(now);
+	if (this->movingWallpaper != nullptr) changed |= this->movingWallpaper->step();
 	for (auto& [hwnd, under]: this->underlay) {
 		changed |= this->syncShade(under->shade, hwnd);
 		changed |= Scene::syncAlpha(under->source, hwnd);
@@ -3563,6 +3580,9 @@ void Scene::hide() {
 	this->tileColor.Reset();
 	this->diagnosticColor.Reset();
 	this->blackColor.Reset();
+	if (this->movingWallpaper != nullptr)
+		qCDebug(logDwindleScene) << "The moving wallpaper was blurred" << this->movingWallpaper->painted() << "times";
+	this->movingWallpaper.reset();
 	this->blurredWallpaper.reset();
 	this->handoffFrame.Reset();
 	this->target.Reset();

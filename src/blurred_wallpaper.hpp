@@ -36,6 +36,9 @@ public:
 	// The picture that any of them has of this wallpaper, copied for another composition device. Null when none has it.
 	static Microsoft::WRL::ComPtr<IDCompositionSurface> copyFor(IDCompositionDevice* composition, ID3D11DeviceContext* context,
 	                                                            HWND window, const QRect& monitor);
+	// The last picture blurred of a wallpaper that never rests, for a MovingWallpaper to go on from.
+	static Microsoft::WRL::ComPtr<IDCompositionSurface> lastOfMoving(IDCompositionDevice* composition, ID3D11DeviceContext* context,
+	                                                                 HWND window, const QRect& monitor);
 	// A slide may be showing the picture: it is not repainted under it.
 	void setBusy(bool busy) { this->busy = busy; }
 
@@ -47,7 +50,7 @@ private:
 	// A grid of the picture's pixels, read back. Empty if it could not be.
 	[[nodiscard]] std::vector<quint32> sample() const;
 	bool paint();
-	bool drawInto(IDXGISurface* into, POINT offset, ID2D1Effect* blurred);
+	[[nodiscard]] static bool opaque(const std::vector<quint32>& pixels);
 	void paintShared(ID2D1Effect* blurred);
 
 	template <typename T>
@@ -71,12 +74,40 @@ private:
 	bool busy = false;
 	// Given up once already: the next try is short.
 	bool restless = false;
+	// What is shared is a picture of the wallpaper that does not rest.
+	bool moving = false;
 	QElapsedTimer changing;
 	QElapsedTimer looked;
 	int handed = 0;
 	// Before the timers go, so that nothing is queued on them any more.
 	QTimer calm;
 	QTimer again;
+	std::unique_ptr<LiveCapture> capture;
+};
+
+// The blur of a wallpaper that never rests (a video), for as long as an animation lasts: blurred once for each picture
+// of it, like Hyprland's new_optimizations, and shared by every window that shows it. Main thread only.
+class MovingWallpaper {
+public:
+	// Null unless the wallpaper is known to be moving and there is a picture to start from.
+	static std::unique_ptr<MovingWallpaper> follow(IDCompositionDevice* composition, ID3D11DeviceContext* context, HWND window,
+	                                               const QRect& monitor);
+	[[nodiscard]] IDCompositionSurface* picture() const { return this->surface.Get(); }
+	// Repaints the picture if the wallpaper has moved on. True when there is something to commit.
+	bool step();
+	[[nodiscard]] int painted() const { return this->pictures; }
+
+private:
+	MovingWallpaper() = default;
+	template <typename T>
+	using ComPtr = Microsoft::WRL::ComPtr<T>;
+	ComPtr<ID3D11DeviceContext> context;
+	ComPtr<ID2D1DeviceContext> draw;
+	ComPtr<ID3D11Texture2D> kept;
+	SIZE keptSize {};
+	ComPtr<IDCompositionSurface> surface;
+	QRect area;
+	int pictures = 0;
 	std::unique_ptr<LiveCapture> capture;
 };
 

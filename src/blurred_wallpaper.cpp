@@ -39,9 +39,75 @@ bool alike(const std::vector<quint32>& one, const std::vector<quint32>& other) {
 	});
 }
 
+template <typename T>
+using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+constexpr auto FORMAT = D2D1_PIXEL_FORMAT {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+
+ComPtr<ID2D1DeviceContext> drawOn(ID3D11Device* d3d) {
+	ComPtr<IDXGIDevice> dxgi;
+	ComPtr<ID2D1Device> d2d;
+	ComPtr<ID2D1DeviceContext> draw;
+	if (FAILED(d3d->QueryInterface(IID_PPV_ARGS(dxgi.GetAddressOf()))) || FAILED(D2D1CreateDevice(dxgi.Get(), nullptr, d2d.GetAddressOf()))
+	    || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, draw.GetAddressOf())))
+		return nullptr;
+	return draw;
+}
+
+ComPtr<ID2D1Effect> blurOf(ID2D1DeviceContext* draw, ID3D11Texture2D* kept) {
+	ComPtr<IDXGISurface> picture;
+	ComPtr<ID2D1Bitmap1> source;
+	ComPtr<ID2D1Effect> blurred;
+	if (FAILED(kept->QueryInterface(IID_PPV_ARGS(picture.GetAddressOf())))
+	    || FAILED(draw->CreateBitmapFromDxgiSurface(picture.Get(), D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, FORMAT),
+	                                                source.GetAddressOf()))
+	    || FAILED(draw->CreateEffect(CLSID_D2D1GaussianBlur, blurred.GetAddressOf())))
+		return nullptr;
+	blurred->SetInput(0, source.Get());
+	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur::DEVIATION);
+	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+	return blurred;
+}
+
+bool drawInto(ID2D1DeviceContext* draw, const QRect& area, IDXGISurface* into, POINT offset, ID2D1Effect* blurred) {
+	ComPtr<ID2D1Bitmap1> target;
+	if (FAILED(draw->CreateBitmapFromDxgiSurface(
+	        into, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, FORMAT), target.GetAddressOf())))
+		return false;
+	const auto x = static_cast<float>(offset.x);
+	const auto y = static_cast<float>(offset.y);
+	draw->SetTarget(target.Get());
+	draw->BeginDraw();
+	draw->PushAxisAlignedClip(D2D1::RectF(x, y, x + static_cast<float>(area.width()), y + static_cast<float>(area.height())),
+	                          D2D1_ANTIALIAS_MODE_ALIASED);
+	draw->DrawImage(blurred, D2D1::Point2F(x - static_cast<float>(area.x()), y - static_cast<float>(area.y())),
+	                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
+	draw->PopAxisAlignedClip();
+	const auto painted = SUCCEEDED(draw->EndDraw());
+	draw->SetTarget(nullptr);
+	return painted;
+}
+
+bool paintSurface(ID2D1DeviceContext* draw, const QRect& area, IDCompositionSurface* surface, ID2D1Effect* blurred) {
+	ComPtr<IDXGISurface> into;
+	POINT offset {};
+	if (FAILED(surface->BeginDraw(nullptr, IID_PPV_ARGS(into.GetAddressOf()), &offset))) return false;
+	const auto painted = drawInto(draw, area, into.Get(), offset, blurred);
+	return SUCCEEDED(surface->EndDraw()) && painted;
+}
+
 std::vector<BlurredWallpaper*>& all() {
 	static auto* list = new std::vector<BlurredWallpaper*>();
 	return *list;
+}
+
+ComPtr<IDCompositionSurface> copyShared(HANDLE shared, IDCompositionDevice* composition, ID3D11DeviceContext* context, const QRect& monitor) {
+	if (composition == nullptr || context == nullptr) return nullptr;
+	ComPtr<ID3D11Device> device;
+	ComPtr<ID3D11Texture2D> picture;
+	context->GetDevice(device.GetAddressOf());
+	if (FAILED(device->OpenSharedResource(shared, IID_PPV_ARGS(picture.GetAddressOf())))) return nullptr;
+	return LiveCapture::paint(composition, context, picture.Get(), SIZE {monitor.width(), monitor.height()});
 }
 
 } // namespace
@@ -53,12 +119,15 @@ Microsoft::WRL::ComPtr<IDCompositionSurface> BlurredWallpaper::copyFor(IDComposi
 	const auto found = std::ranges::find_if(all(), [window, &monitor](const auto* one) {
 		return one->fresh && one->sharedHandle != nullptr && one->window == window && one->monitor == monitor;
 	});
-	if (found == all().end() || composition == nullptr || context == nullptr) return nullptr;
-	ComPtr<ID3D11Device> device;
-	ComPtr<ID3D11Texture2D> picture;
-	context->GetDevice(device.GetAddressOf());
-	if (FAILED(device->OpenSharedResource((*found)->sharedHandle, IID_PPV_ARGS(picture.GetAddressOf())))) return nullptr;
-	return LiveCapture::paint(composition, context, picture.Get(), SIZE {monitor.width(), monitor.height()});
+	return found == all().end() ? nullptr : copyShared((*found)->sharedHandle, composition, context, monitor);
+}
+
+Microsoft::WRL::ComPtr<IDCompositionSurface> BlurredWallpaper::lastOfMoving(IDCompositionDevice* composition, ID3D11DeviceContext* context,
+                                                                            HWND window, const QRect& monitor) {
+	const auto found = std::ranges::find_if(all(), [window, &monitor](const auto* one) {
+		return one->moving && !one->fresh && one->sharedHandle != nullptr && one->window == window && one->monitor == monitor;
+	});
+	return found == all().end() ? nullptr : copyShared((*found)->sharedHandle, composition, context, monitor);
 }
 
 BlurredWallpaper::BlurredWallpaper(std::function<void()> changed): changed(std::move(changed)) {
@@ -76,11 +145,8 @@ void BlurredWallpaper::start(IDCompositionDesktopDevice* composition, ID3D11Devi
 	this->window = window;
 	this->monitor = monitor;
 	this->area = monitor.translated(-blur::windowRect(window).topLeft());
-	ComPtr<IDXGIDevice> dxgi;
-	ComPtr<ID2D1Device> d2d;
-	if (FAILED(this->d3d.As(&dxgi)) || FAILED(D2D1CreateDevice(dxgi.Get(), nullptr, d2d.GetAddressOf()))
-	    || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, this->draw.GetAddressOf())))
-	{
+	this->draw = drawOn(d3d);
+	if (this->draw == nullptr) {
 		qCWarning(logWallpaper) << "No Direct2D for the wallpaper's blur; it stays live";
 		return;
 	}
@@ -118,6 +184,13 @@ void BlurredWallpaper::arrived() {
 	if (this->changing.elapsed() <= (this->restless ? RESTLESS_AGAIN_MS : RESTLESS_MS)) return;
 	if (!this->restless) qCInfo(logWallpaper) << "The wallpaper never rests: its blur is made live";
 	this->restless = true;
+	// The animations go on from this picture, following the wallpaper on their own.
+	ComPtr<ID3D11DeviceContext> context;
+	this->d3d->GetImmediateContext(context.GetAddressOf());
+	this->capture->keep(context.Get(), this->kept, this->keptSize, false);
+	this->moving = this->kept != nullptr && BlurredWallpaper::opaque(this->sample());
+	if (this->moving)
+		if (const auto blurred = blurOf(this->draw.Get(), this->kept.Get())) this->paintShared(blurred.Get());
 	this->calm.stop();
 	this->capture.reset();
 	this->again.start();
@@ -138,7 +211,8 @@ void BlurredWallpaper::render() {
 	QElapsedTimer timer;
 	timer.start();
 	auto pixels = this->sample();
-	if (pixels.empty() || !std::ranges::all_of(pixels, [](quint32 pixel) { return pixel >> 24 == 255; })) {
+	if (!BlurredWallpaper::opaque(pixels)) {
+		this->moving = false;
 		qCInfo(logWallpaper) << "The wallpaper lets something through: its blur is made live";
 		this->setFresh(false);
 		return;
@@ -146,9 +220,14 @@ void BlurredWallpaper::render() {
 	const auto done = this->paint();
 	this->painted = std::move(pixels);
 	this->restless = false;
+	this->moving = false;
 	qCDebug(logWallpaper) << "Wallpaper blurred" << done << "size" << this->keptSize.cx << this->keptSize.cy << "in"
 	                      << timer.elapsed() << "ms, after" << std::exchange(this->handed, 0) << "pictures";
 	this->setFresh(done);
+}
+
+bool BlurredWallpaper::opaque(const std::vector<quint32>& pixels) {
+	return !pixels.empty() && std::ranges::all_of(pixels, [](quint32 pixel) { return pixel >> 24 == 255; });
 }
 
 std::vector<quint32> BlurredWallpaper::sample() const {
@@ -184,24 +263,9 @@ bool BlurredWallpaper::paint() {
 	    && FAILED(this->composition->CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
 	                                               this->surface.GetAddressOf())))
 		return false;
-	ComPtr<IDXGISurface> picture;
-	ComPtr<ID2D1Bitmap1> source;
-	ComPtr<ID2D1Effect> blurred;
-	const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-	if (FAILED(this->kept.As(&picture))
-	    || FAILED(this->draw->CreateBitmapFromDxgiSurface(picture.Get(), D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format),
-	                                                      source.GetAddressOf()))
-	    || FAILED(this->draw->CreateEffect(CLSID_D2D1GaussianBlur, blurred.GetAddressOf())))
-		return false;
-	blurred->SetInput(0, source.Get());
-	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur::DEVIATION);
-	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
-
-	ComPtr<IDXGISurface> into;
-	POINT offset {};
-	if (FAILED(this->surface->BeginDraw(nullptr, IID_PPV_ARGS(into.GetAddressOf()), &offset))) return false;
-	const auto painted = this->drawInto(into.Get(), offset, blurred.Get());
-	const auto done = SUCCEEDED(this->surface->EndDraw()) && painted && SUCCEEDED(this->composition->Commit());
+	const auto blurred = blurOf(this->draw.Get(), this->kept.Get());
+	if (blurred == nullptr) return false;
+	const auto done = paintSurface(this->draw.Get(), this->area, this->surface.Get(), blurred.Get()) && SUCCEEDED(this->composition->Commit());
 	if (done) this->paintShared(blurred.Get());
 	return done;
 }
@@ -227,33 +291,35 @@ void BlurredWallpaper::paintShared(ID2D1Effect* blurred) {
 		}
 	}
 	ComPtr<IDXGISurface> into;
-	if (FAILED(this->shared.As(&into)) || !this->drawInto(into.Get(), {}, blurred)) return;
+	if (FAILED(this->shared.As(&into)) || !drawInto(this->draw.Get(), this->area, into.Get(), {}, blurred)) return;
 	ComPtr<ID3D11DeviceContext> context;
 	this->d3d->GetImmediateContext(context.GetAddressOf());
 	context->Flush();
 }
 
-bool BlurredWallpaper::drawInto(IDXGISurface* into, POINT offset, ID2D1Effect* blurred) {
-	const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-	ComPtr<ID2D1Bitmap1> target;
-	auto painted = SUCCEEDED(this->draw->CreateBitmapFromDxgiSurface(
-	    into, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format),
-	    target.GetAddressOf()));
-	if (painted) {
-		const auto x = static_cast<float>(offset.x);
-		const auto y = static_cast<float>(offset.y);
-		this->draw->SetTarget(target.Get());
-		this->draw->BeginDraw();
-		this->draw->PushAxisAlignedClip(D2D1::RectF(x, y, x + static_cast<float>(this->area.width()), y + static_cast<float>(this->area.height())),
-		                                D2D1_ANTIALIAS_MODE_ALIASED);
-		this->draw->DrawImage(blurred,
-		                      D2D1::Point2F(x - static_cast<float>(this->area.x()), y - static_cast<float>(this->area.y())),
-		                      D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
-		this->draw->PopAxisAlignedClip();
-		painted = SUCCEEDED(this->draw->EndDraw());
-		this->draw->SetTarget(nullptr);
-	}
-	return painted;
+std::unique_ptr<MovingWallpaper> MovingWallpaper::follow(IDCompositionDevice* composition, ID3D11DeviceContext* context, HWND window,
+                                                         const QRect& monitor) {
+	auto surface = BlurredWallpaper::lastOfMoving(composition, context, window, monitor);
+	if (surface == nullptr) return nullptr;
+	auto made = std::unique_ptr<MovingWallpaper>(new MovingWallpaper());
+	made->surface = std::move(surface);
+	made->context = context;
+	made->area = monitor.translated(-blur::windowRect(window).topLeft());
+	ComPtr<ID3D11Device> d3d;
+	ComPtr<IDXGIDevice> dxgi;
+	context->GetDevice(d3d.GetAddressOf());
+	made->draw = drawOn(d3d.Get());
+	// Without these it stays at the picture it starts from: still whole, only not moving.
+	if (made->draw != nullptr && SUCCEEDED(d3d.As(&dxgi))) made->capture = LiveCapture::startSoon(window, dxgi.Get(), SIZE {});
+	return made;
+}
+
+bool MovingWallpaper::step() {
+	if (this->capture == nullptr || !this->capture->keep(this->context.Get(), this->kept, this->keptSize, false)) return false;
+	const auto blurred = blurOf(this->draw.Get(), this->kept.Get());
+	if (blurred == nullptr || !paintSurface(this->draw.Get(), this->area, this->surface.Get(), blurred.Get())) return false;
+	++this->pictures;
+	return true;
 }
 
 } // namespace qs::windows
