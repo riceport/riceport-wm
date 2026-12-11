@@ -2012,7 +2012,9 @@ void TilingManager::peek(Managed& m) {
 	const QPoint corner(x, static_cast<int>(info.rcMonitor.bottom) - 1);
 	if (actual.topLeft() == corner) return;
 	m.peekedAt = now;
-	const auto size = std::exchange(m.tileSize, QSize());
+	// Asked again, it is with the same size: a busy app has not got to the first order yet, and the size it still has
+	// would send it back to it.
+	const auto size = m.tileSize;
 	setFrame(hwnd, QRect(corner, size.isEmpty() ? actual.size() : size));
 }
 

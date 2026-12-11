@@ -28,11 +28,14 @@ public:
 	BlurredWallpaper& operator=(const BlurredWallpaper&) = delete;
 	BlurredWallpaper(BlurredWallpaper&&) = delete;
 	BlurredWallpaper& operator=(BlurredWallpaper&&) = delete;
-	~BlurredWallpaper() = default;
+	~BlurredWallpaper();
 
 	void start(IDCompositionDesktopDevice* composition, ID3D11Device* d3d, HWND window, const QRect& monitor);
 	// Null while the wallpaper is changing.
 	[[nodiscard]] IDCompositionSurface* picture() const { return this->fresh ? this->surface.Get() : nullptr; }
+	// The picture that any of them has of this wallpaper, copied for another composition device. Null when none has it.
+	static Microsoft::WRL::ComPtr<IDCompositionSurface> copyFor(IDCompositionDevice* composition, ID3D11DeviceContext* context,
+	                                                            HWND window, const QRect& monitor);
 	// A slide may be showing the picture: it is not repainted under it.
 	void setBusy(bool busy) { this->busy = busy; }
 
@@ -44,6 +47,8 @@ private:
 	// A grid of the picture's pixels, read back. Empty if it could not be.
 	[[nodiscard]] std::vector<quint32> sample() const;
 	bool paint();
+	bool drawInto(IDXGISurface* into, POINT offset, ID2D1Effect* blurred);
+	void paintShared(ID2D1Effect* blurred);
 
 	template <typename T>
 	using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -56,6 +61,10 @@ private:
 	SIZE keptSize {};
 	std::vector<quint32> painted;
 	ComPtr<IDCompositionSurface> surface;
+	// The same picture where other Direct3D devices can open it.
+	ComPtr<ID3D11Texture2D> shared;
+	HANDLE sharedHandle = nullptr;
+	QRect monitor;
 	HWND window = nullptr;
 	QRect area;
 	bool fresh = false;

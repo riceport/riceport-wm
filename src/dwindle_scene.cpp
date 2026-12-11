@@ -30,6 +30,8 @@
 
 #include "dwindle_scene_geometry.hpp"
 #include "blur_layer.hpp"
+#include "blur_sources.hpp"
+#include "blurred_wallpaper.hpp"
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
@@ -107,6 +109,8 @@ constexpr qint64 OpeningWaitMs = 800;
 constexpr qint64 BlankWaitMs = 150;
 // How long a new window may take to reach its tile's size before its own size is taken as final.
 constexpr qint64 OpeningSizeWaitMs = 200;
+// A new window whose picture is only painted in part may take this long to paint the rest.
+constexpr qint64 HalfPaintedWaitMs = 600;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
@@ -450,11 +454,18 @@ struct Mirror {
 struct Tile: AnimatedFrame {
 	Thumbnail source;
 	Thumbnail blurSource;
+	// What lies behind the window, blurred. It and the window (`body`) fade each on its own, one over the other, as
+	// Hyprland draws them: faded as one, half of a window half open would be the wallpaper with no blur at all.
 	ComPtr<IDCompositionVisual> blurVisual;
+	// The live blur in `blurVisual`, with the copies of the windows below. Null while the blur is only a picture of
+	// the wallpaper, as Hyprland has it under tiled windows.
+	ComPtr<IDCompositionVisual> liveBlur;
 	ComPtr<IDCompositionGaussianBlurEffect> blurEffect;
+	ComPtr<IDCompositionVisual> blurPicture;
 	std::vector<std::unique_ptr<Mirror>> mirrors;
 	Shade shade;
 	ComPtr<IDCompositionVisual> container;
+	ComPtr<IDCompositionVisual> body;
 	ComPtr<IDCompositionRectangleClip> clip;
 	ComPtr<IDCompositionVisual> liveFrame;
 	ComPtr<IDCompositionVisual> livePixels;
@@ -807,8 +818,12 @@ private:
 	bool addLeavingTile(HWND window, const CloseFrame& close, qint64 now);
 	bool removeFinishedClosingTiles(qint64 now);
 	bool addSource(Thumbnail& thumb, HWND window, const QRect& crop = {});
-	bool addBlur(Tile& tile, HWND window);
-	bool attachBlur(Tile& tile);
+	bool makeBody(Tile& tile);
+	bool shareFade(Tile& tile);
+	bool addBlur(Tile& tile, HWND window, bool floating);
+	bool attachBlur(Tile& tile, bool live);
+	IDCompositionSurface* wallpaperPicture();
+	bool fadeLeavingBlur(Tile& tile, float from, qint64 now);
 	Mirror* mirrorIn(Tile& owner, HWND window, const Tile& source, bool& created);
 	bool animateMirror(Mirror& mirror, const Tile& source);
 	bool fadeMirror(Mirror& mirror, const Tile& source);
@@ -860,6 +875,8 @@ private:
 	ComPtr<IDCompositionSurface> tileColor;
 	ComPtr<IDCompositionSurface> diagnosticColor;
 	ComPtr<IDCompositionSurface> blackColor;
+	// The blurred wallpaper, for the tiles of this scene. Looked for once.
+	std::optional<ComPtr<IDCompositionSurface>> blurredWallpaper;
 	// The same black while the scene waits under the fullscreen window, with its tile out of sight.
 	ComPtr<IDCompositionVisual> holdBlack;
 	ComPtr<IDCompositionVisual> handoffFrame;
@@ -1248,7 +1265,7 @@ bool Scene::addDiagnosticMarker(Tile& tile) {
 	    && SUCCEEDED(tile.diagnosticMarker->SetContent(this->diagnosticColor.Get()))
 	    && SUCCEEDED(tile.diagnosticMarker->SetOffsetX(24.0f))
 	    && SUCCEEDED(tile.diagnosticMarker->SetOffsetY(24.0f))
-	    && SUCCEEDED(tile.container->AddVisual(tile.diagnosticMarker.Get(), FALSE, nullptr));
+	    && SUCCEEDED(tile.body->AddVisual(tile.diagnosticMarker.Get(), FALSE, nullptr));
 }
 
 bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& before) {
@@ -1271,11 +1288,11 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 	    || FAILED(tile.container->SetClip(tile.clip.Get()))
 	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf()))
 	    || FAILED(tile.fade->SetOpacity(1.0f))
-	    || FAILED(tile.container->SetEffect(tile.fade.Get()))
-	    || !this->addShade(tile.shade, placement.window, tile.container.Get())
+	    || !this->makeBody(tile)
+	    || !this->addShade(tile.shade, placement.window, tile.body.Get())
 	    || FAILED(this->root->AddVisual(tile.container.Get(), FALSE, nullptr)))
 		return false;
-	this->addBlur(tile, placement.window);
+	this->addBlur(tile, placement.window, placement.floating);
 
 	if (!tile.waitingForSize) {
 		this->retain(tile, placement, before, this->beforeDimmed);
@@ -1314,29 +1331,65 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 	return true;
 }
 
-bool Scene::addBlur(Tile& tile, HWND window) {
+bool Scene::makeBody(Tile& tile) {
+	return SUCCEEDED(this->device->CreateVisual(tile.body.GetAddressOf()))
+	    && SUCCEEDED(tile.container->AddVisual(tile.body.Get(), FALSE, nullptr)) && this->shareFade(tile);
+}
+
+// One opacity for both, applied to each apart.
+bool Scene::shareFade(Tile& tile) {
+	return SUCCEEDED(tile.body->SetEffect(tile.fade.Get()))
+	    && (tile.blurVisual == nullptr || SUCCEEDED(tile.blurVisual->SetEffect(tile.fade.Get())));
+}
+
+// Hyprland's shouldUseNewBlurOptimizations(): under a tiled window the blur is always the wallpaper's, made
+// beforehand; only floating and special windows blur what is behind them live. Here it also spares each tile a blur
+// with a copy of every other tile in it, which DWM left out of some frames when many opened in a row.
+bool Scene::addBlur(Tile& tile, HWND window, bool floating) {
 	if (!blursBehind(window) || this->backdropWindow == nullptr) return false;
-	const auto attached = this->attachBlur(tile);
-	qCDebug(logDwindleScene) << "Blur under" << window << (attached ? "" : "unavailable");
+	const auto still = hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()
+	                || (hypr::optionValue(QStringLiteral("decoration:blur:new_optimizations")).toBool() && !floating && this->dim == nullptr);
+	const auto live = !still || this->wallpaperPicture() == nullptr;
+	const auto attached = this->attachBlur(tile, live);
+	qCDebug(logDwindleScene) << "Blur under" << window << (attached ? live ? "live" : "from the picture" : "unavailable");
 	return attached;
 }
 
-bool Scene::attachBlur(Tile& tile) {
+IDCompositionSurface* Scene::wallpaperPicture() {
+	if (!this->blurredWallpaper)
+		this->blurredWallpaper = BlurredWallpaper::copyFor(this->device.Get(), graphics().context.Get(), this->backdropWindow, this->work);
+	return this->blurredWallpaper->Get();
+}
+
+bool Scene::attachBlur(Tile& tile, bool live) {
+	const auto drop = [&tile] {
+		if (tile.blurVisual != nullptr) tile.container->RemoveVisual(tile.blurVisual.Get());
+		tile.blurVisual.Reset();
+		tile.blurPicture.Reset();
+		tile.liveBlur.Reset();
+		tile.blurEffect.Reset();
+		return false;
+	};
+	if (FAILED(this->device->CreateVisual(tile.blurVisual.GetAddressOf()))
+	    || FAILED(tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr)) || !this->shareFade(tile))
+		return drop();
+	// Under a live blur too: whenever DWM leaves the live one out of a frame, this is what shows.
+	if (auto* picture = this->wallpaperPicture(); picture != nullptr
+	    && (FAILED(this->device->CreateVisual(tile.blurPicture.GetAddressOf())) || FAILED(tile.blurPicture->SetContent(picture))
+	        || FAILED(tile.blurVisual->AddVisual(tile.blurPicture.Get(), TRUE, nullptr))))
+		return drop();
+	if (!live) return true;
 	ComPtr<IDCompositionDevice3> device3;
 	if (FAILED(this->desktopDevice.As(&device3))
 	    || !this->addSource(tile.blurSource, this->backdropWindow, this->backdropCrop)
-	    || FAILED(this->device->CreateVisual(tile.blurVisual.GetAddressOf()))
-	    || FAILED(tile.blurVisual->AddVisual(tile.blurSource.visual.Get(), FALSE, nullptr))
+	    || FAILED(this->device->CreateVisual(tile.liveBlur.GetAddressOf()))
+	    || FAILED(tile.liveBlur->AddVisual(tile.blurSource.visual.Get(), FALSE, nullptr))
 	    || FAILED(device3->CreateGaussianBlurEffect(tile.blurEffect.GetAddressOf()))
-	    || FAILED(tile.blurEffect->SetStandardDeviation(12.0f))
+	    || FAILED(tile.blurEffect->SetStandardDeviation(blur::DEVIATION))
 	    || FAILED(tile.blurEffect->SetBorderMode(D2D1_BORDER_MODE_HARD))
-	    || FAILED(tile.blurVisual->SetEffect(tile.blurEffect.Get()))
-	    || FAILED(tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr)))
-	{
-		tile.blurVisual.Reset();
-		tile.blurEffect.Reset();
-		return false;
-	}
+	    || FAILED(tile.liveBlur->SetEffect(tile.blurEffect.Get()))
+	    || FAILED(tile.blurVisual->AddVisual(tile.liveBlur.Get(), FALSE, nullptr)))
+		return drop();
 	return true;
 }
 
@@ -1345,7 +1398,7 @@ Mirror* Scene::mirrorIn(Tile& owner, HWND window, const Tile& source, bool& crea
 	for (auto it = owner.mirrors.begin(); it != owner.mirrors.end(); ++it) {
 		if ((*it)->window != window) continue;
 		if ((*it)->clip != nullptr) return it->get();
-		owner.blurVisual->RemoveVisual((*it)->container.Get());
+		owner.liveBlur->RemoveVisual((*it)->container.Get());
 		owner.mirrors.erase(it);
 		break;
 	}
@@ -1368,7 +1421,7 @@ Mirror* Scene::mirrorIn(Tile& owner, HWND window, const Tile& source, bool& crea
 	    || FAILED(mirror->source.visual->SetOffsetY(static_cast<float>(mirror->source.contentOffset.y())))
 	    || FAILED(mirror->container->SetClip(mirror->clip.Get()))
 	    || FAILED(mirror->container->AddVisual(mirror->source.visual.Get(), FALSE, nullptr))
-	    || FAILED(owner.blurVisual->AddVisual(mirror->container.Get(), FALSE, nullptr)))
+	    || FAILED(owner.liveBlur->AddVisual(mirror->container.Get(), FALSE, nullptr)))
 	{
 		qCDebug(logDwindleScene) << "Blur mirror of" << window << "unavailable";
 		return nullptr;
@@ -1430,7 +1483,7 @@ void Scene::pruneMirrors() {
 				++it;
 				continue;
 			}
-			if (owner->blurVisual != nullptr) owner->blurVisual->RemoveVisual((*it)->container.Get());
+			if (owner->liveBlur != nullptr) owner->liveBlur->RemoveVisual((*it)->container.Get());
 			it = mirrors.erase(it);
 		}
 	}
@@ -1525,7 +1578,7 @@ void Scene::syncMirrors(Tile& tile) {
 	if (logDwindleScene().isDebugEnabled()) {
 		QStringList tiles;
 		for (auto& [hwnd, other]: this->tiles)
-			tiles << QStringLiteral("%1:o%2%3").arg(reinterpret_cast<quintptr>(hwnd), 0, 16).arg(other->order).arg(other->blurVisual ? "b" : "");
+			tiles << QStringLiteral("%1:o%2%3").arg(reinterpret_cast<quintptr>(hwnd), 0, 16).arg(other->order).arg(other->liveBlur ? "b" : "");
 		QStringList still;
 		for (auto& [hwnd, under]: this->underlay) still << QString::number(reinterpret_cast<quintptr>(hwnd), 16);
 		qCDebug(logDwindleScene).noquote() << "Mirrors sync for" << QString::number(reinterpret_cast<quintptr>(window), 16)
@@ -1534,13 +1587,13 @@ void Scene::syncMirrors(Tile& tile) {
 	this->pruneMirrors();
 	bool created = false;
 	for (auto& [hwnd, other]: this->tiles) {
-		if (other.get() == &tile || other->blurVisual == nullptr || other->order <= tile.order) continue;
+		if (other.get() == &tile || other->liveBlur == nullptr || other->order <= tile.order) continue;
 		if (auto* mirror = this->mirrorIn(*other, window, tile, created)) {
 			this->animateMirror(*mirror, tile);
 			if (created) this->fadeMirror(*mirror, tile);
 		}
 	}
-	if (tile.blurVisual == nullptr) return;
+	if (tile.liveBlur == nullptr) return;
 	for (auto& [hwnd, other]: this->tiles) {
 		if (other.get() == &tile || other->order >= tile.order || other->target.isEmpty()) continue;
 		auto* mirror = this->mirrorIn(tile, hwnd, *other, created);
@@ -1559,10 +1612,10 @@ void Scene::syncLeavingMirrors() {
 	if (hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool()) return;
 	for (auto& closing: this->closingTiles) {
 		auto& owner = *closing.tile;
-		if (!owner.leaving || owner.blurVisual == nullptr) continue;
+		if (!owner.leaving || owner.liveBlur == nullptr) continue;
 		std::erase_if(owner.mirrors, [this, &owner](const auto& mirror) {
 			if (this->tiles.contains(mirror->window) || this->underlay.contains(mirror->window)) return false;
-			owner.blurVisual->RemoveVisual(mirror->container.Get());
+			owner.liveBlur->RemoveVisual(mirror->container.Get());
 			return true;
 		});
 		std::vector<std::pair<HWND, Tile*>> below;
@@ -1605,7 +1658,7 @@ void Scene::underlayMirror(Tile& owner, HWND window, const Underlay& under) {
 	    || FAILED(mirror->container->SetOffsetX(static_cast<float>(under.shown.x() - this->work.x())))
 	    || FAILED(mirror->container->SetOffsetY(static_cast<float>(under.shown.y() - this->work.y())))
 	    || FAILED(mirror->container->AddVisual(mirror->source.visual.Get(), FALSE, nullptr))
-	    || FAILED(owner.blurVisual->AddVisual(mirror->container.Get(), TRUE, owner.blurSource.visual.Get())))
+	    || FAILED(owner.liveBlur->AddVisual(mirror->container.Get(), TRUE, owner.blurSource.visual.Get())))
 	{
 		qCDebug(logDwindleScene) << "Blur mirror of still" << window << "unavailable";
 		return;
@@ -1628,16 +1681,14 @@ bool Scene::awaitSize(Tile& tile) {
 
 bool Scene::setTileContent(Tile& tile, IDCompositionVisual* content) {
 	if (tile.visibleContent == content) return true;
-	if (FAILED(tile.container->AddVisual(content, TRUE, nullptr))) return false;
-	if (tile.visibleContent != nullptr && FAILED(tile.container->RemoveVisual(tile.visibleContent))) {
-		tile.container->RemoveVisual(content);
+	if (FAILED(tile.body->AddVisual(content, TRUE, nullptr))) return false;
+	if (tile.visibleContent != nullptr && FAILED(tile.body->RemoveVisual(tile.visibleContent))) {
+		tile.body->RemoveVisual(content);
 		return false;
 	}
 	tile.visibleContent = content;
-	if (tile.black != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.black.Get())))
-		tile.container->AddVisual(tile.black.Get(), TRUE, nullptr);
-	if (tile.blurVisual != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.blurVisual.Get())))
-		tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr);
+	if (tile.black != nullptr && SUCCEEDED(tile.body->RemoveVisual(tile.black.Get())))
+		tile.body->AddVisual(tile.black.Get(), TRUE, nullptr);
 	const auto baked = content != nullptr && content == tile.retained.Get() ? tile.retainedLevel : 0.0f;
 	if (baked != tile.shade.baked && tile.shade.effect != nullptr) {
 		tile.shade.baked = baked;
@@ -1672,13 +1723,11 @@ bool Scene::blacken(Tile& tile, qint64 now, bool instant) {
 		tile.blackTarget = 1.0f - target;
 		if (!this->blackVisual(tile.black) || FAILED(this->device->CreateEffectGroup(tile.blackFade.ReleaseAndGetAddressOf()))
 		    || FAILED(tile.blackFade->SetOpacity(tile.blackTarget)) || FAILED(tile.black->SetEffect(tile.blackFade.Get()))
-		    || FAILED(tile.container->AddVisual(tile.black.Get(), TRUE, nullptr)))
+		    || FAILED(tile.body->AddVisual(tile.black.Get(), TRUE, nullptr)))
 		{
 			tile.black.Reset();
 			return false;
 		}
-		if (tile.blurVisual != nullptr && SUCCEEDED(tile.container->RemoveVisual(tile.blurVisual.Get())))
-			tile.container->AddVisual(tile.blurVisual.Get(), TRUE, nullptr);
 	}
 	if (tile.blackTarget == target) return true;
 	const auto from = instant ? target : tile.blackTarget;
@@ -1900,6 +1949,18 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 	const auto accept = [&tile, window](SIZE size, const int (&edges)[5], bool padded) {
 		const auto now = counter();
 		if (tile.opening && !padded) {
+			// Already of its new size but still painted for the old one, with nothing in what it gained: a busy
+			// Windows Terminal leaves such a picture for up to half a second, and it is not yet what it will show.
+			const auto noRight = edges[0] == 0 && edges[2] == 0 && edges[3] == 0 && edges[4] > 0;
+			const auto noBottom = edges[1] == 0 && edges[2] == 0 && edges[4] == 0 && edges[3] > 0;
+			if (noRight || noBottom) {
+				if (tile.capturedRefusedSince == 0) tile.capturedRefusedSince = now;
+				if ((now - tile.capturedRefusedSince) * 1000 / frequency() < HalfPaintedWaitMs) {
+					qCDebug(logDwindleScene) << "Opening picture of" << window << "refused, half painted:" << size.cx << "x" << size.cy;
+					return false;
+				}
+			}
+			tile.capturedRefusedSince = 0;
 			std::copy(std::begin(edges), std::end(edges), std::begin(tile.capturedEdges));
 			return true;
 		}
@@ -2087,7 +2148,7 @@ bool Scene::pop(Tile& tile, const QRect& target, qint64 now, bool closing, float
 	    && this->animate(initialOpacity, closing ? 0.0f : 1.0f, now,
 	                     [&tile](auto value) { return tile.fade->SetOpacity(value); }, fading.seconds, fading.curve)
 	    && SUCCEEDED(tile.container->SetTransform(tile.pop.Get()))
-	    && SUCCEEDED(tile.container->SetEffect(tile.fade.Get()))
+	    && this->shareFade(tile)
 	    && this->stretchLive(tile) && this->stretchCaptured(tile);
 }
 
@@ -2326,8 +2387,33 @@ bool Scene::attachCloseContent(Tile& tile, const CloseFrame& close) {
 	if (close.pixels.width() < close.bounds.width() || close.pixels.height() < close.bounds.height())
 		return this->attachPlaceholder(tile);
 	auto content = this->upload(close.pixels);
-	return content != nullptr ? SUCCEEDED(tile.container->SetContent(content.Get()))
+	return content != nullptr ? SUCCEEDED(tile.body->SetContent(content.Get()))
 	                          : this->attachPlaceholder(tile);
+}
+
+// Hyprland keeps the blur behind a closing window longer than the window itself: with the square root of its opacity.
+bool Scene::fadeLeavingBlur(Tile& tile, float from, qint64 now) {
+	if (tile.blurVisual == nullptr) return true;
+	const auto& motion = dwindle::animations().fadeOut;
+	ComPtr<IDCompositionEffectGroup> fade;
+	if (FAILED(this->device->CreateEffectGroup(fade.GetAddressOf())) || FAILED(tile.blurVisual->SetEffect(fade.Get()))) return false;
+	if (motion.seconds <= 0) return SUCCEEDED(fade->SetOpacity(0.0f));
+	ComPtr<IDCompositionAnimation> animation;
+	LARGE_INTEGER begin {};
+	begin.QuadPart = now;
+	if (FAILED(this->device->CreateAnimation(animation.GetAddressOf())) || FAILED(animation->SetAbsoluteBeginTime(begin))) return false;
+	constexpr auto steps = 48;
+	const auto at = [&motion, from](int step) {
+		const auto opacity = from * (1.0 - dwindle::ease(static_cast<double>(step) / steps, motion.curve));
+		return std::sqrt(std::clamp(opacity, 0.0, 1.0));
+	};
+	for (auto step = 0; step < steps; ++step) {
+		const auto value = at(step);
+		if (FAILED(animation->AddCubic(motion.seconds * step / steps, static_cast<float>(value),
+		                               static_cast<float>((at(step + 1) - value) * steps / motion.seconds), 0.0f, 0.0f)))
+			return false;
+	}
+	return SUCCEEDED(animation->End(motion.seconds, 0.0f)) && SUCCEEDED(fade->SetOpacity(animation.Get()));
 }
 
 // Closes a window the way it opened: its box shrinks to where the style of windowsOut takes it, with its
@@ -2340,10 +2426,9 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	    || FAILED(this->device->CreateRectangleClip(tile.clip.GetAddressOf()))
 	    || FAILED(tile.clip->SetLeft(0.0f)) || FAILED(tile.clip->SetTop(0.0f))
 	    || FAILED(tile.container->SetClip(tile.clip.Get()))
-	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf()))
-	    || FAILED(tile.container->SetEffect(tile.fade.Get())))
+	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf())) || !this->makeBody(tile))
 		return false;
-	if (close.blurred && this->backdropWindow != nullptr) this->attachBlur(tile);
+	if (close.blurred && this->backdropWindow != nullptr) this->attachBlur(tile, !hypr::optionValue(QStringLiteral("decoration:blur:xray")).toBool());
 	tile.capturedSurface = close.surface != nullptr
 	                         ? close.surface
 	                         : LiveCapture::paint(this->device.Get(), graphics().context.Get(), close.texture.Get(), close.size);
@@ -2359,6 +2444,7 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	tile.motion = animations.popOut;
 	if (!this->animate(close.opacity, 0.0f, now, [&tile](auto value) { return tile.fade->SetOpacity(value); },
 	                   animations.fadeOut.seconds, animations.fadeOut.curve)
+	    || !this->fadeLeavingBlur(tile, close.opacity, now)
 	    || !this->update(tile, QRectF(close.bounds), goal.toRect(), now, std::nullopt)
 	    || FAILED(this->root->AddVisual(tile.container.Get(), FALSE, nullptr)))
 		return false;
@@ -2396,6 +2482,7 @@ bool Scene::addClosingTiles(qint64 now) {
 		    && SUCCEEDED(this->device->CreateRectangleClip(tile->clip.GetAddressOf()))
 		    && SUCCEEDED(tile->clip->SetLeft(0.0f)) && SUCCEEDED(tile->clip->SetTop(0.0f))
 		    && SUCCEEDED(tile->container->SetClip(tile->clip.Get()))
+		    && SUCCEEDED(this->device->CreateEffectGroup(tile->fade.GetAddressOf())) && this->makeBody(*tile)
 		    && this->attachCloseContent(*tile, close))
 			added |= this->startCloseVisual(hwnd, std::move(tile), close.bounds, now, close.opacity);
 		it = this->closeFrames.erase(it);
@@ -3212,11 +3299,14 @@ void Scene::refresh() {
 	if (this->focused == nullptr && !sceneDuringDrag() && (GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0
 	    || GetAsyncKeyState(VK_MBUTTON) < 0))
 	{
+		if (!this->finishing) qCDebug(logDwindleScene) << "Ending early: a mouse button is down";
 		this->finish();
 		return;
 	}
 	const auto foreground = GetForegroundWindow();
-	const auto intersecting = this->visibleWork.intersects(frame(foreground));
+	// Windows Terminal takes the foreground long before it shows its window: one not to be seen is not in the way.
+	const auto seen = foreground != nullptr && IsWindowVisible(foreground) != FALSE && !isEarlyParked(foreground);
+	const auto intersecting = seen && this->visibleWork.intersects(frame(foreground));
 	if (foreground != nullptr && intersecting && !peeksEarly(foreground) && !this->tiles.contains(foreground)
 	    && foreground != drag_stage::stagedWindow()
 	    && !this->floats.contains(foreground))
@@ -3226,6 +3316,7 @@ void Scene::refresh() {
 			this->strangerSince = now;
 		}
 		if (static_cast<double>(now - this->strangerSince) / frequency() > JoinGrace) {
+			qCDebug(logDwindleScene) << "Ending early:" << foreground << "is in front and not in the scene";
 			this->finish();
 			return;
 		}
@@ -3472,6 +3563,7 @@ void Scene::hide() {
 	this->tileColor.Reset();
 	this->diagnosticColor.Reset();
 	this->blackColor.Reset();
+	this->blurredWallpaper.reset();
 	this->handoffFrame.Reset();
 	this->target.Reset();
 	this->device.Reset();

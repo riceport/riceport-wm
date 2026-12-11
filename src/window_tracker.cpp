@@ -115,6 +115,9 @@ std::unordered_set<HWND> gPeeking;                              // NOLINT
 std::atomic<int> gPeekCount = 0;                                // NOLINT
 std::unordered_map<HWND, RECT> gHiddenParked; // NOLINT
 std::unordered_set<HWND> gReshown;              // NOLINT
+// Windows that took the foreground before being shown, out of the screen until they are, with the place they asked for.
+std::unordered_map<HWND, RECT> gUnbornParked; // NOLINT
+std::atomic<int> gUnbornCount = 0;            // NOLINT
 std::unordered_set<HWND> gParkedAtOpen;         // NOLINT
 constexpr int HIDDEN_PARK_DELAY_MS = 500;
 constexpr qint64 EARLY_PARK_MS = 1000;
@@ -162,6 +165,47 @@ void parkEarly(HWND hwnd, bool again = false) {
 	    0,
 	    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS
 	);
+}
+
+void moveOut(HWND hwnd, int x) {
+	elevated::setWindowPos(hwnd, nullptr, x, parkedTop(), 0, 0,
+	                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+}
+
+// With a game running the hook is out of every app, and a new window is only taken away once it shows: an app with
+// many to open answers some frames later. Windows Terminal takes the foreground well before showing its window, so
+// that one can be out of the way by then.
+void parkUnborn(HWND hwnd) {
+	if (parkHookActive() || !parksEarly(hwnd) || IsWindowVisible(hwnd)) return;
+	RECT rect {};
+	if (!GetWindowRect(hwnd, &rect) || rect.top >= parkedTop() - 50) return;
+	{
+		auto lock = std::lock_guard(gParkMutex);
+		gUnbornParked[hwnd] = rect;
+		gUnbornCount.store(static_cast<int>(gUnbornParked.size()));
+	}
+	moveOut(hwnd, rect.left);
+}
+
+// It shows now: from here on it is parked as any new window, with the place it wanted.
+void bearUnborn(HWND hwnd, bool shown) {
+	RECT now {};
+	const auto placed = GetWindowRect(hwnd, &now) != FALSE;
+	{
+		auto lock = std::lock_guard(gParkMutex);
+		const auto found = gUnbornParked.find(hwnd);
+		if (found == gUnbornParked.end()) return;
+		auto wanted = found->second;
+		gUnbornParked.erase(found);
+		gUnbornCount.store(static_cast<int>(gUnbornParked.size()));
+		// One that went back by itself goes the usual way.
+		if (!shown || !placed || now.top < parkedTop() - 50 || gEarlyParked.contains(hwnd)) return;
+		wanted.right = wanted.left + now.right - now.left;
+		wanted.bottom = wanted.top + now.bottom - now.top;
+		gParkedAtOpen.insert(hwnd);
+		gEarlyParked[hwnd] = {wanted, static_cast<qint64>(GetTickCount64())};
+		gEarlyParkCount.store(static_cast<int>(gEarlyParked.size()));
+	}
 }
 
 void putBack(HWND hwnd, const RECT& rect) {
@@ -255,6 +299,11 @@ void CALLBACK queueEvent(
 	if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd == nullptr) return;
 
 	if (event == EVENT_OBJECT_LOCATIONCHANGE && gEarlyParkCount.load() > 0) parkEarly(hwnd, true);
+	if (gUnbornCount.load() > 0) {
+		if (event == EVENT_OBJECT_SHOW) bearUnborn(hwnd, gParkNew.load());
+		else if (event == EVENT_OBJECT_DESTROY) bearUnborn(hwnd, false);
+	}
+	if (event == EVENT_SYSTEM_FOREGROUND && IsWindowVisible(hwnd) == FALSE) parkUnborn(hwnd);
 	if (event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_SHOW) {
 		std::optional<RECT> putBackRect;
 		auto repark = false;
@@ -986,6 +1035,9 @@ void releaseEarlyParks() {
 		auto lock = std::lock_guard(gParkMutex);
 		for (const auto& [hwnd, entry]: gEarlyParked) parked.emplace_back(hwnd, entry.first);
 		for (const auto& [hwnd, rect]: gHiddenParked) parked.emplace_back(hwnd, rect);
+		for (const auto& [hwnd, rect]: gUnbornParked) parked.emplace_back(hwnd, rect);
+		gUnbornParked.clear();
+		gUnbornCount.store(0);
 		gEarlyParked.clear();
 		gHiddenParked.clear();
 		gPeeking.clear();
