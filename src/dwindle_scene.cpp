@@ -112,6 +112,15 @@ constexpr qint64 BlankWaitMs = 150;
 constexpr qint64 OpeningSizeWaitMs = 200;
 // A new window whose picture is only painted in part may take this long to paint the rest.
 constexpr qint64 HalfPaintedWaitMs = 1500;
+// How far inside the window its picture is cut where something else goes on past it: what apps draw around
+// themselves (a line, rounded corners) must not show in the middle of the box.
+constexpr LONG EdgeInset = 14;
+// The corner is taken further in: windows have theirs rounded.
+constexpr LONG CornerInset = 24;
+// A picture this much short of the box still serves to go on with: a lone window has wider gaps around it.
+constexpr double PastShortfall = 64;
+// How long a window that grows is waited for. One that takes longer grows with its last pixels repeated.
+constexpr qint64 GrowthWaitMs = 250;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
@@ -429,6 +438,20 @@ DragScenes& dragScenes() {
 	return scenes;
 }
 
+// What is shown past the right and bottom edges of a picture smaller than its box, inside the picture's own visual:
+// the picture the window had before, or else the last pixels repeated.
+struct Edges {
+	std::vector<ComPtr<IDCompositionVisual>> strips;
+	ComPtr<IDCompositionSurface> surface;
+	ComPtr<IDCompositionSurface> past;
+	SIZE size {};
+	// Whether the picture it goes on with is itself short of the box.
+	bool shortX = false;
+	bool shortY = false;
+	bool wider = false;
+	bool taller = false;
+};
+
 // A copy of a tile lower in the scene, shown inside a blurred tile's backdrop so the blur takes in
 // the windows behind it, not only the wallpaper. It is moved with the same animations as the tile.
 struct Mirror {
@@ -453,6 +476,15 @@ struct Mirror {
 };
 
 struct Tile: AnimatedFrame {
+	// A bigger place it will go to as soon as its app has painted itself for it: until then it goes on where it was
+	// going. As in Hyprland, the box only ever uncovers what the window already shows.
+	struct Growth {
+		QRect target;
+		std::optional<float> cornerRadius;
+		qint64 since = 0;
+	};
+	std::optional<Growth> growth;
+	[[nodiscard]] QRect goal() const { return this->growth.has_value() ? this->growth->target : this->target; }
 	Thumbnail source;
 	Thumbnail blurSource;
 	// What lies behind the window, blurred. It and the window (`body`) fade each on its own, one over the other, as
@@ -489,9 +521,15 @@ struct Tile: AnimatedFrame {
 	qint64 openingSizedSince = 0;
 	LiveCapture::Look capturedLook = LiveCapture::Look::Empty;
 	ComPtr<IDCompositionVisual> captured;
+	// Holds the picture: `captured` scales and fades it together with its repeated edges.
+	ComPtr<IDCompositionVisual> capturedPixels;
 	ComPtr<IDCompositionSurface> capturedSurface;
 	SIZE capturedSize {};
 	ComPtr<IDCompositionScaleTransform> capturedScale;
+	Edges capturedPast;
+	// The bigger picture it had before its app painted itself smaller, while the box is still on its way there.
+	ComPtr<IDCompositionSurface> before;
+	SIZE beforeSize {};
 	// The capture comes without the window's layered opacity, so the copy applies it.
 	ComPtr<IDCompositionEffectGroup> capturedFade;
 	float capturedAlpha = -1.0f;
@@ -512,8 +550,11 @@ struct Tile: AnimatedFrame {
 	IDCompositionVisual* visibleContent = nullptr;
 	bool fadingIn = false;
 	qint64 fadeStart = 0;
-	// A window that is gone, on its way out.
+	// A window that is gone, on its way out. It leaves as it was last seen: in a box of `leavingSize`, with its
+	// content scaled by `leavingScale`.
 	bool leaving = false;
+	QSizeF leavingSize;
+	QSizeF leavingScale {1, 1};
 	bool closingReflow = false;
 	DwindleFullscreen fullscreen = DwindleFullscreen::None;
 	// Behind a fullscreen window there is nothing to see, as Wayland has it: black, however translucent it is.
@@ -592,6 +633,10 @@ struct CloseFrame {
 	SIZE size {};
 	float alpha = 1.0f;
 	bool blurred = false;
+	ComPtr<IDCompositionSurface> before;
+	SIZE beforeSize {};
+	// Still opening when it went, with its content scaled to its box.
+	bool opening = false;
 	[[nodiscard]] bool ready(HWND hwnd) const { return !IsWindowVisible(hwnd); }
 };
 
@@ -803,6 +848,25 @@ private:
 	bool seedCapture(Tile& tile, HWND window);
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
 	bool stretchCaptured(Tile& tile);
+	// How much the content is scaled at each end of the tile's animation.
+	struct ContentScale {
+		float fromX = 1.0f;
+		float toX = 1.0f;
+		float fromY = 1.0f;
+		float toY = 1.0f;
+		// A picture bigger than the box is cut, not shrunk.
+		bool neverDown = false;
+	};
+	// Hyprland's render:expand_undersized_textures: a picture smaller than its box goes on past its edges; with it
+	// off, it is stretched to the box.
+	[[nodiscard]] static bool expandsEdges() { return hypr::optionValue(QStringLiteral("render:expand_undersized_textures")).toBool(); }
+	bool animateScale(float from, float to, bool neverDown, const Tile& tile, auto setter);
+	[[nodiscard]] static ContentScale contentScale(const Tile& tile, double width, double height);
+	bool scaleContent(IDCompositionVisual* content, ComPtr<IDCompositionScaleTransform>& scale, const Tile& tile, double width, double height);
+	bool extendEdges(Tile& tile);
+	static void keepBefore(Tile& tile, ComPtr<IDCompositionSurface> surface, SIZE size);
+	[[nodiscard]] static bool paintedFor(const Tile& tile, const QRect& target);
+	bool startGrowths(qint64 now);
 	void openPlacements(qint64 now, bool all);
 	[[nodiscard]] static bool openingReady(Tile& tile, HWND window, qint64 now);
 	bool waitForPictures(const QList<DwindleTile>& plan, qint64 now, bool fresh);
@@ -1511,8 +1575,6 @@ bool Scene::syncPicture(Mirror& mirror, const Tile& source) {
 	if (mirror.picture == nullptr) {
 		ComPtr<IDCompositionVisual> picture;
 		if (FAILED(this->device->CreateVisual(picture.GetAddressOf()))
-		    || FAILED(this->device->CreateScaleTransform(mirror.pictureScale.ReleaseAndGetAddressOf()))
-		    || FAILED(picture->SetTransform(mirror.pictureScale.Get()))
 		    || FAILED(this->device->CreateEffectGroup(mirror.pictureFade.ReleaseAndGetAddressOf()))
 		    || FAILED(picture->SetEffect(mirror.pictureFade.Get())))
 			return false;
@@ -1533,15 +1595,8 @@ bool Scene::syncPicture(Mirror& mirror, const Tile& source) {
 	    && (mirror.pictureStart != source.start || mirror.pictureSize.cx != size.cx || mirror.pictureSize.cy != size.cy
 	        || mirror.pictureFrom != source.from || mirror.pictureTarget != source.target))
 	{
-		// The same stretch as the tile's own, value by value: stretchCaptured().
-		const auto width = static_cast<float>(size.cx);
-		const auto height = static_cast<float>(size.cy);
-		if (!this->animate(static_cast<float>(source.from.width()) / width, static_cast<float>(source.target.width()) / width,
-		                   source.start, [&mirror](auto value) { return mirror.pictureScale->SetScaleX(value); },
-		                   source.motion.seconds, source.motion.curve)
-		    || !this->animate(static_cast<float>(source.from.height()) / height, static_cast<float>(source.target.height()) / height,
-		                      source.start, [&mirror](auto value) { return mirror.pictureScale->SetScaleY(value); },
-		                      source.motion.seconds, source.motion.curve))
+		// The same as the tile's own, value by value: stretchCaptured().
+		if (!this->scaleContent(mirror.picture.Get(), mirror.pictureScale, source, size.cx, size.cy))
 			return changed;
 		mirror.pictureStart = source.start;
 		mirror.pictureSize = size;
@@ -1767,32 +1822,185 @@ bool Scene::resizeLiveClip(Tile& tile) {
 	return this->alignLiveReflow(tile) && this->stretchLive(tile);
 }
 
+// As Hyprland's calculateUVForSurface(): a window shows its content at its own size from the top left corner, cut
+// where its box is smaller and with its last pixels repeated, or stretched, where it is bigger. It is scaled down only
+// while the window opens; a closing one is scaled whole, as it was last seen.
+Scene::ContentScale Scene::contentScale(const Tile& tile, double width, double height) {
+	const auto over = [](double box, double size) { return static_cast<float>(size > 0 ? box / size : 1.0); };
+	if (tile.leaving && !tile.leavingSize.isEmpty()) {
+		const auto x = static_cast<float>(tile.leavingScale.width());
+		const auto y = static_cast<float>(tile.leavingScale.height());
+		return {over(tile.from.width(), tile.leavingSize.width()) * x, over(tile.target.width(), tile.leavingSize.width()) * x,
+		        over(tile.from.height(), tile.leavingSize.height()) * y, over(tile.target.height(), tile.leavingSize.height()) * y};
+	}
+	const auto opening = tile.start < tile.opensUntil;
+	if (!Scene::expandsEdges())
+		return {over(tile.from.width(), width), over(tile.target.width(), width), over(tile.from.height(), height), over(tile.target.height(), height), !opening};
+	if (!opening) return {};
+	const auto down = [&over](double box, double size) { return std::min(1.0f, over(box, size)); };
+	return {down(tile.from.width(), width), down(tile.target.width(), width), down(tile.from.height(), height), down(tile.target.height(), height)};
+}
+
+// Stops at 1 where the box comes past the size of the picture.
+bool Scene::animateScale(float from, float to, bool neverDown, const Tile& tile, auto setter) {
+	const auto seconds = tile.motion.seconds;
+	if (!neverDown || (from >= 1.0f && to >= 1.0f)) return this->animate(from, to, tile.start, setter, seconds, tile.motion.curve);
+	if ((from <= 1.0f && to <= 1.0f) || seconds <= 0) return SUCCEEDED(setter(std::max(1.0f, to)));
+	ComPtr<IDCompositionAnimation> animation;
+	LARGE_INTEGER begin {};
+	begin.QuadPart = tile.start;
+	if (FAILED(this->device->CreateAnimation(animation.GetAddressOf())) || FAILED(animation->SetAbsoluteBeginTime(begin))) return false;
+	constexpr auto steps = 96;
+	const auto at = [from, to, &tile](int step) {
+		return std::max(1.0, from + (to - from) * dwindle::ease(static_cast<double>(step) / steps, tile.motion.curve));
+	};
+	for (auto step = 0; step < steps; ++step) {
+		const auto value = at(step);
+		if (FAILED(animation->AddCubic(seconds * step / steps, static_cast<float>(value),
+		                               static_cast<float>((at(step + 1) - value) * steps / seconds), 0.0f, 0.0f)))
+			return false;
+	}
+	return SUCCEEDED(animation->End(seconds, std::max(1.0f, to))) && SUCCEEDED(setter(animation.Get()));
+}
+
+// Always on a new transform: a plain value given to one that was being animated leaves it where the animation was.
+bool Scene::scaleContent(IDCompositionVisual* content, ComPtr<IDCompositionScaleTransform>& kept, const Tile& tile, double width, double height) {
+	ComPtr<IDCompositionScaleTransform> scale;
+	if (FAILED(this->device->CreateScaleTransform(scale.GetAddressOf()))) return false;
+	const auto by = Scene::contentScale(tile, width, height);
+	return this->animateScale(by.fromX, by.toX, by.neverDown, tile, [&scale](auto value) { return scale->SetScaleX(value); })
+	    && this->animateScale(by.fromY, by.toY, by.neverDown, tile, [&scale](auto value) { return scale->SetScaleY(value); })
+	    && SUCCEEDED(content->SetTransform(scale.Get())) && (kept = std::move(scale), true);
+}
+
+bool Scene::paintedFor(const Tile& tile, const QRect& target) {
+	const auto shown = tile.capturedSize.cx > 0 ? QSize(tile.capturedSize.cx, tile.capturedSize.cy) : tile.liveSize;
+	return shown.width() >= target.width() - 4 && shown.height() >= target.height() - 4;
+}
+
+bool Scene::startGrowths(qint64 now) {
+	auto started = false;
+	for (auto& [hwnd, tile]: this->tiles) {
+		if (!tile->growth.has_value()) continue;
+		const auto waited = (now - tile->growth->since) * 1000 / frequency();
+		const auto painted = Scene::paintedFor(*tile, tile->growth->target);
+		if (!painted && waited < GrowthWaitMs && tile->capture != nullptr && !tile->capture->failed()) continue;
+		const auto growth = *std::exchange(tile->growth, std::nullopt);
+		started |= this->update(*tile, tile->at(now), growth.target, now, growth.cornerRadius);
+		qCDebug(logDwindleScene) << "Growing" << hwnd << "to" << growth.target << (painted ? "painted" : "not painted yet") << "after" << waited << "ms";
+	}
+	if (started)
+		this->idle.start(static_cast<int>(std::max(dwindle::animations().move.seconds, dwindle::animations().popIn.seconds) * 1000) + SettleMs);
+	return started;
+}
+
+// Keeps the picture a window had when its app paints itself smaller. The newest one that still fills the box is best.
+void Scene::keepBefore(Tile& tile, ComPtr<IDCompositionSurface> surface, SIZE size) {
+	const auto box = tile.at(counter());
+	const auto fills = [&box](SIZE size) { return size.cx >= box.width() - PastShortfall && size.cy >= box.height() - PastShortfall; };
+	if (tile.before != nullptr && fills(tile.beforeSize) && !fills(size)) return;
+	tile.before = std::move(surface);
+	tile.beforeSize = size;
+}
+
+// Fills what the box has past the picture: to the right, below, and the corner between both. With the picture the
+// window had before, it simply goes on there, its own last pixels repeated where it is a little short; without one,
+// those of the picture are. Pixels are repeated by cutting a picture to them, in a visual that stretches them. None of them overlap: a translucent window would show it.
+bool Scene::extendEdges(Tile& tile) {
+	auto& edges = tile.capturedPast;
+	const auto size = tile.capturedSize;
+	auto* surface = tile.capturedSurface.Get();
+	if (size.cx <= 2 * CornerInset || size.cy <= 2 * CornerInset) return true;
+	// A closing window is scaled whole, with what it has past its picture.
+	const auto scale = tile.leaving ? tile.leavingScale : QSizeF(1, 1);
+	const auto box = tile.leaving ? QSizeF(tile.leavingSize.width() / scale.width(), tile.leavingSize.height() / scale.height())
+	                              : tile.at(counter()).size().expandedTo(QSizeF(tile.target.size()));
+	const auto expands = Scene::expandsEdges();
+	const auto wider = expands && box.width() > size.cx + 0.5;
+	const auto taller = expands && box.height() > size.cy + 0.5;
+	if (!wider && !taller) tile.before.Reset();
+	const auto& old = tile.beforeSize;
+	const auto shortX = box.width() > old.cx + 0.5;
+	const auto shortY = box.height() > old.cy + 0.5;
+	const auto serves = tile.before != nullptr && !(shortX && shortY) && box.width() <= old.cx + PastShortfall
+	                 && box.height() <= old.cy + PastShortfall && (!wider || old.cx >= size.cx) && (!taller || old.cy >= size.cy);
+	auto* past = serves ? tile.before.Get() : nullptr;
+	if (edges.wider == wider && edges.taller == taller && edges.surface.Get() == surface && edges.past.Get() == past
+	    && edges.size.cx == size.cx && edges.size.cy == size.cy && (past == nullptr || (edges.shortX == shortX && edges.shortY == shortY)))
+		return true;
+	const auto width = static_cast<float>(size.cx);
+	const auto height = static_cast<float>(size.cy);
+	const auto right = wider ? width - EdgeInset : width;
+	const auto bottom = taller ? height - EdgeInset : height;
+	if (FAILED(tile.capturedPixels->SetClip(D2D1::RectF(0.0f, 0.0f, right, bottom)))
+	    || FAILED(tile.capturedPixels->SetBorderMode(wider || taller ? DCOMPOSITION_BORDER_MODE_HARD : DCOMPOSITION_BORDER_MODE_INHERIT)))
+		return false;
+	for (auto& strip: edges.strips) tile.captured->RemoveVisual(strip.Get());
+	edges.strips.clear();
+	const auto add = [&tile, &edges](ComPtr<IDCompositionVisual> strip) {
+		if (FAILED(tile.captured->AddVisual(strip.Get(), FALSE, nullptr))) return false;
+		edges.strips.push_back(std::move(strip));
+		return true;
+	};
+	const auto cut = [this](IDCompositionSurface* picture, const D2D1_RECT_F& part, ComPtr<IDCompositionVisual>& made) {
+		return SUCCEEDED(this->device->CreateVisual(made.ReleaseAndGetAddressOf())) && SUCCEEDED(made->SetContent(picture))
+		    && SUCCEEDED(made->SetClip(part)) && SUCCEEDED(made->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD));
+	};
+	const auto piece = [&add, &cut](IDCompositionSurface* picture, const D2D1_RECT_F& part) {
+		if (part.right <= part.left || part.bottom <= part.top) return true;
+		ComPtr<IDCompositionVisual> made;
+		return cut(picture, part, made) && add(std::move(made));
+	};
+	const auto reach = static_cast<float>(std::max(this->work.width(), this->work.height()));
+	// Repeats the last column of `part` (across), its last row (down) or its last pixel (both), from (x, y) on.
+	const auto repeat = [this, &add, &cut, reach](IDCompositionSurface* picture, D2D1_RECT_F part, bool across, bool down, float x, float y) {
+		if (part.right <= part.left || part.bottom <= part.top) return true;
+		if (across) part.left = part.right - 1;
+		if (down) part.top = part.bottom - 1;
+		const auto matrix = D2D1::Matrix3x2F(across ? reach : 1.0f, 0.0f, 0.0f, down ? reach : 1.0f,
+		                                     across ? x - part.left * reach : 0.0f, down ? y - part.top * reach : 0.0f);
+		ComPtr<IDCompositionVisual> pixels;
+		ComPtr<IDCompositionVisual> made;
+		return cut(picture, part, pixels) && SUCCEEDED(pixels->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR))
+		    && SUCCEEDED(this->device->CreateVisual(made.GetAddressOf())) && SUCCEEDED(made->SetTransform(matrix))
+		    && SUCCEEDED(made->AddVisual(pixels.Get(), FALSE, nullptr)) && add(std::move(made));
+	};
+	auto filled = true;
+	if (past != nullptr && (wider || taller)) {
+		const auto endX = static_cast<float>(old.cx - (shortX ? EdgeInset : 0));
+		const auto endY = static_cast<float>(old.cy - (shortY ? EdgeInset : 0));
+		if (wider) filled = filled && piece(past, D2D1::RectF(right, 0.0f, endX, endY));
+		if (taller) filled = filled && piece(past, D2D1::RectF(0.0f, bottom, wider ? right : endX, endY));
+		if (shortY) filled = filled && repeat(past, D2D1::RectF(taller ? 0.0f : right, 0.0f, endX, endY), false, true, 0.0f, endY);
+		if (shortX) filled = filled && repeat(past, D2D1::RectF(0.0f, wider ? 0.0f : bottom, endX, endY), true, false, endX, 0.0f);
+	} else {
+		if (wider) filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, right, bottom), true, false, right, 0.0f);
+		if (taller) filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, right, bottom), false, true, 0.0f, bottom);
+		if (wider && taller)
+			filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, width - CornerInset, height - CornerInset), true, true, right, bottom);
+	}
+	if (!filled) return false;
+	if (wider || taller)
+		qCDebug(logDwindleScene) << "Picture" << size.cx << "x" << size.cy << "in a box of" << box
+		                         << (past != nullptr ? "goes on with the one before" : "repeats its last pixels");
+	edges.surface = surface;
+	edges.past = past;
+	edges.size = size;
+	edges.shortX = shortX;
+	edges.shortY = shortY;
+	edges.wider = wider;
+	edges.taller = taller;
+	return true;
+}
+
 bool Scene::stretchLive(Tile& tile) {
 	if (!DwindleScene::stretchesContent() || tile.liveSize.isEmpty() || tile.start == 0) return true;
-	if (tile.liveScale == nullptr
-	    && (FAILED(this->device->CreateScaleTransform(tile.liveScale.GetAddressOf()))
-	        || FAILED(tile.liveFrame->SetTransform(tile.liveScale.Get()))))
-		return false;
-	const auto width = static_cast<float>(tile.liveSize.width());
-	const auto height = static_cast<float>(tile.liveSize.height());
-	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
-	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.liveScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
+	return this->scaleContent(tile.liveFrame.Get(), tile.liveScale, tile, tile.liveSize.width(), tile.liveSize.height());
 }
 
 bool Scene::stretchRetained(Tile& tile) {
 	if (tile.retained == nullptr || tile.retainedSize.isEmpty() || tile.start == 0) return true;
-	if (tile.retainedScale == nullptr
-	    && (FAILED(this->device->CreateScaleTransform(tile.retainedScale.GetAddressOf()))
-	        || FAILED(tile.retained->SetTransform(tile.retainedScale.Get()))))
-		return false;
-	const auto width = static_cast<float>(tile.retainedSize.width());
-	const auto height = static_cast<float>(tile.retainedSize.height());
-	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
-	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.retainedScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
+	return this->scaleContent(tile.retained.Get(), tile.retainedScale, tile, tile.retainedSize.width(), tile.retainedSize.height());
 }
 
 void Scene::startCapture(Tile& tile, HWND window) {
@@ -1904,16 +2112,8 @@ bool Scene::waitForPictures(const QList<DwindleTile>& plan, qint64 now, bool fre
 
 bool Scene::stretchCaptured(Tile& tile) {
 	if (tile.captured == nullptr || tile.capturedSize.cx <= 0 || tile.capturedSize.cy <= 0 || tile.start == 0) return true;
-	if (tile.capturedScale == nullptr
-	    && (FAILED(this->device->CreateScaleTransform(tile.capturedScale.GetAddressOf()))
-	        || FAILED(tile.captured->SetTransform(tile.capturedScale.Get()))))
-		return false;
-	const auto width = static_cast<float>(tile.capturedSize.cx);
-	const auto height = static_cast<float>(tile.capturedSize.cy);
-	return this->animate(static_cast<float>(tile.from.width()) / width, static_cast<float>(tile.target.width()) / width,
-	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleX(value); }, tile.motion.seconds, tile.motion.curve)
-	    && this->animate(static_cast<float>(tile.from.height()) / height, static_cast<float>(tile.target.height()) / height,
-	                     tile.start, [&tile](auto value) { return tile.capturedScale->SetScaleY(value); }, tile.motion.seconds, tile.motion.curve);
+	return this->scaleContent(tile.captured.Get(), tile.capturedScale, tile, tile.capturedSize.cx, tile.capturedSize.cy)
+	    && this->extendEdges(tile);
 }
 
 bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
@@ -1928,10 +2128,12 @@ bool Scene::syncCapturedAlpha(Tile& tile, HWND window) {
 bool Scene::attachCaptured(Tile& tile) {
 	if (tile.captured == nullptr
 	    && (FAILED(this->device->CreateVisual(tile.captured.GetAddressOf()))
+	        || FAILED(this->device->CreateVisual(tile.capturedPixels.ReleaseAndGetAddressOf()))
+	        || FAILED(tile.captured->AddVisual(tile.capturedPixels.Get(), FALSE, nullptr))
 	        || FAILED(this->device->CreateEffectGroup(tile.capturedFade.GetAddressOf()))
 	        || FAILED(tile.captured->SetEffect(tile.capturedFade.Get()))))
 		return false;
-	return SUCCEEDED(tile.captured->SetContent(tile.capturedSurface.Get()));
+	return SUCCEEDED(tile.capturedPixels->SetContent(tile.capturedSurface.Get()));
 }
 
 // A window about to close shows its kept picture until its capture has one: its live copy dies with it.
@@ -1981,7 +2183,8 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		if (hole) {
 			if (tile.capturedRefusedSince == 0) tile.capturedRefusedSince = now;
 			const auto waited = (now - tile.capturedRefusedSince) * 1000 / frequency();
-			if (waited < 100) {
+			// The picture it has, with its edges repeated, is what the window will look like: no hurry.
+			if (waited < HalfPaintedWaitMs) {
 				qCDebug(logDwindleScene).nospace() << "Dwindle capture refused " << window << " at " << age << " ms size "
 				    << size.cx << "x" << size.cy << " edges " << edges[0] << "," << edges[1] << "," << edges[2] << ","
 				    << edges[3] << "," << edges[4] << (padded ? " padded" : "");
@@ -1999,14 +2202,17 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		return true;
 	};
 	const auto took = counter();
+	auto old = tile.capturedSurface;
 	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept,
 	                        tile.opening ? &tile.capturedLook : nullptr))
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
-	if (previous.cx > 0 && (previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy))
+	if (previous.cx > 0 && (previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy)) {
+		if (!tile.opening && old != nullptr && old != tile.capturedSurface) Scene::keepBefore(tile, std::move(old), previous);
 		qCDebug(logDwindleScene) << "Dwindle capture resized" << window << tile.capturedSize.cx << "x"
 		                         << tile.capturedSize.cy << "at" << (took - tile.start) * 1000 / frequency() << "ms";
+	}
 	if (!this->attachCaptured(tile)) return false;
 	Scene::syncCapturedAlpha(tile, window);
 	if ((previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy || tile.capturedScale == nullptr)
@@ -2379,9 +2585,12 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 		close.captured = now;
 		close.opacity = opacity;
 		close.blurred = tile.blurVisual != nullptr;
+		close.opening = now < tile.opensUntil && tile.start < tile.opensUntil;
 		if (tile.captured != nullptr) {
 			close.surface = tile.capturedSurface;
 			close.size = tile.capturedSize;
+			close.before = tile.before;
+			close.beforeSize = tile.beforeSize;
 			close.alpha = tile.capturedAlpha >= 0.0f ? tile.capturedAlpha : 1.0f;
 		}
 		return;
@@ -2445,6 +2654,8 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	                         : LiveCapture::paint(this->device.Get(), graphics().context.Get(), close.texture.Get(), close.size);
 	if (tile.capturedSurface != nullptr) {
 		tile.capturedSize = close.size;
+		tile.before = close.before;
+		tile.beforeSize = close.beforeSize;
 		if (!this->attachCaptured(tile) || FAILED(tile.capturedFade->SetOpacity(close.alpha))
 		    || !this->setTileContent(tile, tile.captured.Get()))
 			return false;
@@ -2452,6 +2663,14 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	const auto& animations = dwindle::animations();
 	const auto goal = hyprWindowMotion(animations.popOutStyle, {}, QRectF(close.bounds), QRectF(this->work), true).to;
 	tile.leaving = true;
+	tile.leavingSize = close.bounds.size();
+	if (close.size.cx > 0 && close.size.cy > 0) {
+		const auto scale = [stretches = !Scene::expandsEdges(), opening = close.opening](int box, LONG size) {
+			const auto by = box / static_cast<double>(size);
+			return (by < 1.0 ? opening : stretches) ? by : 1.0;
+		};
+		tile.leavingScale = {scale(close.bounds.width(), close.size.cx), scale(close.bounds.height(), close.size.cy)};
+	}
 	tile.motion = animations.popOut;
 	if (!this->animate(close.opacity, 0.0f, now, [&tile](auto value) { return tile.fade->SetOpacity(value); },
 	                   animations.fadeOut.seconds, animations.fadeOut.curve)
@@ -2593,7 +2812,7 @@ bool Scene::matches(const QList<DwindleTile>& plan) const {
 	if (plan.size() != static_cast<qsizetype>(this->tiles.size())) return false;
 	return std::all_of(plan.begin(), plan.end(), [this](const auto& placement) {
 		auto it = this->tiles.find(placement.window);
-		return it != this->tiles.end() && it->second->target == placement.target
+		return it != this->tiles.end() && it->second->goal() == placement.target
 		    && it->second->fullscreen == placement.fullscreen
 		    && (!placement.cornerRadius || it->second->radius == *placement.cornerRadius);
 	});
@@ -2672,7 +2891,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		QImage screen;
 		for (const auto& placement: plan) {
 			auto found = this->tiles.find(placement.window);
-			if (found == this->tiles.end() || found->second->target == placement.target) continue;
+			if (found == this->tiles.end() || found->second->goal() == placement.target) continue;
 			this->retainMoving(*found->second, placement.window, placement.target, now, screen);
 		}
 	}
@@ -2752,12 +2971,22 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		if (!this->blacken(tile, start, instant && !continuing)) return false;
 		if (tile.fullscreen == DwindleFullscreen::Active) fullscreen = placement.window;
 		if (tile.fullscreen == DwindleFullscreen::Leaving) leavingFullscreen = placement.window;
-		if (!tile.target.isEmpty() && tile.target == placement.target
+		if (!tile.target.isEmpty() && tile.goal() == placement.target
 		    && (!placement.cornerRadius || tile.radius == *placement.cornerRadius))
 			continue;
 		auto scheduled = false;
 		if (origins[i].has_value()) {
 			tile.closingReflow |= closingReflow;
+			tile.growth.reset();
+			const auto grows = placement.target.width() > origins[i]->width() + 1 || placement.target.height() > origins[i]->height() + 1;
+			if (DwindleScene::stretchesContent() && Scene::expandsEdges() && grows && !instant && placement.fullscreen == DwindleFullscreen::None
+			    && tile.capture != nullptr && !tile.capture->failed() && !Scene::paintedFor(tile, placement.target))
+			{
+				// The first time it has no animation to go on with: it stays where it is.
+				if (tile.target.isEmpty() && !this->update(tile, *origins[i], origins[i]->toRect(), start, std::nullopt)) return false;
+				tile.growth = {.target = placement.target, .cornerRadius = placement.cornerRadius, .since = start};
+				continue;
+			}
 			scheduled = this->update(tile, *origins[i], placement.target, start, placement.cornerRadius);
 		} else {
 			const auto pictured = std::exchange(tile.opening, false);
@@ -3401,6 +3630,12 @@ void Scene::refresh() {
 		}
 		if (DwindleScene::stretchesContent()) {
 			changed |= this->takeCapture(*tile, hwnd);
+			// The box has come down to its picture: from here on it is seen whole.
+			if (const auto& past = tile->capturedPast; past.wider || past.taller) {
+				const auto wider = past.wider;
+				const auto taller = past.taller;
+				changed |= this->extendEdges(*tile) && (past.wider != wider || past.taller != taller);
+			}
 			if (tile->captured == nullptr || tile->visibleContent != tile->captured.Get())
 				changed |= this->goLiveWhenRepainted(*tile, hwnd);
 		}
@@ -3408,6 +3643,7 @@ void Scene::refresh() {
 			changed |= this->retainedVisible(*tile, !fills(tile->source.sourceCrop.size())
 			                                     && fills(tile->retainedSize));
 	}
+	changed |= this->startGrowths(now);
 	changed |= this->syncPictures();
 	if (changed && FAILED(this->device->Commit())) {
 		this->hide();
@@ -3451,14 +3687,18 @@ void Scene::settle() {
 		this->idle.start(static_cast<int>((this->holdUntil - now) * 1000 / frequency()) + 1);
 		return;
 	}
+	if (!this->finishing && !this->hurrying && std::ranges::any_of(this->tiles, [](const auto& pair) { return pair.second->growth.has_value(); })) {
+		this->idle.start(16);
+		return;
+	}
 	const auto placed = std::all_of(this->tiles.begin(), this->tiles.end(), [this](const auto& pair) {
 		const auto& [hwnd, tile] = pair;
-		if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || !tile->target.intersects(this->work)) return true;
+		if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || !tile->goal().intersects(this->work)) return true;
 		const auto actual = frame(hwnd);
-		const auto target = tile->target.adjusted(-2, -2, 2, 2);
+		const auto target = tile->goal().adjusted(-2, -2, 2, 2);
 		return !actual.isEmpty() && target.contains(actual)
-		    && std::abs(actual.width() - tile->target.width()) <= 4
-		    && std::abs(actual.height() - tile->target.height()) <= 4;
+		    && std::abs(actual.width() - tile->goal().width()) <= 4
+		    && std::abs(actual.height() - tile->goal().height()) <= 4;
 	});
 	if (!this->released) {
 		const auto resizing = std::ranges::any_of(this->tiles, [](const auto& pair) {

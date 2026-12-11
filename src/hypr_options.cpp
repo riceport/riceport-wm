@@ -69,6 +69,7 @@ QHash<QString, Option>& options() {
 		add("decoration:dim_inactive", Kind::Bool, false, [](const QVariant& v) { InactiveDim::instance()->setEnabled(v.toBool()); }, [] { return QVariant(InactiveDim::instance()->enabled()); });
 		add("decoration:dim_special", Kind::Float, 0.2, [](const QVariant& v) { specialDim() = v.toDouble(); }, [] { return QVariant(specialDim()); });
 		add("decoration:dim_strength", Kind::Float, 0.5, [](const QVariant& v) { InactiveDim::instance()->setStrength(static_cast<float>(v.toDouble())); }, [] { return QVariant(InactiveDim::instance()->strength()); });
+		add("render:expand_undersized_textures", Kind::Bool, true);
 		auto blur = [](const QVariant&) { HyprBlur::instance()->notifyChanged(); };
 		add("decoration:blur:enabled", Kind::Bool, true, blur);
 		add("decoration:blur:size", Kind::Int, 8, blur);
