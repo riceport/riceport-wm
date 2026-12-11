@@ -24,6 +24,9 @@ public:
 	// Without `sharp`, only the blurred copies under windows are drawn and the rest stays clear.
 	// Without `topmost`, the window sits in the normal band (the blur layer, right above the wallpaper).
 	bool create(const QRect& monitor, const QList<HWND>& sources, bool sharp = true, bool topmost = true);
+	// From now on the blurs come from a picture of the wallpaper blurred ahead of time, live only while it
+	// changes: at rest nothing is blurred again in each frame. Then setBlurs goes on the main thread.
+	void useStill();
 	// The windows that draw the wallpaper over `monitor`, bottom first.
 	[[nodiscard]] static QList<HWND> wallpaperSources(const QRect& monitor);
 	[[nodiscard]] HWND window() const { return this->host; }

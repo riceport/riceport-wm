@@ -379,6 +379,7 @@ void BlurLayer::update() {
 				qCWarning(logBlurLayer) << "Could not build the blur layer for" << rect;
 				continue;
 			}
+			layer->useStill();
 			SetPropW(layer->window(), LAYER_PROP, reinterpret_cast<HANDLE>(1));
 			ShowWindow(layer->window(), SW_SHOWNOACTIVATE);
 			pinLater(layer->window());

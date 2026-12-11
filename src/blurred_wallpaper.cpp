@@ -1,0 +1,202 @@
+#include "blurred_wallpaper.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+#include <d2d1effects.h>
+#include <dxgi.h>
+
+#include <qloggingcategory.h>
+#include <qobject.h>
+
+#include "blur_sources.hpp"
+
+namespace qs::windows {
+
+namespace {
+
+Q_LOGGING_CATEGORY(logWallpaper, "riceport.wm.blur.wallpaper", QtWarningMsg);
+
+// The wallpaper is blurred once it has stayed the same this long.
+constexpr int CALM_MS = 250;
+// One that never rests (a video) is no longer followed; its blur is then made live.
+constexpr int RESTLESS_MS = 8000;
+// It is looked at again this often, in case the video is gone, and only this long.
+constexpr int AGAIN_MS = 60000;
+constexpr int RESTLESS_AGAIN_MS = 1000;
+// Windows also hands over the same picture again, up to once per frame while anything of the shell moves. It is
+// compared at most this often, and repainted this long after: the grid may have missed something small.
+constexpr int LOOK_MS = 50;
+constexpr int SAME_MS = 1000;
+constexpr int SAMPLE_SIDE = 12;
+
+bool alike(const std::vector<quint32>& one, const std::vector<quint32>& other) {
+	return !one.empty() && std::ranges::equal(one, other, [](quint32 a, quint32 b) {
+		for (auto shift = 0; shift < 32; shift += 8)
+			if (std::abs(static_cast<int>(a >> shift & 0xff) - static_cast<int>(b >> shift & 0xff)) > 2) return false;
+		return true;
+	});
+}
+
+} // namespace
+
+BlurredWallpaper::BlurredWallpaper(std::function<void()> changed): changed(std::move(changed)) {
+	this->calm.setSingleShot(true);
+	QObject::connect(&this->calm, &QTimer::timeout, &this->calm, [this] { this->render(); });
+	this->again.setSingleShot(true);
+	this->again.setInterval(AGAIN_MS);
+	QObject::connect(&this->again, &QTimer::timeout, &this->again, [this] { this->capturePicture(); });
+}
+
+void BlurredWallpaper::start(IDCompositionDesktopDevice* composition, ID3D11Device* d3d, HWND window, const QRect& monitor) {
+	this->composition = composition;
+	this->d3d = d3d;
+	this->window = window;
+	this->area = monitor.translated(-blur::windowRect(window).topLeft());
+	ComPtr<IDXGIDevice> dxgi;
+	ComPtr<ID2D1Device> d2d;
+	if (FAILED(this->d3d.As(&dxgi)) || FAILED(D2D1CreateDevice(dxgi.Get(), nullptr, d2d.GetAddressOf()))
+	    || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, this->draw.GetAddressOf())))
+	{
+		qCWarning(logWallpaper) << "No Direct2D for the wallpaper's blur; it stays live";
+		return;
+	}
+	this->capturePicture();
+}
+
+void BlurredWallpaper::capturePicture() {
+	ComPtr<IDXGIDevice> dxgi;
+	if (FAILED(this->d3d.As(&dxgi))) return;
+	this->changing.invalidate();
+	this->capture = LiveCapture::start(this->window, dxgi.Get(), SIZE {}, [timer = &this->calm, this] {
+		QMetaObject::invokeMethod(timer, [this] { this->arrived(); }, Qt::QueuedConnection);
+	});
+	if (this->capture == nullptr) qCWarning(logWallpaper) << "The wallpaper cannot be captured; its blur stays live";
+}
+
+void BlurredWallpaper::setFresh(bool fresh) {
+	if (std::exchange(this->fresh, fresh) != fresh && this->changed) this->changed();
+}
+
+void BlurredWallpaper::arrived() {
+	if (this->capture == nullptr) return;
+	++this->handed;
+	if (this->fresh) {
+		if (!this->calm.isActive()) this->calm.start(SAME_MS);
+		if (this->looked.isValid() && this->looked.elapsed() < LOOK_MS) return;
+		this->looked.start();
+		ComPtr<ID3D11DeviceContext> context;
+		this->d3d->GetImmediateContext(context.GetAddressOf());
+		if (!this->capture->keep(context.Get(), this->kept, this->keptSize, false) || alike(this->sample(), this->painted)) return;
+		this->setFresh(false);
+	}
+	this->calm.start(CALM_MS);
+	if (!this->changing.isValid()) this->changing.start();
+	if (this->changing.elapsed() <= (this->restless ? RESTLESS_AGAIN_MS : RESTLESS_MS)) return;
+	if (!this->restless) qCInfo(logWallpaper) << "The wallpaper never rests: its blur is made live";
+	this->restless = true;
+	this->calm.stop();
+	this->capture.reset();
+	this->again.start();
+}
+
+void BlurredWallpaper::render() {
+	if (this->busy) {
+		this->calm.start(CALM_MS);
+		return;
+	}
+	this->changing.invalidate();
+	if (this->capture != nullptr) {
+		ComPtr<ID3D11DeviceContext> context;
+		this->d3d->GetImmediateContext(context.GetAddressOf());
+		this->capture->keep(context.Get(), this->kept, this->keptSize, false);
+	}
+	if (this->kept == nullptr) return;
+	QElapsedTimer timer;
+	timer.start();
+	auto pixels = this->sample();
+	if (pixels.empty() || !std::ranges::all_of(pixels, [](quint32 pixel) { return pixel >> 24 == 255; })) {
+		qCInfo(logWallpaper) << "The wallpaper lets something through: its blur is made live";
+		this->setFresh(false);
+		return;
+	}
+	const auto done = this->paint();
+	this->painted = std::move(pixels);
+	this->restless = false;
+	qCDebug(logWallpaper) << "Wallpaper blurred" << done << "size" << this->keptSize.cx << this->keptSize.cy << "in"
+	                      << timer.elapsed() << "ms, after" << std::exchange(this->handed, 0) << "pictures";
+	this->setFresh(done);
+}
+
+std::vector<quint32> BlurredWallpaper::sample() const {
+	ComPtr<ID3D11DeviceContext> context;
+	this->d3d->GetImmediateContext(context.GetAddressOf());
+	D3D11_TEXTURE2D_DESC description {};
+	this->kept->GetDesc(&description);
+	description.Width = SAMPLE_SIDE * SAMPLE_SIDE;
+	description.Height = 1;
+	description.Usage = D3D11_USAGE_STAGING;
+	description.BindFlags = 0;
+	description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ComPtr<ID3D11Texture2D> probe;
+	if (FAILED(this->d3d->CreateTexture2D(&description, nullptr, probe.GetAddressOf()))) return {};
+	for (auto i = 0; i < SAMPLE_SIDE * SAMPLE_SIDE; ++i) {
+		const auto x = static_cast<UINT>(this->keptSize.cx * (2 * (i % SAMPLE_SIDE) + 1) / (2 * SAMPLE_SIDE));
+		const auto y = static_cast<UINT>(this->keptSize.cy * (2 * (i / SAMPLE_SIDE) + 1) / (2 * SAMPLE_SIDE));
+		const D3D11_BOX pixel {x, y, 0, x + 1, y + 1, 1};
+		context->CopySubresourceRegion(probe.Get(), 0, static_cast<UINT>(i), 0, 0, this->kept.Get(), 0, &pixel);
+	}
+	D3D11_MAPPED_SUBRESOURCE map {};
+	if (FAILED(context->Map(probe.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
+	const auto* row = static_cast<const quint32*>(map.pData);
+	std::vector<quint32> pixels(row, row + SAMPLE_SIDE * SAMPLE_SIDE);
+	context->Unmap(probe.Get(), 0);
+	return pixels;
+}
+
+bool BlurredWallpaper::paint() {
+	const auto width = static_cast<UINT>(this->area.width());
+	const auto height = static_cast<UINT>(this->area.height());
+	if (this->surface == nullptr
+	    && FAILED(this->composition->CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
+	                                               this->surface.GetAddressOf())))
+		return false;
+	ComPtr<IDXGISurface> picture;
+	ComPtr<ID2D1Bitmap1> source;
+	ComPtr<ID2D1Effect> blurred;
+	const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+	if (FAILED(this->kept.As(&picture))
+	    || FAILED(this->draw->CreateBitmapFromDxgiSurface(picture.Get(), D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format),
+	                                                      source.GetAddressOf()))
+	    || FAILED(this->draw->CreateEffect(CLSID_D2D1GaussianBlur, blurred.GetAddressOf())))
+		return false;
+	blurred->SetInput(0, source.Get());
+	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur::DEVIATION);
+	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+
+	ComPtr<IDXGISurface> into;
+	POINT offset {};
+	if (FAILED(this->surface->BeginDraw(nullptr, IID_PPV_ARGS(into.GetAddressOf()), &offset))) return false;
+	ComPtr<ID2D1Bitmap1> target;
+	auto painted = SUCCEEDED(this->draw->CreateBitmapFromDxgiSurface(
+	    into.Get(), D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format),
+	    target.GetAddressOf()));
+	if (painted) {
+		const auto x = static_cast<float>(offset.x);
+		const auto y = static_cast<float>(offset.y);
+		this->draw->SetTarget(target.Get());
+		this->draw->BeginDraw();
+		this->draw->PushAxisAlignedClip(D2D1::RectF(x, y, x + static_cast<float>(width), y + static_cast<float>(height)),
+		                                D2D1_ANTIALIAS_MODE_ALIASED);
+		this->draw->DrawImage(blurred.Get(),
+		                      D2D1::Point2F(x - static_cast<float>(this->area.x()), y - static_cast<float>(this->area.y())),
+		                      D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
+		this->draw->PopAxisAlignedClip();
+		painted = SUCCEEDED(this->draw->EndDraw());
+		this->draw->SetTarget(nullptr);
+	}
+	return SUCCEEDED(this->surface->EndDraw()) && painted && SUCCEEDED(this->composition->Commit());
+}
+
+} // namespace qs::windows

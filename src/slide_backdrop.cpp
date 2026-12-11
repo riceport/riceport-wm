@@ -13,6 +13,7 @@
 #include <qloggingcategory.h>
 
 #include "blur_layer.hpp"
+#include "blurred_wallpaper.hpp"
 #include "dwindle_scene.hpp"
 #include "util.hpp"
 #include "panel_stack.hpp"
@@ -78,6 +79,9 @@ struct SlideBackdrop::Impl {
 		ComPtr<IDCompositionRectangleClip> clip;
 		ComPtr<IDCompositionVisual2> inner;
 		ComPtr<IDCompositionGaussianBlurEffect> blur;
+		// The picture, instead of `inner` while there is one.
+		ComPtr<IDCompositionVisual2> still;
+		IDCompositionSurface* picture = nullptr;
 		ComPtr<IDCompositionEffectGroup> fade;
 		std::vector<Copy> copies;
 		QRect rect;
@@ -85,6 +89,33 @@ struct SlideBackdrop::Impl {
 		bool shown = false;
 	};
 	std::map<HWND, Blurred> blurred;
+	std::unique_ptr<BlurredWallpaper> wallpaper;
+
+	// Puts in the picture, or the live blur without one. Not committed.
+	bool fill(HWND host, Blurred& entry) const {
+		auto* picture = this->wallpaper != nullptr ? this->wallpaper->picture() : nullptr;
+		const auto filled = entry.inner != nullptr || entry.still != nullptr;
+		if (filled && entry.picture == picture) return true;
+		ComPtr<IDCompositionVisual2> next;
+		if (picture != nullptr) {
+			if (entry.still == nullptr && FAILED(this->device->CreateVisual(entry.still.GetAddressOf()))) return false;
+			if (FAILED(entry.still->SetContent(picture))) return false;
+			next = entry.still;
+		} else {
+			ComPtr<IDCompositionDevice3> device3;
+			if (entry.inner == nullptr
+			    && !(SUCCEEDED(this->device.As(&device3)) && SUCCEEDED(this->device->CreateVisual(entry.inner.GetAddressOf()))
+			         && SUCCEEDED(device3->CreateGaussianBlurEffect(entry.blur.GetAddressOf()))
+			         && SUCCEEDED(entry.blur->SetStandardDeviation(BlurDeviation))
+			         && SUCCEEDED(entry.blur->SetBorderMode(D2D1_BORDER_MODE_HARD))
+			         && SUCCEEDED(entry.inner->SetEffect(entry.blur.Get())) && this->copySources(host, entry.inner.Get(), entry.copies)))
+				return false;
+			next = entry.inner;
+		}
+		if (FAILED(entry.container->RemoveAllVisuals()) || FAILED(entry.container->AddVisual(next.Get(), FALSE, nullptr))) return false;
+		entry.picture = picture;
+		return true;
+	}
 
 	bool copySources(HWND host, IDCompositionVisual2* parent, std::vector<Copy>& into) const {
 		for (auto* source: this->sources) {
@@ -109,11 +140,9 @@ struct SlideBackdrop::Impl {
 
 	Blurred* blurredFor(HWND host, HWND window) {
 		if (auto found = this->blurred.find(window); found != this->blurred.end()) return &found->second;
-		ComPtr<IDCompositionDevice3> device3;
 		Blurred entry;
 		const auto radius = DwindleScene::cornerRadiusOf(window);
-		const auto made = SUCCEEDED(this->device.As(&device3))
-		               && SUCCEEDED(this->device->CreateVisual(entry.container.GetAddressOf()))
+		const auto made = SUCCEEDED(this->device->CreateVisual(entry.container.GetAddressOf()))
 		               && SUCCEEDED(this->device->CreateRectangleClip(entry.clip.GetAddressOf()))
 		               && SUCCEEDED(entry.clip->SetTopLeftRadiusX(radius)) && SUCCEEDED(entry.clip->SetTopLeftRadiusY(radius))
 		               && SUCCEEDED(entry.clip->SetTopRightRadiusX(radius)) && SUCCEEDED(entry.clip->SetTopRightRadiusY(radius))
@@ -125,13 +154,7 @@ struct SlideBackdrop::Impl {
 		               && SUCCEEDED(this->device->CreateEffectGroup(entry.fade.GetAddressOf()))
 		               && SUCCEEDED(entry.fade->SetOpacity(1.0f))
 		               && SUCCEEDED(entry.container->SetEffect(entry.fade.Get()))
-		               && SUCCEEDED(this->device->CreateVisual(entry.inner.GetAddressOf()))
-		               && SUCCEEDED(device3->CreateGaussianBlurEffect(entry.blur.GetAddressOf()))
-		               && SUCCEEDED(entry.blur->SetStandardDeviation(BlurDeviation))
-		               && SUCCEEDED(entry.blur->SetBorderMode(D2D1_BORDER_MODE_HARD))
-		               && SUCCEEDED(entry.inner->SetEffect(entry.blur.Get()))
-		               && this->copySources(host, entry.inner.Get(), entry.copies)
-		               && SUCCEEDED(entry.container->AddVisual(entry.inner.Get(), FALSE, nullptr))
+		               && this->fill(host, entry)
 		               && SUCCEEDED(this->root->AddVisual(entry.container.Get(), FALSE, nullptr));
 		if (!made) {
 			for (auto& copy: entry.copies)
@@ -289,6 +312,20 @@ void SlideBackdrop::setBlurs(const std::vector<Blur>& blurs) {
 		changed = true;
 	}
 	if (changed) impl.device->Commit();
+}
+
+void SlideBackdrop::useStill() {
+	if (this->impl == nullptr || this->impl->wallpaper != nullptr) return;
+	auto& impl = *this->impl;
+	impl.wallpaper = std::make_unique<BlurredWallpaper>([this] {
+		auto& impl = *this->impl;
+		auto lock = std::lock_guard(impl.mutex);
+		for (auto& [window, entry]: impl.blurred)
+			if (!impl.fill(this->host, entry)) qCWarning(logSlideBackdrop) << "The blur under" << window << "could not change";
+		impl.device->Commit();
+		qCDebug(logSlideBackdrop) << "Blurs from" << (impl.wallpaper->picture() != nullptr ? "the picture:" : "the live wallpaper:") << impl.blurred.size();
+	});
+	impl.wallpaper->start(impl.device.Get(), impl.d3d.Get(), impl.sources.last(), impl.monitor);
 }
 
 IDCompositionDesktopDevice* SlideBackdrop::device() const { return this->impl == nullptr ? nullptr : this->impl->device.Get(); }

@@ -132,6 +132,7 @@ if (WIN32)
         src/hypr_options.cpp
         src/hypr_blur.cpp
         src/slide_backdrop.cpp
+        src/blurred_wallpaper.cpp
         src/slide_shades.cpp
         src/slide_stage.cpp
         src/black_box.cpp
