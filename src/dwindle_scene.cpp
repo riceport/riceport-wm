@@ -116,8 +116,6 @@ constexpr qint64 HalfPaintedWaitMs = 1500;
 constexpr LONG CornerInset = 24;
 // How long a window that grows waits for a first picture of itself, whose last pixels fill what its box gains.
 constexpr qint64 GrowthWaitMs = 100;
-// How much bigger than its place the box of a shrinking window may still be when its picture is let go on.
-constexpr double ShrunkWithin = 2.0;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
@@ -529,8 +527,6 @@ struct Tile: AnimatedFrame {
 	// The edges of the last picture shown; a resized window can arrive with its old content and a hole.
 	int capturedEdges[5] {-1, -1, -1, -1, -1};
 	qint64 capturedRefusedSince = 0;
-	// Since when it keeps its picture while its box shrinks: holdsPicture().
-	qint64 pictureHeldSince = 0;
 	ComPtr<IDCompositionVisual> retained;
 	ComPtr<IDCompositionScaleTransform> retainedScale;
 	QSize retainedSize;
@@ -839,8 +835,6 @@ private:
 	bool stretchRetained(Tile& tile);
 	void startCapture(Tile& tile, HWND window);
 	bool takeCapture(Tile& tile, HWND window);
-	[[nodiscard]] static bool shrinking(const Tile& tile, qint64 now);
-	[[nodiscard]] static bool holdsPicture(const Tile& tile, qint64 now);
 	bool attachCaptured(Tile& tile);
 	bool seedCapture(Tile& tile, HWND window);
 	static bool syncCapturedAlpha(Tile& tile, HWND window);
@@ -2149,43 +2143,8 @@ bool Scene::seedCapture(Tile& tile, HWND window) {
 	return this->stretchCaptured(tile) && this->setTileContent(tile, tile.captured.Get());
 }
 
-bool Scene::shrinking(const Tile& tile, qint64 now) {
-	if (tile.opening || tile.leaving || tile.start == 0 || tile.target.isEmpty() || !Scene::expandsEdges()) return false;
-	// A window left alone gains half the screen across and loses the few pixels of a gap down: that one grows.
-	const auto lost = tile.from.width() - tile.target.width() + tile.from.height() - tile.target.height();
-	if (lost <= 0) return false;
-	const auto box = tile.at(now);
-	return box.width() > tile.target.width() + ShrunkWithin || box.height() > tile.target.height() + ShrunkWithin;
-}
-
-// A window that shrinks keeps the first picture of its new size until its box is there. Browsers give that one at once,
-// with the page still laid out for the old size, and the page laid out anew some 100 ms later: taken halfway, what its
-// last pixels fill changes at once in the middle of the move. Hyprland does take it: this is the user's choice.
-// An empty or plain picture is not worth keeping.
-bool Scene::holdsPicture(const Tile& tile, qint64 now) {
-	if (tile.capturedSize.cx <= 0 || tile.capturedLook != LiveCapture::Look::Drawn || !Scene::shrinking(tile, now)) return false;
-	const auto box = tile.at(now);
-	const auto fits = [](double side, int target, LONG picture) { return side <= target + ShrunkWithin || picture <= target + 4; };
-	return fits(box.width(), tile.target.width(), tile.capturedSize.cx) && fits(box.height(), tile.target.height(), tile.capturedSize.cy);
-}
-
 bool Scene::takeCapture(Tile& tile, HWND window) {
 	if (tile.capture == nullptr) return false;
-	// The capture goes on meanwhile and keeps the newest picture for when this one is let go.
-	const auto asked = counter();
-	if (Scene::holdsPicture(tile, asked)) {
-		if (tile.pictureHeldSince == 0) {
-			tile.pictureHeldSince = asked;
-			qCDebug(logDwindleScene) << "Shrinking" << window << "keeps its picture of" << tile.capturedSize.cx << "x" << tile.capturedSize.cy
-			                         << "in a box of" << tile.at(asked).size();
-		}
-		return false;
-	}
-	if (tile.pictureHeldSince != 0) {
-		qCDebug(logDwindleScene) << "Shrinking" << window << "lets its picture go after" << (asked - tile.pictureHeldSince) * 1000 / frequency()
-		                         << "ms in a box of" << tile.at(asked).size();
-		tile.pictureHeldSince = 0;
-	}
 	const auto previous = tile.capturedSize;
 	const auto accept = [&tile, window](SIZE size, const int (&edges)[5], bool padded) {
 		const auto now = counter();
@@ -2236,7 +2195,7 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 	const auto box = Scene::expandsEdges() ? Scene::boxOf(tile) : QSizeF();
 	tile.capturedPast.borders.box = {std::lround(box.width()), std::lround(box.height())};
 	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept,
-	                        tile.opening || Scene::shrinking(tile, took) ? &tile.capturedLook : nullptr, &tile.capturedPast.borders))
+	                        tile.opening ? &tile.capturedLook : nullptr, &tile.capturedPast.borders))
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
