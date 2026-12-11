@@ -21,6 +21,7 @@
 #include "hypr_animations.hpp"
 #include "inactive_dim.hpp"
 #include "slide_backdrop.hpp"
+#include "slide_shades.hpp"
 #include "slide_stage.hpp"
 
 namespace qs::windows {
@@ -70,6 +71,9 @@ private:
 		bool fullscreen = false;
 		int offset = 0;
 		HWND shaded = nullptr;
+		// Of a shade without a thumbnail, drawn in `shades`.
+		QRegion region;
+		float radius = 0;
 		DimLevel dim;
 		DimLevel alpha;
 		bool fadesAlpha = false;
@@ -124,6 +128,8 @@ private:
 	bool syncStage(bool beginNow = false);
 	// Back to the thumbnails in the middle of a slide.
 	void leaveStage();
+	// With the mutex held, as layoutThumbs.
+	void layoutShades(double camera);
 	void previewFocus(qsizetype to);
 	void onSettled();
 	void onCommit();
@@ -136,6 +142,12 @@ private:
 	HWND liveOverlay = nullptr;
 	// The wallpaper, right under the cover; while it exists the cover only holds the windows.
 	SlideBackdrop slideBackdrop;
+	// Whether the cover lets that window through. Opaque otherwise: DWM then skips everything behind it.
+	bool liveSeeThrough = false;
+	// The dim of the windows, right over the cover. A special workspace on its way out is drawn in the cover, over the
+	// windows: then the dim goes as thumbnails there, under it.
+	SlideShades shades;
+	bool ownShades = false;
 	// Draws the windows in the backdrop instead of the cover when it can; after the backdrop, to go first.
 	SlideStage stage;
 	std::atomic<bool> staged = false;

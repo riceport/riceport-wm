@@ -255,6 +255,21 @@ QList<HWND> backdropSources(const QRect& monitor, const QList<HWND>& windows, HW
 	return sources;
 }
 
+bool blurredInSlide(HWND hwnd) {
+	return GetPropW(hwnd, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(hwnd);
+}
+
+// The wallpaper only needs its own window, under a see-through cover, to draw a blur between the two. A
+// see-through cover makes DWM blend the whole screen in every frame, so nothing else gets one.
+bool slideNeedsBackdrop(const QList<HWND>& windows) {
+	if (SlideStage::wanted()) return true;
+	auto* tracker = WindowTracker::instance();
+	return tracker != nullptr && std::ranges::any_of(windows, [tracker](HWND hwnd) {
+		auto* window = tracker->windowFor(hwnd);
+		return window != nullptr && !window->minimized() && !Scratchpad::holds(window) && blurredInSlide(hwnd);
+	});
+}
+
 BYTE layeredAlpha(HWND hwnd) {
 	if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) return 255;
 	BYTE alpha = 255;
@@ -466,6 +481,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 
 	if (!this->prepareLiveOverlay(this->monitor, topLevelWindows())) return false;
 	this->overlay = this->liveOverlay;
+	this->ownShades = this->shades.ready() && !SlideStage::wanted() && !Scratchpad::instance()->shown();
 	this->setClickThrough(false);
 	auto dpr = GetDpiForWindow(this->overlay) / 96.0;
 	this->travel = this->monitor.width() + static_cast<int>(std::lround(hypr::optionValue(QStringLiteral("general:gaps_workspaces")).toDouble() * dpr));
@@ -494,12 +510,17 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	// Both at once. With the cover alone for a frame, the copy of a translucent window lies over the real one
 	// and looks darker; with the backdrop alone, the wallpaper covers everything.
 	constexpr UINT showFlags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-	auto* batch = this->slideBackdrop.window() != nullptr ? BeginDeferWindowPos(3) : nullptr;
+	if (this->ownShades) this->shades.settle();
+	auto* batch = BeginDeferWindowPos(4);
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
-	if (batch != nullptr) batch = DeferWindowPos(batch, this->slideBackdrop.window(), this->overlay, 0, 0, 0, 0, showFlags);
+	if (batch != nullptr && this->ownShades)
+		batch = DeferWindowPos(batch, this->shades.window(), nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
+	if (batch != nullptr && this->slideBackdrop.window() != nullptr)
+		batch = DeferWindowPos(batch, this->slideBackdrop.window(), this->overlay, 0, 0, 0, 0, showFlags);
 	if (batch != nullptr) InactiveDim::instance()->stepAside(&batch);
 	if (batch == nullptr || !EndDeferWindowPos(batch)) {
 		ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
+		if (this->ownShades) ShowWindow(this->shades.window(), SW_SHOWNOACTIVATE);
 		this->slideBackdrop.show(this->overlay);
 	}
 	InactiveDim::instance()->stepAside();
@@ -613,8 +634,9 @@ void DesktopSlide::retarget(qsizetype to) {
 
 bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& windows) {
 	auto backdrops = backdropSources(monitor, windows, this->liveOverlay);
+	const auto seeThrough = slideNeedsBackdrop(windows);
 	if (this->liveOverlay != nullptr && this->liveMonitor == monitor
-	    && this->liveBackdropSources == backdrops)
+	    && this->liveBackdropSources == backdrops && this->liveSeeThrough == seeThrough)
 		return true;
 
 	this->clearLiveOverlay();
@@ -622,8 +644,10 @@ bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& w
 	if (this->liveOverlay == nullptr) return false;
 	this->liveMonitor = monitor;
 	this->liveBackdropSources = backdrops;
+	this->liveSeeThrough = seeThrough;
 	this->liveWarmPending = true;
-	if (!this->slideBackdrop.create(monitor, backdrops))
+	this->shades.create(monitor);
+	if (!seeThrough || !this->slideBackdrop.create(monitor, backdrops))
 		for (auto* source: backdrops) addBackdrop(this->liveOverlay, source, monitor);
 	if (SlideStage::wanted() && this->slideBackdrop.ready())
 		this->stage.attach(this->slideBackdrop.window(), this->slideBackdrop.device(), this->slideBackdrop.root(),
@@ -976,7 +1000,7 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		                  ? previousThumb.offset : std::numeric_limits<int>::min(),
 		    .alpha = keeping && previousThumb.fadesAlpha ? previousThumb.alpha : DimLevel {.from = alpha, .to = alpha, .kind = FadeKind::Switch},
 		    .fadesAlpha = fadesAlpha,
-		    .blurred = GetPropW(hwnd, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(hwnd),
+		    .blurred = blurredInSlide(hwnd),
 		});
 		if (keeping) {
 			previousThumbs.remove(hwnd);
@@ -1004,6 +1028,10 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		auto* hwnd = reinterpret_cast<HWND>(area.id); // NOLINT(performance-no-int-to-ptr)
 		if (!InactiveDim::instance()->enabled()) continue;
 		auto level = InactiveDim::levelOf(hwnd);
+		if (this->ownShades) {
+			added.append({.rect = area.rect, .desktop = desktop, .shaded = hwnd, .region = area.region, .radius = DwindleScene::cornerRadius(hwnd), .dim = level});
+			continue;
+		}
 		for (const auto& part: area.region) {
 			auto thumbnail = InactiveDim::shadeThumbnail(this->overlay, level.now());
 			if (thumbnail == nullptr) continue;
@@ -1149,7 +1177,7 @@ void DesktopSlide::layoutThumbs(double camera) {
 			if (SUCCEEDED(DwmUpdateThumbnailProperties(thumb.thumbnail, &props))) thumb.visible = visible;
 			continue;
 		}
-		if (thumb.desktop < 0) continue;
+		if (thumb.desktop < 0 || (thumb.shaded != nullptr && thumb.thumbnail == nullptr)) continue;
 		const auto shift = this->leftOf(thumb.desktop, camera);
 		if (!shift.has_value()) continue;
 		auto offset = static_cast<int>(std::lround(*shift));
@@ -1188,6 +1216,7 @@ void DesktopSlide::layoutThumbs(double camera) {
 			if (opacity >= 0) thumb.opacity = opacity;
 		}
 	}
+	if (this->ownShades) this->layoutShades(camera);
 	if (this->slideBackdrop.ready()) {
 		// The wallpaper stays put while the windows slide: only each blur's clip follows its window.
 		std::vector<SlideBackdrop::Blur> blurs;
@@ -1200,6 +1229,24 @@ void DesktopSlide::layoutThumbs(double camera) {
 		}
 		this->slideBackdrop.setBlurs(blurs);
 	}
+}
+
+void DesktopSlide::layoutShades(double camera) {
+	std::vector<SlideShades::Shade> shades;
+	std::map<qsizetype, int> offsets;
+	for (const auto& thumb: std::as_const(this->thumbs)) {
+		if (thumb.desktop < 0 || thumb.shaded == nullptr) continue;
+		const auto shift = this->leftOf(thumb.desktop, camera);
+		if (!shift.has_value()) continue;
+		offsets[thumb.desktop] = static_cast<int>(std::lround(*shift));
+		auto region = thumb.region;
+		// Dialogs go over the windows, as pictures.
+		for (const auto& still: std::as_const(this->thumbs))
+			if (still.desktop == thumb.desktop && still.window == nullptr && still.shaded == nullptr) region -= still.rect;
+		shades.push_back({.window = thumb.shaded, .desktop = thumb.desktop, .rect = thumb.rect, .region = region, .radius = thumb.radius,
+		                  .level = std::clamp(qRound(thumb.dim.now() * 255), 0, 255)});
+	}
+	this->shades.sync(shades, offsets);
 }
 
 bool DesktopSlide::syncStage(bool beginNow) {
@@ -1500,7 +1547,7 @@ void DesktopSlide::findPinned() {
 void DesktopSlide::placeUnderPanels() {
 	HWND lowest = nullptr;
 	for (auto* hwnd: topLevelWindows()) {
-		if (hwnd == this->overlay || !topmost(hwnd)) continue;
+		if (hwnd == this->overlay || hwnd == this->shades.window() || !topmost(hwnd)) continue;
 		if ((ownWindow(hwnd) && !ownAppWindow(hwnd)) || this->pinned.contains(hwnd)) lowest = hwnd;
 	}
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
@@ -1530,6 +1577,7 @@ void DesktopSlide::placeUnderPanels() {
 		qCInfo(logSlide) << "A window was over the cover; raised the cover";
 	}
 	this->slideBackdrop.placeUnder(this->overlay);
+	if (this->ownShades) this->shades.placeOver(this->overlay);
 }
 
 void DesktopSlide::prepareBackdrop() {
@@ -1619,7 +1667,7 @@ void DesktopSlide::finish() {
 		// Both at once, the backdrop first: with the cover gone before it, a frame composed in between
 		// showed the blurred wallpaper over the real windows.
 		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-		auto* batch = BeginDeferWindowPos(3);
+		auto* batch = BeginDeferWindowPos(4);
 		// Not busy any more for the dim, which comes back in the same order.
 		auto* cover = std::exchange(this->overlay, nullptr);
 		InactiveDim::instance()->comeBack(&batch);
@@ -1627,7 +1675,9 @@ void DesktopSlide::finish() {
 		if (batch != nullptr && this->slideBackdrop.window() != nullptr)
 			batch = DeferWindowPos(batch, this->slideBackdrop.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, hideFlags);
+		if (batch != nullptr && this->ownShades) batch = DeferWindowPos(batch, this->shades.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch == nullptr || !EndDeferWindowPos(batch)) {
+			if (this->ownShades) ShowWindow(this->shades.window(), SW_HIDE);
 			this->slideBackdrop.hide();
 			ShowWindow(this->overlay, SW_HIDE);
 		}
@@ -1639,6 +1689,8 @@ void DesktopSlide::finish() {
 	}
 	this->staged.store(false);
 	this->stage.clear();
+	this->shades.clear();
+	this->ownShades = false;
 	for (const auto& thumb: this->thumbs) this->releaseThumb(thumb);
 	this->thumbs.clear();
 	this->releaseSpecial();
