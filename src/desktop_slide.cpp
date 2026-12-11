@@ -259,8 +259,8 @@ bool blurredInSlide(HWND hwnd) {
 	return GetPropW(hwnd, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(hwnd);
 }
 
-// The wallpaper only needs its own window, under a see-through cover, to draw a blur between the two. A
-// see-through cover makes DWM blend the whole screen in every frame, so nothing else gets one.
+// The thumbnails need the wallpaper in a window of its own, under a clear cover, to have a blur between the two. A
+// clear cover makes DWM blend the whole screen in every frame, with all that lies behind: only they use it.
 bool slideNeedsBackdrop(const QList<HWND>& windows) {
 	auto* tracker = WindowTracker::instance();
 	return tracker != nullptr && std::ranges::any_of(windows, [tracker](HWND hwnd) {
@@ -291,12 +291,14 @@ HTHUMBNAIL addBackdrop(HWND overlay, HWND source, const QRect& monitor) {
 	return nullptr;
 }
 
-bool hideThumbnail(HTHUMBNAIL thumbnail) {
+bool setThumbnailShown(HTHUMBNAIL thumbnail, bool shown) {
 	DWM_THUMBNAIL_PROPERTIES props {};
 	props.dwFlags = DWM_TNP_VISIBLE;
-	props.fVisible = FALSE;
+	props.fVisible = shown ? TRUE : FALSE;
 	return SUCCEEDED(DwmUpdateThumbnailProperties(thumbnail, &props));
 }
+
+bool hideThumbnail(HTHUMBNAIL thumbnail) { return setThumbnailShown(thumbnail, false); }
 
 }
 
@@ -505,7 +507,11 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->addSpecial();
 
 	this->carryPanels();
-	if (!this->syncStage(true)) this->layoutThumbs(0);
+	// A touchpad swipe would leave the stage at once.
+	if (this->swiping || !this->syncStage(true)) {
+		this->clearCover();
+		this->layoutThumbs(0);
+	}
 	this->layoutSpecial();
 	// Both at once. With the cover alone for a frame, the copy of a translucent window lies over the real one
 	// and looks darker; with the backdrop alone, the wallpaper covers everything.
@@ -519,14 +525,14 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
 	if (batch != nullptr && this->ownShades)
 		batch = DeferWindowPos(batch, this->shades.window(), nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
-	if (batch != nullptr && this->slideBackdrop.window() != nullptr)
-		batch = DeferWindowPos(batch, this->slideBackdrop.window(), this->overlay, 0, 0, 0, 0, showFlags);
+	if (batch != nullptr && this->coverClear && this->slideBackdrop.window() != nullptr)
+		batch = DeferWindowPos(batch, this->slideBackdrop.window(), nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
 	if (batch != nullptr) InactiveDim::instance()->stepAside(&batch);
 	if (batch == nullptr || !EndDeferWindowPos(batch)) {
 		ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
 		if (this->ownShades) ShowWindow(this->shades.window(), SW_SHOWNOACTIVATE);
 		if (stageWindow != nullptr) ShowWindow(stageWindow, SW_SHOWNOACTIVATE);
-		this->slideBackdrop.show(this->overlay);
+		if (this->coverClear && this->slideBackdrop.window() != nullptr) ShowWindow(this->slideBackdrop.window(), SW_SHOWNOACTIVATE);
 	}
 	InactiveDim::instance()->stepAside();
 	DwmFlush();
@@ -639,9 +645,9 @@ void DesktopSlide::retarget(qsizetype to) {
 
 bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& windows) {
 	auto backdrops = backdropSources(monitor, windows, this->liveOverlay);
-	const auto seeThrough = slideNeedsBackdrop(windows);
+	const auto blurred = slideNeedsBackdrop(windows);
 	if (this->liveOverlay != nullptr && this->liveMonitor == monitor
-	    && this->liveBackdropSources == backdrops && this->liveSeeThrough == seeThrough)
+	    && this->liveBackdropSources == backdrops && this->liveBlurred == blurred)
 		return true;
 
 	this->clearLiveOverlay();
@@ -649,15 +655,13 @@ bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& w
 	if (this->liveOverlay == nullptr) return false;
 	this->liveMonitor = monitor;
 	this->liveBackdropSources = backdrops;
-	this->liveSeeThrough = seeThrough;
+	this->liveBlurred = blurred;
 	this->liveWarmPending = true;
 	this->shades.create(monitor);
-	if (!seeThrough || !this->slideBackdrop.create(monitor, backdrops))
-		for (auto* source: backdrops) addBackdrop(this->liveOverlay, source, monitor);
-	if (SlideStage::wanted() && this->slideBackdrop.ready())
-		this->stage.attach(this->slideBackdrop.window(), this->slideBackdrop.device(), this->slideBackdrop.root(),
-		                   this->slideBackdrop.d3d(), monitor, backdrops);
-	else if (SlideStage::wanted() && this->stageHost.create(monitor, backdrops, false, true))
+	for (auto* source: backdrops)
+		if (auto* thumbnail = addBackdrop(this->liveOverlay, source, monitor)) this->coverWallpaper.append(thumbnail);
+	if (blurred) this->slideBackdrop.create(monitor, backdrops);
+	if (SlideStage::wanted() && this->stageHost.create(monitor, backdrops, false, true))
 		this->stage.attach(this->stageHost.window(), this->stageHost.device(), this->stageHost.root(), this->stageHost.d3d(), monitor, backdrops);
 	return true;
 }
@@ -704,6 +708,8 @@ void DesktopSlide::warmLiveThumbs() {
 void DesktopSlide::clearLiveOverlay() {
 	if (this->liveOverlay != nullptr) DestroyWindow(this->liveOverlay);
 	this->liveOverlay = nullptr;
+	this->coverClear = false;
+	this->coverWallpaper.clear();
 	this->staged.store(false);
 	this->stage.detach();
 	this->stageHost.destroy();
@@ -1259,7 +1265,7 @@ void DesktopSlide::layoutShades(double camera) {
 
 bool DesktopSlide::syncStage(bool beginNow) {
 	if (!SlideStage::wanted() || !this->stage.attached()) return false;
-	if (this->stageHost.window() != nullptr && this->specialLeaves) return false;
+	if (this->specialLeaves && !this->stageUnderCover()) return false;
 	auto* tracker = WindowTracker::instance();
 	auto* tiling = TilingManager::active();
 	if (tracker == nullptr) return false;
@@ -1329,6 +1335,11 @@ void DesktopSlide::leaveStage() {
 		auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - this->startedAt).count();
 		auto camera = this->cameraFrom + (this->cameraTo - this->cameraFrom) * static_cast<double>(this->slideCurve.at(static_cast<float>(this->slideSpent(elapsed))));
 		this->layoutThumbs(this->manual ? this->manualCamera : camera);
+	}
+	// The stage still covers the screen while the cover turns clear.
+	if (!this->coverClear && this->slideBackdrop.ready()) {
+		this->slideBackdrop.show(this->overlay);
+		this->clearCover();
 	}
 	this->stage.clear();
 	qCInfo(logSlide) << "The thumbnails take the slide over from the stage";
@@ -1588,15 +1599,30 @@ void DesktopSlide::placeUnderPanels() {
 	}
 	this->slideBackdrop.placeUnder(this->overlay);
 	if (this->ownShades) this->shades.placeOver(this->overlay);
-	this->stageHost.placeOver(this->overlay);
+	if (this->stageUnderCover()) this->stageHost.placeUnder(this->overlay);
+	else this->stageHost.placeOver(this->overlay);
+}
+
+void DesktopSlide::clearCover() {
+	if (this->coverClear || this->overlay == nullptr || !this->slideBackdrop.ready()) return;
+	this->coverClear = true;
+	SetLayeredWindowAttributes(this->overlay, RGB(0, 0, 0), 255, LWA_COLORKEY);
+	RedrawWindow(this->overlay, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+	for (auto* thumbnail: std::as_const(this->coverWallpaper)) setThumbnailShown(thumbnail, false);
+	qCDebug(logSlide) << "The cover is clear: the blurs go under it";
 }
 
 void DesktopSlide::prepareBackdrop() {
-	if (this->slideBackdrop.ready()) {
-		// The wallpaper is drawn by the window under the cover: the cover itself stays clear.
-		SetLayeredWindowAttributes(this->overlay, RGB(0, 0, 0), 255, LWA_COLORKEY);
-		InvalidateRect(this->overlay, nullptr, TRUE);
+	if (this->slideBackdrop.ready() && (!this->stage.attached() || this->swiping || this->specialLeaves)) {
+		this->clearCover();
 		return;
+	}
+	if (std::exchange(this->coverClear, false)) {
+		// A window once keyed by color takes a picture again only after it has stopped being layered.
+		const auto style = GetWindowLongPtrW(this->overlay, GWL_EXSTYLE);
+		SetWindowLongPtrW(this->overlay, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+		SetWindowLongPtrW(this->overlay, GWL_EXSTYLE, style);
+		for (auto* thumbnail: std::as_const(this->coverWallpaper)) setThumbnailShown(thumbnail, true);
 	}
 	auto* screen = GetDC(nullptr);
 	auto width = this->monitor.width();
@@ -1644,7 +1670,7 @@ void DesktopSlide::prepareBackdrop() {
 	SIZE size {width, height};
 	POINT source {0, 0};
 	BLENDFUNCTION blend {AC_SRC_OVER, 0, 255, 0};
-	UpdateLayeredWindow(
+	const auto pictured = UpdateLayeredWindow(
 	    this->overlay,
 	    screen,
 	    &origin,
@@ -1655,6 +1681,7 @@ void DesktopSlide::prepareBackdrop() {
 	    &blend,
 	    ULW_OPAQUE
 	);
+	if (!pictured) qCWarning(logSlide) << "The cover took no picture" << GetLastError();
 	ReleaseDC(nullptr, screen);
 }
 

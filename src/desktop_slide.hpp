@@ -107,6 +107,10 @@ private:
 	bool carryPanels();
 	void liftFullscreen(qsizetype desktop = -1);
 	void prepareBackdrop();
+	// Lets the window under the cover through, for the slides the thumbnails draw with blurred windows.
+	void clearCover();
+	// The stage goes under a clear cover when a special workspace leaves over it.
+	[[nodiscard]] bool stageUnderCover() const { return this->specialLeaves && this->slideBackdrop.ready(); }
 	void releaseBackdrop();
 	struct Motion {
 		double from = 0;
@@ -140,14 +144,19 @@ private:
 
 	HWND overlay = nullptr;
 	HWND liveOverlay = nullptr;
-	// The wallpaper, right under the cover; while it exists the cover only holds the windows.
+	// The wallpaper and the blurs, under the cover. Only there when some window is blurred, and only seen while the
+	// cover is clear.
 	SlideBackdrop slideBackdrop;
-	// Whether the cover lets that window through. Opaque otherwise: DWM then skips everything behind it.
-	bool liveSeeThrough = false;
+	// Whether some window was blurred when the cover was made.
+	bool liveBlurred = false;
+	// Whether the cover lets what is under it through. Opaque otherwise: DWM then skips everything behind it, the
+	// live blurs of the desktop at rest included.
+	bool coverClear = false;
+	QList<HTHUMBNAIL> coverWallpaper;
 	// The dim of the windows, right over the cover. A special workspace on its way out is drawn in the cover, over the
 	// windows: then the dim goes as thumbnails there, under it.
 	SlideShades shades;
-	// The stage's window when nothing is blurred: right over the cover, which stays opaque.
+	// The stage's window: right over the cover, which stays opaque.
 	SlideBackdrop stageHost;
 	// Shown when the slide began, and drawn leaving in the cover.
 	bool specialLeaves = false;
