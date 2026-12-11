@@ -631,6 +631,7 @@ struct CloseFrame {
 	LiveCapture::Borders borders;
 	// Still opening when it went, with its content scaled to its box.
 	bool opening = false;
+	bool floating = false;
 	[[nodiscard]] bool ready(HWND hwnd) const { return !IsWindowVisible(hwnd); }
 };
 
@@ -875,6 +876,8 @@ private:
 	                      qint64 now, float opacity);
 	void closeVisibleTile(HWND window, const Tile& tile);
 	bool addClosingTiles(qint64 now);
+	bool putTile(Tile& tile);
+	bool raiseTile(Tile& tile);
 	bool addLeavingTile(HWND window, const CloseFrame& close, qint64 now);
 	bool removeFinishedClosingTiles(qint64 now);
 	bool addSource(Thumbnail& thumb, HWND window, const QRect& crop = {});
@@ -1330,6 +1333,24 @@ bool Scene::addDiagnosticMarker(Tile& tile) {
 	    && SUCCEEDED(tile.body->AddVisual(tile.diagnosticMarker.Get(), FALSE, nullptr));
 }
 
+// On top, but for a tiled window under those tiled ones on their way out: Hyprland draws them after every other tiled
+// window, the active one too, and only then the floating ones.
+bool Scene::putTile(Tile& tile) {
+	IDCompositionVisual* under = nullptr;
+	if (!tile.floating && tile.fullscreen == DwindleFullscreen::None) {
+		const auto lowest = std::ranges::find_if(this->closingTiles, [](const auto& closing) { return !closing.tile->floating; });
+		if (lowest != this->closingTiles.end()) under = lowest->tile->container.Get();
+	}
+	return SUCCEEDED(this->root->AddVisual(tile.container.Get(), FALSE, under));
+}
+
+bool Scene::raiseTile(Tile& tile) {
+	if (FAILED(this->root->RemoveVisual(tile.container.Get())) || !this->putTile(tile)) return false;
+	tile.order = ++this->lastTileOrder;
+	this->syncMirrors(tile);
+	return true;
+}
+
 bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& before) {
 	tile.radius = tile.radiusFrom = windowRadius(placement.window);
 	tile.waitingForSize = placement.previous.isEmpty();
@@ -1351,9 +1372,11 @@ bool Scene::addTile(Tile& tile, const DwindleTile& placement, const QImage& befo
 	    || FAILED(this->device->CreateEffectGroup(tile.fade.GetAddressOf()))
 	    || FAILED(tile.fade->SetOpacity(1.0f))
 	    || !this->makeBody(tile)
-	    || !this->addShade(tile.shade, placement.window, tile.body.Get())
-	    || FAILED(this->root->AddVisual(tile.container.Get(), FALSE, nullptr)))
+	    || !this->addShade(tile.shade, placement.window, tile.body.Get()))
 		return false;
+	tile.floating = placement.floating;
+	tile.fullscreen = placement.fullscreen;
+	if (!this->putTile(tile)) return false;
 	this->addBlur(tile, placement.window, placement.floating);
 
 	if (!tile.waitingForSize) {
@@ -2593,6 +2616,7 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 		close.captured = now;
 		close.opacity = opacity;
 		close.blurred = tile.blurVisual != nullptr;
+		close.floating = tile.floating;
 		close.opening = now < tile.opensUntil && tile.start < tile.opensUntil;
 		if (tile.captured != nullptr) {
 			close.surface = tile.capturedSurface;
@@ -2649,6 +2673,7 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	auto leaving = std::make_unique<Tile>();
 	auto& tile = *leaving;
 	tile.radius = tile.radiusFrom = close.radius;
+	tile.floating = close.floating;
 	if (FAILED(this->device->CreateVisual(tile.container.GetAddressOf()))
 	    || FAILED(this->device->CreateRectangleClip(tile.clip.GetAddressOf()))
 	    || FAILED(tile.clip->SetLeft(0.0f)) || FAILED(tile.clip->SetTop(0.0f))
@@ -3021,11 +3046,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	if (front != nullptr) {
 		auto found = this->tiles.find(front);
 		if (found == this->tiles.end()) return false;
-		if (FAILED(this->root->RemoveVisual(found->second->container.Get()))
-		    || FAILED(this->root->AddVisual(found->second->container.Get(), FALSE, nullptr)))
-			return false;
-		found->second->order = ++this->lastTileOrder;
-		this->syncMirrors(*found->second);
+		if (!this->raiseTile(*found->second)) return false;
 	}
 	auto* fadeAround = fullscreen != nullptr ? fullscreen : this->focused;
 	for (auto& [hwnd, tile]: this->tiles) {
@@ -3272,18 +3293,12 @@ void Scene::copyFloating(qint64 now, HWND cover, bool uncovering) {
 	}
 	auto* activeWindow = this->focused != nullptr ? this->focused : this->activeTile();
 	const auto focusedTile = activeWindow != nullptr ? this->tiles.find(activeWindow) : this->tiles.end();
-	const auto raiseTile = [this](Tile& tile) {
-		this->root->RemoveVisual(tile.container.Get());
-		this->root->AddVisual(tile.container.Get(), FALSE, nullptr);
-		tile.order = ++this->lastTileOrder;
-		this->syncMirrors(tile);
-	};
 	for (qsizetype index = 0; index < windows.size(); ++index) {
 		auto* hwnd = windows[index];
 		if (auto tile = this->tiles.find(hwnd); tile != this->tiles.end()) {
 			if (tile == focusedTile && index != topTile) continue;
-			raiseTile(*tile->second);
-			if (index == topTile && focusedTile != this->tiles.end() && tile != focusedTile) raiseTile(*focusedTile->second);
+			this->raiseTile(*tile->second);
+			if (index == topTile && focusedTile != this->tiles.end() && tile != focusedTile) this->raiseTile(*focusedTile->second);
 			continue;
 		}
 		auto found = this->floats.find(hwnd);
