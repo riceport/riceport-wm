@@ -30,6 +30,9 @@ public:
 	void destroy();
 	[[nodiscard]] bool ready() const { return this->host != nullptr; }
 	void placeUnder(HWND cover) const;
+	void placeOver(HWND cover) const;
+	// Until DWM has the last commit.
+	void settle() const;
 	void show(HWND cover) const;
 	void hide() const;
 

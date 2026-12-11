@@ -262,7 +262,6 @@ bool blurredInSlide(HWND hwnd) {
 // The wallpaper only needs its own window, under a see-through cover, to draw a blur between the two. A
 // see-through cover makes DWM blend the whole screen in every frame, so nothing else gets one.
 bool slideNeedsBackdrop(const QList<HWND>& windows) {
-	if (SlideStage::wanted()) return true;
 	auto* tracker = WindowTracker::instance();
 	return tracker != nullptr && std::ranges::any_of(windows, [tracker](HWND hwnd) {
 		auto* window = tracker->windowFor(hwnd);
@@ -481,7 +480,8 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 
 	if (!this->prepareLiveOverlay(this->monitor, topLevelWindows())) return false;
 	this->overlay = this->liveOverlay;
-	this->ownShades = this->shades.ready() && !SlideStage::wanted() && !Scratchpad::instance()->shown();
+	this->specialLeaves = Scratchpad::instance()->shown();
+	this->ownShades = this->shades.ready() && !this->specialLeaves;
 	this->setClickThrough(false);
 	auto dpr = GetDpiForWindow(this->overlay) / 96.0;
 	this->travel = this->monitor.width() + static_cast<int>(std::lround(hypr::optionValue(QStringLiteral("general:gaps_workspaces")).toDouble() * dpr));
@@ -511,7 +511,11 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	// and looks darker; with the backdrop alone, the wallpaper covers everything.
 	constexpr UINT showFlags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 	if (this->ownShades) this->shades.settle();
-	auto* batch = BeginDeferWindowPos(4);
+	// The cover holds no windows while the stage draws them: it must not be seen without it.
+	auto* stageWindow = this->staged.load() ? this->stageHost.window() : nullptr;
+	if (stageWindow != nullptr) this->stageHost.settle();
+	auto* batch = BeginDeferWindowPos(5);
+	if (batch != nullptr && stageWindow != nullptr) batch = DeferWindowPos(batch, stageWindow, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
 	if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
 	if (batch != nullptr && this->ownShades)
 		batch = DeferWindowPos(batch, this->shades.window(), nullptr, 0, 0, 0, 0, showFlags | SWP_NOZORDER);
@@ -521,6 +525,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	if (batch == nullptr || !EndDeferWindowPos(batch)) {
 		ShowWindow(this->overlay, SW_SHOWNOACTIVATE);
 		if (this->ownShades) ShowWindow(this->shades.window(), SW_SHOWNOACTIVATE);
+		if (stageWindow != nullptr) ShowWindow(stageWindow, SW_SHOWNOACTIVATE);
 		this->slideBackdrop.show(this->overlay);
 	}
 	InactiveDim::instance()->stepAside();
@@ -652,6 +657,8 @@ bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& w
 	if (SlideStage::wanted() && this->slideBackdrop.ready())
 		this->stage.attach(this->slideBackdrop.window(), this->slideBackdrop.device(), this->slideBackdrop.root(),
 		                   this->slideBackdrop.d3d(), monitor, backdrops);
+	else if (SlideStage::wanted() && this->stageHost.create(monitor, backdrops, false, true))
+		this->stage.attach(this->stageHost.window(), this->stageHost.device(), this->stageHost.root(), this->stageHost.d3d(), monitor, backdrops);
 	return true;
 }
 
@@ -699,6 +706,7 @@ void DesktopSlide::clearLiveOverlay() {
 	this->liveOverlay = nullptr;
 	this->staged.store(false);
 	this->stage.detach();
+	this->stageHost.destroy();
 	this->slideBackdrop.destroy();
 	this->liveMonitor = {};
 	this->liveBackdropSources.clear();
@@ -1251,6 +1259,7 @@ void DesktopSlide::layoutShades(double camera) {
 
 bool DesktopSlide::syncStage(bool beginNow) {
 	if (!SlideStage::wanted() || !this->stage.attached()) return false;
+	if (this->stageHost.window() != nullptr && this->specialLeaves) return false;
 	auto* tracker = WindowTracker::instance();
 	auto* tiling = TilingManager::active();
 	if (tracker == nullptr) return false;
@@ -1308,6 +1317,7 @@ bool DesktopSlide::syncStage(bool beginNow) {
 			thumb.visible = QRect();
 		}
 		this->slideBackdrop.setBlurs({});
+		this->shades.clear();
 	}
 	return shown;
 }
@@ -1547,7 +1557,7 @@ void DesktopSlide::findPinned() {
 void DesktopSlide::placeUnderPanels() {
 	HWND lowest = nullptr;
 	for (auto* hwnd: topLevelWindows()) {
-		if (hwnd == this->overlay || hwnd == this->shades.window() || !topmost(hwnd)) continue;
+		if (hwnd == this->overlay || hwnd == this->shades.window() || hwnd == this->stageHost.window() || !topmost(hwnd)) continue;
 		if ((ownWindow(hwnd) && !ownAppWindow(hwnd)) || this->pinned.contains(hwnd)) lowest = hwnd;
 	}
 	constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
@@ -1578,6 +1588,7 @@ void DesktopSlide::placeUnderPanels() {
 	}
 	this->slideBackdrop.placeUnder(this->overlay);
 	if (this->ownShades) this->shades.placeOver(this->overlay);
+	this->stageHost.placeOver(this->overlay);
 }
 
 void DesktopSlide::prepareBackdrop() {
@@ -1667,7 +1678,7 @@ void DesktopSlide::finish() {
 		// Both at once, the backdrop first: with the cover gone before it, a frame composed in between
 		// showed the blurred wallpaper over the real windows.
 		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-		auto* batch = BeginDeferWindowPos(4);
+		auto* batch = BeginDeferWindowPos(5);
 		// Not busy any more for the dim, which comes back in the same order.
 		auto* cover = std::exchange(this->overlay, nullptr);
 		InactiveDim::instance()->comeBack(&batch);
@@ -1675,8 +1686,11 @@ void DesktopSlide::finish() {
 		if (batch != nullptr && this->slideBackdrop.window() != nullptr)
 			batch = DeferWindowPos(batch, this->slideBackdrop.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch != nullptr) batch = DeferWindowPos(batch, this->overlay, nullptr, 0, 0, 0, 0, hideFlags);
+		if (batch != nullptr && this->stageHost.window() != nullptr)
+			batch = DeferWindowPos(batch, this->stageHost.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch != nullptr && this->ownShades) batch = DeferWindowPos(batch, this->shades.window(), nullptr, 0, 0, 0, 0, hideFlags);
 		if (batch == nullptr || !EndDeferWindowPos(batch)) {
+			this->stageHost.hide();
 			if (this->ownShades) ShowWindow(this->shades.window(), SW_HIDE);
 			this->slideBackdrop.hide();
 			ShowWindow(this->overlay, SW_HIDE);

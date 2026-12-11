@@ -239,6 +239,17 @@ void SlideBackdrop::placeUnder(HWND cover) const {
 	SetWindowPos(this->host, cover, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+void SlideBackdrop::placeOver(HWND cover) const {
+	if (this->host == nullptr || cover == nullptr) return;
+	auto* above = GetWindow(cover, GW_HWNDPREV);
+	if (above == this->host) return;
+	SetWindowPos(this->host, above != nullptr ? above : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+void SlideBackdrop::settle() const {
+	if (this->impl != nullptr) this->impl->device->WaitForCommitCompletion();
+}
+
 void SlideBackdrop::show(HWND cover) const {
 	if (this->host == nullptr) return;
 	this->placeUnder(cover);

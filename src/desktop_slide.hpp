@@ -147,6 +147,10 @@ private:
 	// The dim of the windows, right over the cover. A special workspace on its way out is drawn in the cover, over the
 	// windows: then the dim goes as thumbnails there, under it.
 	SlideShades shades;
+	// The stage's window when nothing is blurred: right over the cover, which stays opaque.
+	SlideBackdrop stageHost;
+	// Shown when the slide began, and drawn leaving in the cover.
+	bool specialLeaves = false;
 	bool ownShades = false;
 	// Draws the windows in the backdrop instead of the cover when it can; after the backdrop, to go first.
 	SlideStage stage;
