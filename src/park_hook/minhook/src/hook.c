@@ -260,9 +260,77 @@ static VOID ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
 }
 
 //-------------------------------------------------------------------------
+// Riceport: the threads of this process alone. The snapshot below holds every thread of the system, and going
+// through it takes some 20 ms: far too long for a program that is just starting. Returns FALSE with no items when
+// the snapshot has to be used instead.
+typedef LONG (NTAPI *PNtGetNextThread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+
+static BOOL EnumerateOwnThreads(PFROZEN_THREADS pThreads)
+{
+    const LONG noMoreEntries = (LONG)0x8000001A;
+    PNtGetNextThread getNextThread = (PNtGetNextThread)GetProcAddress(
+        GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread");
+    HANDLE hThread = NULL;
+    LONG status;
+
+    if (getNextThread == NULL)
+        return FALSE;
+
+    for (;;)
+    {
+        HANDLE hNext = NULL;
+        DWORD id;
+        status = getNextThread(GetCurrentProcess(), hThread, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &hNext);
+        if (hThread != NULL)
+            CloseHandle(hThread);
+        hThread = NULL;
+        if (status < 0)
+            break;
+
+        hThread = hNext;
+        id = GetThreadId(hThread);
+        if (id == 0 || id == GetCurrentThreadId())
+            continue;
+
+        if (pThreads->pItems == NULL)
+        {
+            pThreads->capacity = INITIAL_THREAD_CAPACITY;
+            pThreads->pItems
+                = (LPDWORD)HeapAlloc(g_hHeap, 0, pThreads->capacity * sizeof(DWORD));
+            if (pThreads->pItems == NULL)
+                break;
+        }
+        else if (pThreads->size >= pThreads->capacity)
+        {
+            LPDWORD p = (LPDWORD)HeapReAlloc(
+                g_hHeap, 0, pThreads->pItems, pThreads->capacity * 2 * sizeof(DWORD));
+            if (p == NULL)
+                break;
+            pThreads->pItems = p;
+            pThreads->capacity *= 2;
+        }
+        pThreads->pItems[pThreads->size++] = id;
+    }
+    if (hThread != NULL)
+        CloseHandle(hThread);
+
+    if (status == noMoreEntries)
+        return TRUE;
+
+    if (pThreads->pItems != NULL)
+        HeapFree(g_hHeap, 0, pThreads->pItems);
+    pThreads->pItems   = NULL;
+    pThreads->capacity = 0;
+    pThreads->size     = 0;
+    return FALSE;
+}
+
 static BOOL EnumerateThreads(PFROZEN_THREADS pThreads)
 {
     BOOL succeeded = FALSE;
+
+    if (EnumerateOwnThreads(pThreads))
+        return TRUE;
 
     HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (hSnapshot != INVALID_HANDLE_VALUE)

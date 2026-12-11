@@ -758,7 +758,7 @@ void hookApi(const char* name, Fn detour, Fn* original) {
 	if (MH_CreateHookApi(L"user32", name, reinterpret_cast<LPVOID>(detour), reinterpret_cast<LPVOID*>(original)) // NOLINT
 	    == MH_OK)
 	{
-		MH_EnableHook(reinterpret_cast<LPVOID>(GetProcAddress(GetModuleHandleW(L"user32"), name))); // NOLINT
+		MH_QueueEnableHook(reinterpret_cast<LPVOID>(GetProcAddress(GetModuleHandleW(L"user32"), name))); // NOLINT
 	}
 }
 
@@ -794,6 +794,8 @@ void armHooks() {
 	hookApi("SetWindowLongPtrW", &hookSetWindowLongPtrW, &gSetWindowLongPtrW);
 	hookApi("SetWindowLongW", &hookSetWindowLongW, &gSetWindowLongW);
 	hookApi("SetLayeredWindowAttributes", &hookSetLayeredWindowAttributes, &gSetLayeredWindowAttributes);
+	// All at once: each time it enables hooks it stops every thread of the program.
+	MH_ApplyQueued();
 	trace("hooks in place, TrackPopupMenu %s, TrackPopupMenuEx %s", gTrackPopupMenu != nullptr ? "taken" : "missed",
 	      gTrackPopupMenuEx != nullptr ? "taken" : "missed");
 	auto* worker = CreateThread(nullptr, 0, &superviseHooks, self, 0, nullptr);
