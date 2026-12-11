@@ -103,8 +103,7 @@ private:
 	using ComPtr = Microsoft::WRL::ComPtr<T>;
 	ComPtr<ID3D11DeviceContext> context;
 	ComPtr<ID2D1DeviceContext> draw;
-	ComPtr<ID3D11Texture2D> kept;
-	SIZE keptSize {};
+	ComPtr<ID2D1Effect> blur;
 	ComPtr<IDCompositionSurface> surface;
 	QRect area;
 	int pictures = 0;

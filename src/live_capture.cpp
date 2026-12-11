@@ -515,6 +515,27 @@ bool LiveCapture::keep(ID3D11DeviceContext* context, ComPtr<ID3D11Texture2D>& ke
 	}
 }
 
+bool LiveCapture::lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see) {
+	Direct3D11CaptureFrame frame {nullptr};
+	{
+		auto guard = std::lock_guard(this->state->lock);
+		frame = std::exchange(this->state->frame, nullptr);
+	}
+	if (frame == nullptr) return false;
+	try {
+		const auto content = frame.ContentSize();
+		auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+		ComPtr<ID3D11Texture2D> source;
+		winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(source.GetAddressOf())));
+		D3D11_TEXTURE2D_DESC description {};
+		source->GetDesc(&description);
+		if (static_cast<UINT>(content.Width) != description.Width || static_cast<UINT>(content.Height) != description.Height) return false;
+		return see(source.Get(), SIZE {content.Width, content.Height});
+	} catch (...) {
+		return false;
+	}
+}
+
 ComPtr<IDCompositionSurface> LiveCapture::paint(IDCompositionDevice* composition, ID3D11DeviceContext* context,
                                                 ID3D11Texture2D* kept, SIZE size) {
 	ComPtr<IDCompositionSurface> surface;

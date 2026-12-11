@@ -65,6 +65,9 @@ public:
 	// False when no new picture arrived or it is empty. An app often paints one flat colour as it quits,
 	// so with `last` such a picture does not replace the one already kept.
 	bool keep(ID3D11DeviceContext* context, Microsoft::WRL::ComPtr<ID3D11Texture2D>& kept, SIZE& size, bool last);
+	// Hands the newest picture to `see` as it came, without copying it nor looking at what it holds. The texture is
+	// only good until `see` returns. False when there is none, or it does not fill its texture.
+	bool lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see);
 	static Microsoft::WRL::ComPtr<IDCompositionSurface> paint(IDCompositionDevice* composition, ID3D11DeviceContext* context,
 	                                                          ID3D11Texture2D* kept, SIZE size);
 

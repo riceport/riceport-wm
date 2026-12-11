@@ -54,19 +54,26 @@ ComPtr<ID2D1DeviceContext> drawOn(ID3D11Device* d3d) {
 	return draw;
 }
 
-ComPtr<ID2D1Effect> blurOf(ID2D1DeviceContext* draw, ID3D11Texture2D* kept) {
+// `blurred` is made the first time, and takes each new picture after that.
+bool blurInto(ID2D1DeviceContext* draw, ID3D11Texture2D* kept, ComPtr<ID2D1Effect>& blurred) {
 	ComPtr<IDXGISurface> picture;
 	ComPtr<ID2D1Bitmap1> source;
-	ComPtr<ID2D1Effect> blurred;
 	if (FAILED(kept->QueryInterface(IID_PPV_ARGS(picture.GetAddressOf())))
 	    || FAILED(draw->CreateBitmapFromDxgiSurface(picture.Get(), D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, FORMAT),
-	                                                source.GetAddressOf()))
-	    || FAILED(draw->CreateEffect(CLSID_D2D1GaussianBlur, blurred.GetAddressOf())))
-		return nullptr;
+	                                                source.GetAddressOf())))
+		return false;
+	if (blurred == nullptr) {
+		if (FAILED(draw->CreateEffect(CLSID_D2D1GaussianBlur, blurred.GetAddressOf()))) return false;
+		blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur::DEVIATION);
+		blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+	}
 	blurred->SetInput(0, source.Get());
-	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, blur::DEVIATION);
-	blurred->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
-	return blurred;
+	return true;
+}
+
+ComPtr<ID2D1Effect> blurOf(ID2D1DeviceContext* draw, ID3D11Texture2D* kept) {
+	ComPtr<ID2D1Effect> blurred;
+	return blurInto(draw, kept, blurred) ? blurred : nullptr;
 }
 
 bool drawInto(ID2D1DeviceContext* draw, const QRect& area, IDXGISurface* into, POINT offset, ID2D1Effect* blurred) {
@@ -315,11 +322,17 @@ std::unique_ptr<MovingWallpaper> MovingWallpaper::follow(IDCompositionDevice* co
 }
 
 bool MovingWallpaper::step() {
-	if (this->capture == nullptr || !this->capture->keep(this->context.Get(), this->kept, this->keptSize, false)) return false;
-	const auto blurred = blurOf(this->draw.Get(), this->kept.Get());
-	if (blurred == nullptr || !paintSurface(this->draw.Get(), this->area, this->surface.Get(), blurred.Get())) return false;
-	++this->pictures;
-	return true;
+	// Straight from the capture's own texture, with the same effect every time: copying the picture, looking at it and
+	// making the effect anew cost as much as the blur itself.
+	const auto painted = this->capture != nullptr && this->capture->lend([this](ID3D11Texture2D* picture, SIZE) {
+		if (!blurInto(this->draw.Get(), picture, this->blur)) return false;
+		const auto done = paintSurface(this->draw.Get(), this->area, this->surface.Get(), this->blur.Get());
+		this->blur->SetInput(0, nullptr);
+		this->context->Flush();
+		return done;
+	});
+	if (painted) ++this->pictures;
+	return painted;
 }
 
 } // namespace qs::windows
