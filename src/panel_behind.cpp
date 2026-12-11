@@ -35,6 +35,7 @@ constexpr int REACH = static_cast<int>(blur::DEVIATION * 3);
 // A panel draws a little past its input mask (antialiased edges): the blurred picture covers that too.
 constexpr int SPILL = 8;
 constexpr int MAX_ZONES = 16;
+constexpr ULONGLONG KEEP_MS = 10000;
 
 BOOL CALLBACK collectMonitor(HMONITOR, HDC, LPRECT rect, LPARAM data) {
 	reinterpret_cast<QList<QRect>*>(data)->append(QRect(rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top)); // NOLINT
@@ -63,6 +64,7 @@ struct PanelBehind::Impl {
 		SIZE size {};
 		// What its newest pictures changed this time, in screen pixels.
 		std::vector<QRect> changed;
+		ULONGLONG used = 0;
 	};
 	struct Monitor {
 		QRect rect;
@@ -305,7 +307,14 @@ void PanelBehind::tick() {
 				// A monitor's first picture is whole, so that nothing outside the parts is left empty.
 				if (found == impl.monitors.end() || found->whole) bounds |= screen;
 			}
-		auto sources = blur::behind(panel.hwnd, {}, bounds);
+		// Everything, as the eye sees it: the animations are windows of our own (scenes, stages, dims) over the real
+		// ones. A window that shows only where it is not one colour cannot be put together from its capture.
+		auto sources = blur::behind(panel.hwnd, {}, bounds, true);
+		sources.removeIf([](const blur::Behind& source) {
+			DWORD flags = 0;
+			return (GetWindowLongPtrW(source.hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0
+			    && GetLayeredWindowAttributes(source.hwnd, nullptr, nullptr, &flags) && (flags & LWA_COLORKEY) != 0;
+		});
 		moved[id] = sources != panel.sources;
 		panel.sources = std::move(sources);
 		for (const auto& source: panel.sources) {
@@ -316,7 +325,18 @@ void PanelBehind::tick() {
 			if (impl.take(source, kept)) drew.insert(source.hwnd);
 		}
 	}
-	std::erase_if(impl.kept, [&used](const auto& entry) { return !used.contains(entry.first); });
+	// Kept a while after it is no longer behind: an animation's windows come back with the next one, and setting a
+	// capture up takes longer than a frame.
+	const auto now = GetTickCount64();
+	for (auto& [hwnd, kept]: impl.kept)
+		if (used.contains(hwnd)) kept.used = now;
+	// Our own (the animations' windows) stay while they are there: hidden, they cost nothing.
+	std::erase_if(impl.kept, [now](const auto& entry) {
+		if (!IsWindow(entry.first)) return true;
+		DWORD pid = 0;
+		GetWindowThreadProcessId(entry.first, &pid);
+		return pid != GetCurrentProcessId() && now - entry.second.used > KEEP_MS;
+	});
 
 	// Whenever the windows behind a panel are others, which they are and how each one is captured.
 	for (auto& [id, panel]: impl.panels) {
