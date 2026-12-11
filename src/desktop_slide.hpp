@@ -107,6 +107,8 @@ private:
 	bool carryPanels();
 	void liftFullscreen(qsizetype desktop = -1);
 	void prepareBackdrop();
+	// The wallpaper Windows draws, under everything in the cover. Taking it costs two frames: it is kept until it changes.
+	void takeWallPicture();
 	// Lets the window under the cover through, for the slides the thumbnails draw with blurred windows.
 	void clearCover();
 	// The stage goes under a clear cover when a special workspace leaves over it.
@@ -205,6 +207,9 @@ private:
 	bool hurried = false;
 	HDC wallDc = nullptr;
 	HBITMAP wallBitmap = nullptr;
+	QRect wallMonitor;
+	QString wallKey;
+	HWND wallCover = nullptr;
 };
 
 }

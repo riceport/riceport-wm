@@ -246,6 +246,17 @@ QRect cursorMonitor() {
 	return {m.left, m.top, m.right - m.left, m.bottom - m.top};
 }
 
+// Changes whenever Windows' own wallpaper does, also when a slideshow or a theme writes it again in place.
+QString wallpaperKey() {
+	wchar_t path[MAX_PATH] {};
+	SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
+	static const auto drawn = qEnvironmentVariable("APPDATA") + QStringLiteral("/Microsoft/Windows/Themes/TranscodedWallpaper");
+	WIN32_FILE_ATTRIBUTE_DATA file {};
+	GetFileAttributesExW(reinterpret_cast<const wchar_t*>(drawn.utf16()), GetFileExInfoStandard, &file);
+	const auto written = (static_cast<quint64>(file.ftLastWriteTime.dwHighDateTime) << 32) | file.ftLastWriteTime.dwLowDateTime;
+	return QStringLiteral("%1|%2|%3").arg(QString::fromWCharArray(path)).arg(written).arg(GetSysColor(COLOR_DESKTOP));
+}
+
 QList<HWND> backdropSources(const QRect& monitor, const QList<HWND>& windows, HWND overlay) {
 	QList<HWND> sources;
 	for (auto i = windows.size() - 1; i >= 0; i--) {
@@ -340,6 +351,7 @@ DesktopSlide::DesktopSlide(QObject* parent): QObject(parent) {
 DesktopSlide::~DesktopSlide() {
 	this->finish();
 	this->clearLiveOverlay();
+	this->releaseBackdrop();
 }
 
 bool DesktopSlide::begin(qsizetype from, qsizetype to) {
@@ -715,11 +727,16 @@ void DesktopSlide::warmLiveThumbs() {
 		this->liveThumbnail(windows[i]);
 	}
 	this->liveWarmPending = false;
+	if (this->wallMonitor != monitor || this->wallKey != wallpaperKey()) {
+		this->monitor = monitor;
+		this->takeWallPicture();
+	}
 }
 
 void DesktopSlide::clearLiveOverlay() {
 	if (this->liveOverlay != nullptr) DestroyWindow(this->liveOverlay);
 	this->liveOverlay = nullptr;
+	this->wallCover = nullptr;
 	this->coverClear = false;
 	this->coverWallpaper.clear();
 	this->staged.store(false);
@@ -1635,51 +1652,14 @@ void DesktopSlide::prepareBackdrop() {
 		SetWindowLongPtrW(this->overlay, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
 		SetWindowLongPtrW(this->overlay, GWL_EXSTYLE, style);
 		for (auto* thumbnail: std::as_const(this->coverWallpaper)) setThumbnailShown(thumbnail, true);
+		this->wallCover = nullptr;
 	}
+	if (this->wallMonitor != this->monitor || this->wallKey != wallpaperKey()) this->takeWallPicture();
+	if (this->wallDc == nullptr || this->wallCover == this->overlay) return;
+
 	auto* screen = GetDC(nullptr);
-	auto width = this->monitor.width();
-	auto height = this->monitor.height();
-	BITMAPINFO info {};
-	info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	info.bmiHeader.biWidth = width;
-	info.bmiHeader.biHeight = -height;
-	info.bmiHeader.biPlanes = 1;
-	info.bmiHeader.biBitCount = 32;
-	void* bits = nullptr;
-	this->wallBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-	this->wallDc = CreateCompatibleDC(screen);
-	SelectObject(this->wallDc, this->wallBitmap);
-
-	RECT fill {0, 0, width, height};
-	FillRect(this->wallDc, &fill, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-	auto covered = this->hurried && !this->liveBackdropSources.isEmpty();
-	if (auto* desktop = covered ? nullptr : GetShellWindow()) {
-		RECT r {};
-		GetWindowRect(desktop, &r);
-		auto* full = CreateCompatibleDC(screen);
-		auto* fullBitmap = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
-		auto* fullPrevious = SelectObject(full, fullBitmap);
-		if (PrintWindow(desktop, full, PW_RENDERFULLCONTENT)) {
-			BitBlt(
-			    this->wallDc,
-			    0,
-			    0,
-			    width,
-			    height,
-			    full,
-			    this->monitor.x() - r.left,
-			    this->monitor.y() - r.top,
-			    SRCCOPY
-			);
-		}
-		SelectObject(full, fullPrevious);
-		DeleteObject(fullBitmap);
-		DeleteDC(full);
-	}
-	GdiFlush();
-
 	POINT origin {this->monitor.x(), this->monitor.y()};
-	SIZE size {width, height};
+	SIZE size {this->monitor.width(), this->monitor.height()};
 	POINT source {0, 0};
 	BLENDFUNCTION blend {AC_SRC_OVER, 0, 255, 0};
 	const auto pictured = UpdateLayeredWindow(
@@ -1693,8 +1673,49 @@ void DesktopSlide::prepareBackdrop() {
 	    &blend,
 	    ULW_OPAQUE
 	);
-	if (!pictured) qCWarning(logSlide) << "The cover took no picture" << GetLastError();
+	if (pictured) this->wallCover = this->overlay;
+	else qCWarning(logSlide) << "The cover took no picture" << GetLastError();
 	ReleaseDC(nullptr, screen);
+}
+
+void DesktopSlide::takeWallPicture() {
+	this->releaseBackdrop();
+	this->wallMonitor = this->monitor;
+	this->wallKey = wallpaperKey();
+	auto* screen = GetDC(nullptr);
+	const auto width = this->monitor.width();
+	const auto height = this->monitor.height();
+	BITMAPINFO info {};
+	info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	info.bmiHeader.biWidth = width;
+	info.bmiHeader.biHeight = -height;
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	void* bits = nullptr;
+	this->wallBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+	this->wallDc = CreateCompatibleDC(screen);
+	SelectObject(this->wallDc, this->wallBitmap);
+
+	RECT fill {0, 0, width, height};
+	FillRect(this->wallDc, &fill, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+	auto taken = false;
+	if (auto* desktop = GetShellWindow()) {
+		RECT r {};
+		GetWindowRect(desktop, &r);
+		auto* full = CreateCompatibleDC(screen);
+		auto* fullBitmap = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
+		auto* fullPrevious = SelectObject(full, fullBitmap);
+		taken = PrintWindow(desktop, full, PW_RENDERFULLCONTENT)
+		     && BitBlt(this->wallDc, 0, 0, width, height, full, this->monitor.x() - r.left, this->monitor.y() - r.top, SRCCOPY);
+		SelectObject(full, fullPrevious);
+		DeleteObject(fullBitmap);
+		DeleteDC(full);
+	}
+	GdiFlush();
+	ReleaseDC(nullptr, screen);
+	// Black this time; the next slide tries again.
+	if (!taken) this->wallKey.clear();
+	qCDebug(logSlide) << "Took the wallpaper's picture" << taken << this->monitor;
 }
 
 void DesktopSlide::releaseBackdrop() {
@@ -1702,6 +1723,9 @@ void DesktopSlide::releaseBackdrop() {
 	if (this->wallBitmap != nullptr) DeleteObject(this->wallBitmap);
 	this->wallDc = nullptr;
 	this->wallBitmap = nullptr;
+	this->wallMonitor = {};
+	this->wallKey.clear();
+	this->wallCover = nullptr;
 }
 
 void DesktopSlide::finish() {
@@ -1753,7 +1777,6 @@ void DesktopSlide::finish() {
 	this->target = -1;
 	this->settledSent = false;
 	this->commitSent = false;
-	this->releaseBackdrop();
 	StateLink::instance()->sendSliding(false);
 	if (this->overlay == nullptr) return;
 	this->overlay = nullptr;
