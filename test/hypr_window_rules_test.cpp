@@ -159,6 +159,30 @@ private slots:
 		QVERIFY(!qs::windows::hyprRuleEnabled(vesktop.effects.value(QStringLiteral("opaque"))));
 		QVERIFY(vesktop.tags.contains(QStringLiteral("notfoot")));
 	}
+
+	void aPatternGivesTheSameAnswerEveryTime() {
+		const QList<HyprWindowRule> rules {
+		    tagRule(QStringLiteral("class"), QStringLiteral("^(steam)$"), QStringLiteral("is")),
+		    tagRule(QStringLiteral("class"), QStringLiteral("negative:^(steam)$"), QStringLiteral("not")),
+		    tagRule(QStringLiteral("title"), QStringLiteral("(unclosed"), QStringLiteral("broken")),
+		};
+		for (auto i = 0; i < 3; ++i) {
+			const auto steam = evaluateWindowRules(rules, {.className = QStringLiteral("steam"), .title = QStringLiteral("(unclosed")});
+			QCOMPARE(steam.tags, QSet<QString> {QStringLiteral("is")});
+			const auto other = evaluateWindowRules(rules, {.className = QStringLiteral("zen"), .title = QStringLiteral("x")});
+			QCOMPARE(other.tags, QSet<QString> {QStringLiteral("not")});
+		}
+	}
+
+	// As many rules as end-4 writes: every question about a window goes through all of them.
+	void askingManyRules() {
+		QList<HyprWindowRule> rules;
+		for (auto i = 0; i < 120; ++i)
+			rules.append(tagRule(i % 2 == 0 ? QStringLiteral("class") : QStringLiteral("title"),
+			                     QStringLiteral("^(.*program%1.*|other%1)$").arg(i), QStringLiteral("t")));
+		const HyprWindowFacts facts {.className = QStringLiteral("windowsterminal"), .title = QStringLiteral("a window title")};
+		QBENCHMARK { (void)evaluateWindowRules(rules, facts); }
+	}
 };
 
 QTEST_APPLESS_MAIN(HyprWindowRulesTest);

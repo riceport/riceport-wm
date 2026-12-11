@@ -74,6 +74,8 @@ private:
 		DimLevel alpha;
 		bool fadesAlpha = false;
 		int opacity = -1;
+		// Asked once, when the copy is made: answering goes through every window rule of the dot.
+		bool blurred = false;
 	};
 
 	struct Still {

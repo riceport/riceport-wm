@@ -1,28 +1,48 @@
 #include "hypr_window_rules.hpp"
 
+#include <qhash.h>
 #include <qregularexpression.h>
 
 namespace qs::windows {
 
 namespace {
 
-bool regexMatches(const QString& pattern, const QString& value) {
-	auto negative = pattern.startsWith(QStringLiteral("negative:"));
-	const QRegularExpression regex(QRegularExpression::anchoredPattern(negative ? pattern.mid(9) : pattern));
-	if (!regex.isValid()) return false;
-	return regex.match(value).hasMatch() != negative;
+struct Pattern {
+	QRegularExpression regex;
+	bool negative = false;
+	bool valid = false;
+};
+
+// Building an expression costs far more than matching it, and the same few dozen are asked about every window
+// time and again. One table per thread: the questions do not come only from the main one.
+Pattern patternFor(const QString& text) {
+	constexpr qsizetype MOST = 1024;
+	thread_local QHash<QString, Pattern> known;
+	if (const auto found = known.constFind(text); found != known.cend()) return *found;
+	if (known.size() >= MOST) known.clear();
+	Pattern pattern;
+	pattern.negative = text.startsWith(QStringLiteral("negative:"));
+	pattern.regex.setPattern(QRegularExpression::anchoredPattern(pattern.negative ? text.mid(9) : text));
+	pattern.valid = pattern.regex.isValid();
+	if (pattern.valid) pattern.regex.optimize();
+	known.insert(text, pattern);
+	return pattern;
 }
 
-bool classMatches(const QString& pattern, const QString& value, const QStringList& standIns) {
-	auto negative = pattern.startsWith(QStringLiteral("negative:"));
-	const QRegularExpression regex(QRegularExpression::anchoredPattern(negative ? pattern.mid(9) : pattern));
-	if (!regex.isValid()) return false;
-	auto matched = regex.match(value).hasMatch();
+bool regexMatches(const QString& text, const QString& value) {
+	const auto pattern = patternFor(text);
+	return pattern.valid && pattern.regex.match(value).hasMatch() != pattern.negative;
+}
+
+bool classMatches(const QString& text, const QString& value, const QStringList& standIns) {
+	const auto pattern = patternFor(text);
+	if (!pattern.valid) return false;
+	auto matched = pattern.regex.match(value).hasMatch();
 	for (const auto& name: standIns) {
 		if (matched) break;
-		matched = regex.match(name).hasMatch();
+		matched = pattern.regex.match(name).hasMatch();
 	}
-	return matched != negative;
+	return matched != pattern.negative;
 }
 
 bool truthy(const QString& value) {

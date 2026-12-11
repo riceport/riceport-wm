@@ -975,6 +975,7 @@ bool DesktopSlide::addLiveDesktop(qsizetype desktop, bool destination) {
 		                  ? previousThumb.offset : std::numeric_limits<int>::min(),
 		    .alpha = keeping && previousThumb.fadesAlpha ? previousThumb.alpha : DimLevel {.from = alpha, .to = alpha, .kind = FadeKind::Switch},
 		    .fadesAlpha = fadesAlpha,
+		    .blurred = GetPropW(hwnd, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(hwnd),
 		});
 		if (keeping) {
 			previousThumbs.remove(hwnd);
@@ -1190,8 +1191,7 @@ void DesktopSlide::layoutThumbs(double camera) {
 		// The wallpaper stays put while the windows slide: only each blur's clip follows its window.
 		std::vector<SlideBackdrop::Blur> blurs;
 		for (const auto& thumb: this->thumbs) {
-			if (thumb.desktop < 0 || thumb.window == nullptr || thumb.fullscreen) continue;
-			if (GetPropW(thumb.window, L"qs.blur") == nullptr && !HyprBlur::instance()->drawnElsewhere(thumb.window)) continue;
+			if (thumb.desktop < 0 || thumb.window == nullptr || thumb.fullscreen || !thumb.blurred) continue;
 			const auto shift = this->leftOf(thumb.desktop, camera);
 			if (!shift.has_value()) continue;
 			const auto rect = thumb.rect.translated(static_cast<int>(std::lround(*shift)), 0);
