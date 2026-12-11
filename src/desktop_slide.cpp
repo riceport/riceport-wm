@@ -35,6 +35,7 @@
 #include "focus_shadow.hpp"
 #include "window_decorations.hpp"
 #include "inactive_dim.hpp"
+#include "key_input.hpp"
 #include "hypr_options.hpp"
 #include "lua_config.hpp"
 #include "panel_stack.hpp"
@@ -480,7 +481,10 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->monitor = cursorMonitor();
 	if (this->monitor.isEmpty()) return false;
 
+	const auto began = std::chrono::steady_clock::now();
+	const auto spent = [began] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(); };
 	if (!this->prepareLiveOverlay(this->monitor, topLevelWindows())) return false;
+	const auto overlayMs = spent();
 	this->overlay = this->liveOverlay;
 	this->specialLeaves = Scratchpad::instance()->shown();
 	this->ownShades = this->shades.ready() && !this->specialLeaves;
@@ -491,10 +495,13 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 	this->findPinned();
 	lowerFloats(this->pinned);
 	if (!this->hurried) this->captureDialogs(from);
+	const auto dialogsMs = spent();
 	this->prepareBackdrop();
+	const auto backdropMs = spent();
 	PanelStack::instance()->setCoverActive(true);
 	this->raised = PanelStack::instance()->raiseDemoted();
 	this->placeUnderPanels();
+	const auto panelsMs = spent();
 	this->bases.insert(from, 0);
 	this->target = from;
 	this->cameraFrom = 0;
@@ -535,7 +542,10 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 		if (this->coverClear && this->slideBackdrop.window() != nullptr) ShowWindow(this->slideBackdrop.window(), SW_SHOWNOACTIVATE);
 	}
 	InactiveDim::instance()->stepAside();
+	const auto shownMs = spent();
 	DwmFlush();
+	qCDebug(logSlide) << "Slide opened: overlay" << overlayMs << "dialogs" << dialogsMs << "backdrop" << backdropMs << "panels"
+	                  << panelsMs << "shown" << shownMs << "seen" << spent() << "ms";
 	if (this->panelsCarried) {
 		PanelStack::instance()->setCoverOverPanels(true);
 		this->placeUnderPanels();
@@ -546,6 +556,7 @@ bool DesktopSlide::start(qsizetype from, qsizetype to) {
 		this->startedAt = std::chrono::steady_clock::now();
 	}
 
+	keys::noteShown("desktop");
 	this->stop.store(false);
 	this->settleRetries = 0;
 	this->worker = std::thread(&DesktopSlide::run, this);
@@ -641,6 +652,7 @@ void DesktopSlide::retarget(qsizetype to) {
 	this->setClickThrough(false);
 	this->settleRetries = 0;
 	if (this->staged.load() && !this->syncStage()) this->leaveStage();
+	if (this->worker.joinable()) keys::noteShown("desktop, chained");
 }
 
 bool DesktopSlide::prepareLiveOverlay(const QRect& monitor, const QList<HWND>& windows) {

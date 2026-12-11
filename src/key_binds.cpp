@@ -265,6 +265,7 @@ void KeyBinds::onHotkey(int id) {
 	const auto index = static_cast<qsizetype>(id) - 1;
 	auto& triggers = this->table.triggers();
 	if (index < 0 || index >= triggers.size() || triggers.at(index).via != BindTrigger::Via::Hotkey) return;
+	keys::noteShortcut();
 	if (triggers.at(index).down) {
 		this->fire(index, BindPhase::Repeat);
 		return;
@@ -304,7 +305,8 @@ void KeyBinds::onHook(hotkeys::HookEvent event, quint32 trigger, quint32 serial)
 
 void KeyBinds::fire(qsizetype trigger, BindPhase phase) {
 	const auto actions = this->table.fire(trigger, phase);
-	qCDebug(logKeyBinds) << "Trigger" << trigger << "phase" << static_cast<int>(phase) << "runs" << actions.size() << "actions";
+	qCDebug(logKeyBinds) << "Trigger" << trigger << "phase" << static_cast<int>(phase) << "runs" << actions.size() << "actions"
+	                     << keys::sinceShortcutMs() << "ms after its key";
 	for (const auto& action: actions) {
 		switch (action.kind) {
 		case BindAction::GlobalPress:

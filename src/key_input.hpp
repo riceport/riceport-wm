@@ -30,4 +30,12 @@ void noteClick(POINT point, DWORD tick);
 [[nodiscard]] DWORD lastClickTime();
 [[nodiscard]] POINT lastClickPoint();
 
+// How long a shortcut takes to show: from the hook taking its key to the first picture of what it does.
+void noteShortcut();
+// An order that did not come from a key is timed too, unless one is still on its way.
+void noteOrder();
+[[nodiscard]] double sinceShortcutMs();
+// Logs that time, once for each shortcut.
+void noteShown(const char* what);
+
 } // namespace qs::windows::keys

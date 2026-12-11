@@ -23,6 +23,7 @@
 #include "dwindle_scene.hpp"
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
+#include "key_input.hpp"
 #include "lua_config.hpp"
 #include "panel_stack.hpp"
 #include "tiling.hpp"
@@ -875,6 +876,7 @@ void Scratchpad::slide(bool in) {
 		if (this->xrayPatch.ready()) this->xrayPatch.setBlurs({});
 		if (!this->syncCover()) qCWarning(logScratchpad) << "The special's stage failed in the middle of a slide";
 	}
+	keys::noteShown("special");
 	if (!this->slideWorker.joinable()) {
 		this->slideStop.store(false);
 		this->slideWorker = std::thread(&Scratchpad::runSlide, this);

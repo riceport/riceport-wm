@@ -45,6 +45,20 @@ public:
 
 	static TilingManager* instance();
 	static TilingManager* active();
+
+	// What the user orders is laid out at once. What Windows tells about comes in bursts, and waits to be put together.
+	class OrderScope {
+	public:
+		OrderScope() { ++orders; }
+		~OrderScope() { --orders; }
+		OrderScope(const OrderScope&) = delete;
+		OrderScope& operator=(const OrderScope&) = delete;
+
+	private:
+		friend class TilingManager;
+		static inline int orders = 0; // NOLINT
+	};
+
 	void markWindow(TrackedWindow* window);
 	void prepareClose(TrackedWindow* window);
 	// Its app is about to hide it: the scene has to be on screen before it does.

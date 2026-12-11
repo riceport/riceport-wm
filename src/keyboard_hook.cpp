@@ -159,6 +159,7 @@ void injectMaskedRelease(const KBDLLHOOKSTRUCT* original) {
 void post(HookEvent event, uint32_t id, uint32_t serial) {
 	auto* target = gTarget.load();
 	if (target == nullptr) return;
+	if (event != HookReleased) keys::noteShortcut();
 	PostMessageW(target, gMessageBase.load() + event, id, static_cast<LPARAM>(serial));
 }
 

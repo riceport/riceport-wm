@@ -5,11 +5,26 @@
 #include <cstdint>
 #include <vector>
 
+#include <qlogging.h>
+#include <qloggingcategory.h>
 #include <qt_windows.h>
 
 namespace qs::windows::keys {
 
 namespace {
+
+Q_LOGGING_CATEGORY(logLatency, "riceport.wm.latency", QtInfoMsg);
+
+constexpr double SHORTCUT_LIMIT_MS = 2000;
+
+std::atomic<std::int64_t> gShortcut = 0;  // NOLINT
+std::atomic<bool> gShortcutShown = true; // NOLINT
+
+std::int64_t ticks() {
+	LARGE_INTEGER value {};
+	QueryPerformanceCounter(&value);
+	return value.QuadPart;
+}
 
 struct SharedState {
 	std::atomic<std::uint32_t> superChord;
@@ -175,6 +190,30 @@ POINT lastClickPoint() {
 	const auto packed = state().clickPoint.load(std::memory_order_relaxed);
 	return {.x = static_cast<LONG>(static_cast<std::int32_t>(packed >> 32)),
 	        .y = static_cast<LONG>(static_cast<std::int32_t>(packed & 0xffffffffU))};
+}
+
+void noteShortcut() {
+	gShortcut.store(ticks());
+	gShortcutShown.store(false);
+}
+
+void noteOrder() {
+	if (gShortcutShown.load()) noteShortcut();
+}
+
+double sinceShortcutMs() {
+	static const auto frequency = [] {
+		LARGE_INTEGER value {};
+		QueryPerformanceFrequency(&value);
+		return static_cast<double>(value.QuadPart);
+	}();
+	return static_cast<double>(ticks() - gShortcut.load()) * 1000.0 / frequency;
+}
+
+void noteShown(const char* what) {
+	if (gShortcutShown.exchange(true)) return;
+	const auto ms = sinceShortcutMs();
+	if (ms < SHORTCUT_LIMIT_MS) qCDebug(logLatency) << "Shown" << what << ms << "ms after its key";
 }
 
 HWND lastPressForeground() {

@@ -1793,7 +1793,8 @@ void TilingManager::markLayout(Layout* layout) {
 }
 
 void TilingManager::schedule() {
-	if (!this->syncTimer.isActive()) this->syncTimer.start(SYNC_DELAY_MS);
+	if (OrderScope::orders > 0) this->syncTimer.start(0);
+	else if (!this->syncTimer.isActive()) this->syncTimer.start(SYNC_DELAY_MS);
 }
 
 void TilingManager::updateEarlyParking() {

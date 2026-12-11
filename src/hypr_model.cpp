@@ -15,6 +15,7 @@
 
 #include "dispatcher.hpp"
 #include "focus_shadow.hpp"
+#include "key_input.hpp"
 #include "hypr_binds.hpp"
 #include "lua_config.hpp"
 #include "hypr_options.hpp"
@@ -676,6 +677,7 @@ std::optional<QByteArray> HyprModel::answer(const Command& request) {
 		                                    {"touch", QJsonArray {}}, {"switches", QJsonArray {}}}, true);
 	}
 	if (command == "dispatch" && !args.isEmpty()) {
+		keys::noteOrder();
 		Dispatcher::instance()->dispatch(args);
 		return QByteArray("ok");
 	}

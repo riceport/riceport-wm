@@ -33,6 +33,7 @@
 #include "hypr_blur.hpp"
 #include "hypr_options.hpp"
 #include "inactive_dim.hpp"
+#include "key_input.hpp"
 #include "leave_watch.hpp"
 #include "live_capture.hpp"
 #include "panel_stack.hpp"
@@ -2531,7 +2532,9 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		return !tile.previous.isEmpty() && tile.previous.size() != tile.target.size();
 	});
 	this->beforeDimmed = InactiveDim::instance()->showing();
+	const auto beforeFrame = counter();
 	const auto before = needFrame ? captureWorkspace(this->work) : QImage();
+	if (needFrame) qCDebug(logDwindleScene) << "Picture of the screen took" << (counter() - beforeFrame) * 1000.0 / frequency() << "ms";
 	if (!this->coverFrame.isNull()) {
 		for (const auto& placement: plan) {
 			auto found = this->tiles.find(placement.window);
@@ -2716,6 +2719,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	                                  * 1000)
 	                 + SettleMs);
 	this->sample.start();
+	keys::noteShown("tiles");
 	qCDebug(logDwindleScene) << "Animating" << plan.size() << "tiles in" << this->work;
 	return true;
 }

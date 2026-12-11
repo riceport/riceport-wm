@@ -210,6 +210,7 @@ Dispatcher* Dispatcher::instance() {
 void Dispatcher::dispatch(const QString& request) {
 	auto trimmed = request.trimmed();
 	if (trimmed.isEmpty()) return;
+	const TilingManager::OrderScope ordered;
 
 	qCDebug(logDispatch) << "dispatch" << trimmed;
 
@@ -302,6 +303,7 @@ Dispatcher::LuaCall Dispatcher::parseLua(const QString& request) {
 }
 
 void Dispatcher::dispatchLua(const LuaCall& call) {
+	const TilingManager::OrderScope ordered;
 	const auto& fn = call.function;
 	const auto& t = call.table;
 	auto windowArg = t.value("window");
