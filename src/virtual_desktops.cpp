@@ -30,6 +30,9 @@ namespace {
 Q_LOGGING_CATEGORY(logDesktops, "quickshell.windows.desktops", QtWarningMsg);
 
 constexpr int SWITCH_SETTLE_MS = 300;
+// A request this soon after the previous one is on its way somewhere else; Windows waits for a pause this long.
+constexpr int CHAIN_MS = 300;
+constexpr int CHAIN_PAUSE_MS = 200;
 constexpr ULONGLONG ACCESSOR_RESTART_INTERVAL = 60000;
 constexpr int ACCESSOR_LOAD_TRIES = 20;
 constexpr int ACCESSOR_LOAD_RETRY_MS = 500;
@@ -216,6 +219,9 @@ VirtualDesktops::VirtualDesktops() {
 
 	this->creationTimer.setInterval(CREATION_POLL_MS);
 	QObject::connect(&this->creationTimer, &QTimer::timeout, this, &VirtualDesktops::pollCreation);
+	this->chainTimer.setSingleShot(true);
+	this->chainTimer.setTimerType(Qt::PreciseTimer);
+	QObject::connect(&this->chainTimer, &QTimer::timeout, this, &VirtualDesktops::commitSwitch);
 
 	startup::afterFirstFrame(this, [this]() { this->loadAccessor(); });
 
@@ -667,7 +673,11 @@ void VirtualDesktops::switchToAsync(qsizetype index, bool commitImmediately) {
 		// Hyprland gives the keyboard to the destination at once, so Windows switches now and the slide
 		// keeps playing over it. RICEPORT_SLIDE_LATE_SWITCH=1 restores the old switch partway through the slide.
 		static const auto late = qEnvironmentVariable("RICEPORT_SLIDE_LATE_SWITCH") == QStringLiteral("1");
-		if (commitImmediately || !late) this->commitSwitch();
+		// Each switch makes Explorer and DWM show and hide every window of two desktops, behind the slide.
+		const auto chained = this->sinceRequest.isValid() && this->sinceRequest.elapsed() < CHAIN_MS;
+		this->sinceRequest.start();
+		if (commitImmediately || (!late && !chained)) this->commitSwitch();
+		else if (!late) this->chainTimer.start(CHAIN_PAUSE_MS);
 		return;
 	}
 
@@ -675,6 +685,7 @@ void VirtualDesktops::switchToAsync(qsizetype index, bool commitImmediately) {
 }
 
 void VirtualDesktops::commitSwitch() {
+	this->chainTimer.stop();
 	if (this->pendingTarget < 0 || this->pendingCommitted) return;
 	this->pendingCommitted = true;
 	this->queueSwitch(this->pendingTarget);

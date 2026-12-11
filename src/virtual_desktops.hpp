@@ -1,5 +1,6 @@
 #pragma once
 
+#include <qelapsedtimer.h>
 #include <qt_windows.h>
 #include <condition_variable>
 #include <functional>
@@ -135,6 +136,9 @@ private:
 	qsizetype switchTarget = -1;
 	qsizetype pendingTarget = -1;
 	bool pendingCommitted = false;
+	// Of desktops asked for one after another, Windows only goes to the first and the last.
+	QTimer chainTimer;
+	QElapsedTimer sinceRequest;
 	void queueSwitch(qsizetype index);
 	bool switchStop = false;
 
