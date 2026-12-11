@@ -119,6 +119,7 @@ constexpr qint64 GrowthWaitMs = 100;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
 constexpr qint64 LateTickMs = 25;
 constexpr auto OverlayClass = L"Quickshell.DwindleComposition";
+constexpr auto FloorClass = L"Riceport.SceneFloor";
 constexpr WORD SharedThumbnailOrdinal = 147;
 constexpr DWORD SharedThumbnailKind = 2;
 constexpr DWORD CompositionThumbnail = 0x04000000;
@@ -358,6 +359,25 @@ HWND createHost(const QRect& r) {
 	BOOL disable = TRUE;
 	if (window != nullptr)
 		DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
+	return window;
+}
+
+// A plain black window right under the scene. The scene paints everything it covers, but DWM cannot know that: without
+// something opaque there it goes on drawing the whole desktop behind in every frame of the animation.
+HWND createFloor() {
+	auto* module = GetModuleHandleW(nullptr);
+	static const bool registered = [module] {
+		WNDCLASSW windowClass {};
+		windowClass.hInstance = module;
+		windowClass.lpfnWndProc = overlayProc;
+		windowClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+		windowClass.lpszClassName = FloorClass;
+		return RegisterClassW(&windowClass) != 0;
+	}();
+	if (!registered) return nullptr;
+	auto* window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, FloorClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, module, nullptr);
+	BOOL disable = TRUE;
+	if (window != nullptr) DwmSetWindowAttribute(window, DWMWA_TRANSITIONS_FORCEDISABLED, &disable, sizeof(disable));
 	return window;
 }
 
@@ -896,6 +916,8 @@ private:
 	void refresh();
 	void settle();
 	bool raise();
+	void layFloor();
+	void liftFloor() const;
 	void keepBarAbove();
 	void hideFront();
 	bool showFront();
@@ -911,6 +933,8 @@ private:
 	             const dwindle::Curve& curve = dwindle::animations().move.curve);
 
 	HWND host = nullptr;
+	// See createFloor(). Laid once the scene is seen and lifted before it goes, so it is never seen itself.
+	HWND floor = nullptr;
 	HWND focused = nullptr;
 	HWND hiddenFront = nullptr;
 	// New windows join the scene out of sight and everything waits for their first picture.
@@ -2910,6 +2934,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 		++placement;
 	}
 	const auto fresh = !IsWindowVisible(this->host);
+	const auto workBefore = this->visibleWork;
 	this->visibleWork = fresh ? layoutWork : this->visibleWork.united(layoutWork);
 	for (const auto& placement: plan) {
 		this->visibleWork = this->visibleWork.united(placement.previous.intersected(this->work));
@@ -3044,6 +3069,7 @@ bool Scene::show(QList<DwindleTile> plan, const QRect& layoutWork, HWND focused,
 	if (fresh && instant && !continuing && this->focused != nullptr && this->focused == fadeAround)
 		return this->holdNow();
 	if (fresh && !this->raise()) return false;
+	if (!fresh && this->visibleWork != workBefore && this->floor != nullptr && IsWindowVisible(this->floor)) this->layFloor();
 	if (this->hideFloatsUnderReal(start)) this->device->Commit();
 	this->publishDragScene();
 	this->retries = 0;
@@ -3378,7 +3404,23 @@ bool Scene::raise() {
 		}
 	}
 	if (shown) InactiveDim::instance()->stepAside();
+	if (shown) this->layFloor();
 	return shown;
+}
+
+void Scene::layFloor() {
+	if (this->visibleWork.isEmpty() || (GetWindowLongPtrW(this->host, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return;
+	if (this->floor == nullptr) this->floor = createFloor();
+	if (this->floor == nullptr) return;
+	const auto& area = this->visibleWork;
+	if (SetWindowPos(this->floor, this->host, area.x(), area.y(), area.width(), area.height(),
+	                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) == FALSE)
+		qCDebug(logDwindleScene) << "No floor under the scene" << GetLastError();
+	else UpdateWindow(this->floor);
+}
+
+void Scene::liftFloor() const {
+	if (this->floor != nullptr && IsWindowVisible(this->floor)) ShowWindow(this->floor, SW_HIDE);
 }
 
 HWND Scene::coveringHost() const {
@@ -3719,6 +3761,7 @@ void Scene::settle() {
 	if (this->focused != nullptr && !this->finishing && IsWindow(this->focused)) {
 		qCDebug(logDwindleScene) << "Holding behind focused" << this->focused << "placed" << placed;
 		constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+		this->liftFloor();
 		if ((GetWindowLongPtrW(this->host, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
 			elevated::setWindowPos(this->host, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
 		if (GetWindow(this->focused, GW_HWNDNEXT) != this->host)
@@ -3755,6 +3798,7 @@ void Scene::hide() {
 	this->holdBlack.Reset();
 	this->coveredFloats.clear();
 	if (this->host != nullptr && IsWindowVisible(this->host)) {
+		this->liftFloor();
 		constexpr UINT hideFlags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 		auto* batch = BeginDeferWindowPos(2);
 		InactiveDim::instance()->comeBackNow(&batch);
@@ -3807,6 +3851,8 @@ void Scene::hide() {
 	this->target.Reset();
 	this->device.Reset();
 	this->desktopDevice.Reset();
+	if (this->floor != nullptr) DestroyWindow(this->floor);
+	this->floor = nullptr;
 	if (this->host != nullptr) DestroyWindow(this->host);
 	this->host = nullptr;
 	this->backdropWindow = nullptr;
