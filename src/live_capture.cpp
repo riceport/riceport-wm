@@ -28,9 +28,10 @@ using winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 
 struct LiveCapture::State {
 	std::mutex lock;
+	// The newest picture. It stays for every reader of the capture: a window that does not draw again sends no other.
 	Direct3D11CaptureFrame frame {nullptr};
-	// Looked at, not taken yet.
-	Direct3D11CaptureFrame seen {nullptr};
+	// Counts the pictures that came, so each reader tells a new one from one it had.
+	std::uint64_t serial = 0;
 	std::function<void()> arrived;
 	winrt::Windows::Graphics::SizeInt32 poolSize {};
 	IDirect3DDevice device {nullptr};
@@ -44,6 +45,12 @@ struct LiveCapture::State {
 	ComPtr<ID3D11Texture2D> seam;
 	ComPtr<ID3D11Texture2D> side[2];
 	SIZE sideSize[2] {};
+};
+
+// The capture ends with the last of its readers.
+struct LiveCapture::Closer {
+	std::shared_ptr<State> state;
+	~Closer();
 };
 
 namespace {
@@ -204,6 +211,7 @@ void LiveCapture::setUp(const std::shared_ptr<State>& state, HWND window, IDXGID
 				return;
 			}
 			state->frame = frame;
+			++state->serial;
 			notify = state->arrived;
 		}
 		if (notify) notify();
@@ -232,6 +240,7 @@ std::unique_ptr<LiveCapture> LiveCapture::start(HWND window, IDXGIDevice* device
 	auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
 	capture->state = std::make_shared<State>();
 	capture->state->arrived = std::move(arrived);
+	capture->closer = std::make_shared<Closer>(capture->state);
 	try {
 		LiveCapture::setUp(capture->state, window, device, room);
 	} catch (...) {
@@ -250,6 +259,7 @@ std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* de
 	auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
 	capture->state = std::make_shared<State>();
 	capture->state->arrived = std::move(arrived);
+	capture->closer = std::make_shared<Closer>(capture->state);
 	workers->start([state = capture->state, window, device = ComPtr<IDXGIDevice>(device), room] {
 		static thread_local const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 		(void) apartment;
@@ -264,13 +274,23 @@ std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* de
 
 bool LiveCapture::failed() const { return this->state->failed.load(); }
 
-LiveCapture::~LiveCapture() {
+LiveCapture::~LiveCapture() = default;
+
+std::unique_ptr<LiveCapture> LiveCapture::share() const {
+	auto reader = std::unique_ptr<LiveCapture>(new LiveCapture());
+	reader->state = this->state;
+	reader->closer = this->closer;
+	return reader;
+}
+
+bool LiveCapture::shared() const { return this->closer.use_count() > 1; }
+
+LiveCapture::Closer::~Closer() {
 	if (this->state == nullptr) return;
 	{
 		auto guard = std::lock_guard(this->state->lock);
 		this->state->open = false;
 		this->state->frame = nullptr;
-		this->state->seen = nullptr;
 		this->state->arrived = nullptr;
 	}
 	try {
@@ -284,16 +304,25 @@ LiveCapture::~LiveCapture() {
 void LiveCapture::offerAgain() {
 	auto guard = std::lock_guard(this->state->lock);
 	this->state->arrived = nullptr;
-	if (this->state->frame == nullptr) this->state->frame = this->state->seen;
-	this->state->seen = nullptr;
+	this->taken = 0;
 }
+
+namespace {
+
+// The newest picture, unless this reader took it already.
+Direct3D11CaptureFrame next(LiveCapture::State& state, std::uint64_t& taken) {
+	auto guard = std::lock_guard(state.lock);
+	if (state.frame == nullptr || state.serial == taken) return nullptr;
+	taken = state.serial;
+	return state.frame;
+}
+
+} // namespace
 
 std::optional<LiveCapture::Look> LiveCapture::look(ID3D11DeviceContext* context) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
-		auto guard = std::lock_guard(this->state->lock);
-		frame = std::exchange(this->state->frame, nullptr);
-		if (frame != nullptr) this->state->seen = frame;
+		frame = next(*this->state, this->taken);
 	}
 	if (frame == nullptr) return std::nullopt;
 	try {
@@ -381,8 +410,7 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
                        Borders* borders) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
-		auto guard = std::lock_guard(this->state->lock);
-		frame = std::exchange(this->state->frame, nullptr);
+		frame = next(*this->state, this->taken);
 	}
 	if (frame == nullptr) return false;
 	try {
@@ -474,8 +502,7 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 bool LiveCapture::keep(ID3D11DeviceContext* context, ComPtr<ID3D11Texture2D>& kept, SIZE& size, bool last) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
-		auto guard = std::lock_guard(this->state->lock);
-		frame = std::exchange(this->state->frame, nullptr);
+		frame = next(*this->state, this->taken);
 	}
 	if (frame == nullptr) return false;
 	try {
@@ -518,8 +545,7 @@ bool LiveCapture::keep(ID3D11DeviceContext* context, ComPtr<ID3D11Texture2D>& ke
 bool LiveCapture::lend(const std::function<bool(ID3D11Texture2D* picture, SIZE size)>& see) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
-		auto guard = std::lock_guard(this->state->lock);
-		frame = std::exchange(this->state->frame, nullptr);
+		frame = next(*this->state, this->taken);
 	}
 	if (frame == nullptr) return false;
 	try {

@@ -717,6 +717,51 @@ std::map<HWND, KeptPicture>& keptPictures() {
 	return *pictures;
 }
 
+// One capture per window, read by every scene that moves it and by the picture kept for its closing. It lives on a
+// while after the last of them lets it go, for the next animation: setting a capture up is what costs, twice the
+// copies of the whole system for three windows twice a second, while one that goes on costs nothing as long as its
+// window does not draw (measured on 11-dic-2026, `research/pruebas/desenfoque-barato/copias.cpp`).
+struct SharedCapture {
+	std::shared_ptr<LiveCapture> keeper;
+	DWORD pid = 0;
+	qint64 used = 0;
+};
+
+std::map<HWND, SharedCapture>& sharedCaptures() {
+	static auto* captures = new std::map<HWND, SharedCapture>();
+	return *captures;
+}
+
+constexpr qint64 SharedCaptureMs = 3000;
+
+SharedCapture* sharedCaptureOf(HWND window) {
+	auto& captures = sharedCaptures();
+	const auto found = captures.find(window);
+	if (found == captures.end()) return nullptr;
+	if (found->second.pid == processOf(window) && !found->second.keeper->failed()) return &found->second;
+	captures.erase(found);
+	return nullptr;
+}
+
+// A reader of the window's capture, set up now unless there is one already. Null when it cannot be read.
+std::shared_ptr<LiveCapture> shareCapture(HWND window) {
+	auto* shared = sharedCaptureOf(window);
+	if (shared == nullptr) {
+		auto keeper = DwindleScene::watchPicture(window);
+		if (keeper == nullptr) return nullptr;
+		shared = &sharedCaptures().insert_or_assign(window, SharedCapture {.keeper = std::move(keeper), .pid = processOf(window)}).first->second;
+		qCDebug(logDwindleScene) << "Capture of" << window << "set up";
+	}
+	shared->used = counter();
+	return shared->keeper->share();
+}
+
+// A capture made for something else goes on as the window's shared one, unless it has one already.
+void adoptCapture(HWND window, const LiveCapture& capture) {
+	if (capture.failed() || sharedCaptureOf(window) != nullptr) return;
+	sharedCaptures().insert_or_assign(window, SharedCapture {.keeper = capture.share(), .pid = processOf(window), .used = counter()});
+}
+
 bool blursBehind(HWND window) {
 	// Windows whose blur another layer draws at rest (special windows over their xray patch) count too.
 	return GetPropW(window, L"qs.blur") != nullptr || HyprBlur::instance()->drawnElsewhere(window);
@@ -2023,8 +2068,9 @@ void Scene::startCapture(Tile& tile, HWND window) {
 		tile.capture = std::move(handed->second);
 		handedPictures().erase(handed);
 		tile.capture->offerAgain();
+		adoptCapture(window, *tile.capture);
 	}
-	if (tile.capture == nullptr) tile.capture = LiveCapture::startSoon(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()});
+	if (tile.capture == nullptr) tile.capture = shareCapture(window);
 	qCDebug(logDwindleScene) << "Dwindle capture" << window << (tile.capture != nullptr ? "started" : "unavailable");
 	if (tile.capture == nullptr) return;
 	tile.holdsPlacement = true;
@@ -4102,7 +4148,7 @@ void DwindleScene::keepPicture(HWND window, const QRect& bounds, bool active, bo
 	if (kept.texture != nullptr) announcesLeaving(window, true);
 	if (active || kept.texture == nullptr || kept.bounds != bounds.size()) {
 		if (kept.capture == nullptr) {
-			kept.capture = DwindleScene::watchPicture(window);
+			kept.capture = shareCapture(window);
 			kept.captureStarted = now;
 		}
 	} else {
@@ -4112,6 +4158,13 @@ void DwindleScene::keepPicture(HWND window, const QRect& bounds, bool active, bo
 
 void DwindleScene::dropOldPictures() {
 	const auto now = counter();
+	std::erase_if(sharedCaptures(), [now](auto& entry) {
+		auto& shared = entry.second;
+		if (shared.keeper->shared()) shared.used = now;
+		if (now - shared.used <= SharedCaptureMs * frequency() / 1000 && IsWindow(entry.first)) return false;
+		qCDebug(logDwindleScene) << "Capture of" << entry.first << "let go";
+		return true;
+	});
 	std::erase_if(keptPictures(), [now](const auto& entry) {
 		if (now - entry.second.wanted <= 3 * frequency()) return false;
 		announcesLeaving(entry.first, false);
@@ -4146,6 +4199,7 @@ void DwindleScene::holdCloseSource(HMONITOR monitor, HWND window) {
 void DwindleScene::clearCloseCache() {
 	for (const auto& [window, kept]: keptPictures()) announcesLeaving(window, false);
 	keptPictures().clear();
+	sharedCaptures().clear();
 	auto& cache = closeCache();
 	auto lock = std::lock_guard(cache.mutex);
 	cache.frames.clear();

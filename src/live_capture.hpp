@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -21,6 +22,11 @@ public:
 	static std::unique_ptr<LiveCapture> startSoon(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived = {});
 	[[nodiscard]] bool failed() const;
 	~LiveCapture();
+	// Another reader of the same capture, which ends with the last of them. Each reader takes every picture once,
+	// and a new one starts with the newest that came, though others took it already.
+	[[nodiscard]] std::unique_ptr<LiveCapture> share() const;
+	// Some other reader holds it too.
+	[[nodiscard]] bool shared() const;
 
 	LiveCapture(const LiveCapture&) = delete;
 	LiveCapture& operator=(const LiveCapture&) = delete;
@@ -58,7 +64,7 @@ public:
 
 	// Takes the newest picture only to tell what it holds. Nothing when no new picture arrived.
 	std::optional<Look> look(ID3D11DeviceContext* context);
-	// The picture last looked at is there to be taken again, for whoever goes on with the capture.
+	// The newest picture is there to be taken again, for whoever goes on with the capture.
 	void offerAgain();
 
 	// Keeps the newest picture as a texture of its own size, for after the window is gone.
@@ -74,7 +80,11 @@ public:
 	struct State;
 
 private:
+	struct Closer;
 	LiveCapture() = default;
 	static void setUp(const std::shared_ptr<State>& state, HWND window, IDXGIDevice* device, SIZE room);
 	std::shared_ptr<State> state;
+	std::shared_ptr<Closer> closer;
+	// The serial of the last picture this reader took.
+	std::uint64_t taken = 0;
 };
