@@ -266,6 +266,9 @@ private:
 		qint64 deadline = 0;
 		bool parked = false;
 		QRect preTiling;
+		// The size it opened with, and the one of the tile it is to have, while it waits for its first picture.
+		QSize openedSize;
+		QSize tileSize;
 		quint64 focusStamp = 0;
 		bool offscreen = false;
 		QRect restore;
@@ -324,6 +327,7 @@ private:
 	void unmanage(TrackedWindow* window);
 
 	[[nodiscard]] State stateOf(const Managed& m) const;
+	[[nodiscard]] QRect tileToBe(Managed& m);
 	bool awaitsPicture(Managed& m);
 	void peek(Managed& m);
 	void stopAwaiting(Managed& m);

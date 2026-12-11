@@ -68,7 +68,10 @@ public:
 	// A window that joins a stretching scene keeps its old frame until its capture has a first picture.
 	static bool waitsForPicture(HMONITOR monitor, HWND window);
 	// Watches what a window draws before it joins the desktop. Null when its picture cannot be read.
-	static std::shared_ptr<LiveCapture> watchPicture(HWND window);
+	// `arrived` runs on a capture thread with each picture.
+	static std::shared_ptr<LiveCapture> watchPicture(HWND window, std::function<void()> arrived = {});
+	// The window joins now: the scene goes on with this capture and the picture it already has.
+	static void handPicture(HWND window, std::shared_ptr<LiveCapture> picture);
 	// True once the watched window has drawn something; `blankSince` keeps when it painted one flat colour.
 	static bool hasPicture(LiveCapture& capture, qint64& blankSince);
 	static void onPlacementOpen(std::function<void(HMONITOR)> open);

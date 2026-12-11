@@ -343,7 +343,8 @@ void BlurLayer::update() {
 		auto* hwnd = window->hwnd();
 		if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || cloaked(hwnd)) continue;
 		if (BlurLayer::draws(window)) drawn.append(hwnd);
-		else if (BlurLayer::floats(window)) floating.append(hwnd);
+		// One still out of sight may yet be tiled: its blur waits until it has its place.
+		else if (!isEarlyParked(hwnd) && BlurLayer::floats(window)) floating.append(hwnd);
 	}
 	this->updateFloats(floating);
 

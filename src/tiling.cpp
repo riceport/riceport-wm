@@ -1563,6 +1563,8 @@ void TilingManager::manage(TrackedWindow* window) {
 
 	this->unminimize(window);
 	this->markWindow(window);
+	// Its app is drawing already: whatever waits for its first picture starts now.
+	if (m.fresh && isEarlyParked(window->hwnd())) this->syncTimer.start(0);
 }
 
 void TilingManager::unminimize(TrackedWindow* window) {
@@ -1937,8 +1939,15 @@ bool TilingManager::awaitsPicture(Managed& m) {
 	    || (Scratchpad::holds(window) && this->floatsByRule(m)))
 		return false;
 	m.pictured = true;
-	m.picture = DwindleScene::watchPicture(hwnd);
+	m.picture = DwindleScene::watchPicture(hwnd, [this] {
+		QMetaObject::invokeMethod(this, [this] {
+			if (this->pictureTimer.isActive()) this->checkPictures();
+		}, Qt::QueuedConnection);
+	});
 	if (m.picture == nullptr) return false;
+	// As in Hyprland, its first picture has the size of its tile already: the app draws once, not twice.
+	m.tileSize = this->tileToBe(m).size();
+	if (QRect raw, frame; readFrame(hwnd, raw, frame)) m.openedSize = raw.size();
 	m.blankSince = 0;
 	m.drawnAt = 0;
 	const auto wanted = peekEarlyPark(hwnd, true);
@@ -1949,6 +1958,46 @@ bool TilingManager::awaitsPicture(Managed& m) {
 	this->pictureTimer.start();
 	qCDebug(logTiling) << "Window" << window->addressHex() << window->appId() << "waits for its first picture";
 	return true;
+}
+
+// The tile a new window will have if nothing changes meanwhile. Empty when it is not to be tiled, or with a layout
+// that cannot take a window out again and be as it was.
+QRect TilingManager::tileToBe(Managed& m) {
+	auto* window = m.window;
+	const auto index = window->desktop();
+	if (this->layoutKind() != tiling::Kind::Dwindle || Scratchpad::holds(window) || this->stateOf(m) != State::Tiled
+	    || index < 0 || index >= this->desktops->count() || index != this->desktops->currentIndex()
+	    || index != this->desktops->shownIndex() || remembersFullscreen(window))
+		return {};
+	POINT pointer {};
+	const auto hasPointer = GetCursorPos(&pointer) != FALSE;
+	auto* layout = hasPointer ? this->layoutAt(this->desktops->desktops().at(index).id,
+	                                           this->tracker->screenFor(MonitorFromPoint(pointer, MONITOR_DEFAULTTONULL)), true)
+	                          : nullptr;
+	if (layout == nullptr) layout = this->layoutFor(window, true);
+	if (layout == nullptr || layout->screen == nullptr || layout->tree->kind() != tiling::Kind::Dwindle
+	    || layout->tree->contains(idOf(window)))
+		return {};
+	const auto rects = monitorRects(monitorForScreen(layout->screen));
+	if (!rects.valid) return {};
+
+	auto& tree = *layout->tree;
+	tree.configure(this->options());
+	for (auto id: tree.ids()) {
+		auto* existing = this->windowOf(id);
+		if (existing != nullptr) tree.setHidden(id, this->stateOf(this->managed.at(existing)) == State::Hidden);
+	}
+	tree.compute(rects.work);
+	const QPoint cursor(pointer.x, pointer.y);
+	auto target = hasPointer ? tiling::cursorInsertionTarget(tree, cursor)
+	              : layout->lastFocused != nullptr ? idOf(layout->lastFocused) : tiling::LayoutEngine::Id(0);
+	if (target != 0 && tree.isHidden(target)) target = 0;
+	tree.insert(idOf(window), target, hasPointer ? &cursor : nullptr);
+	tree.compute(rects.work);
+	const auto tile = this->tileRect(layout, window);
+	tree.remove(idOf(window));
+	tree.compute(rects.work);
+	return tile;
 }
 
 void TilingManager::peek(Managed& m) {
@@ -1963,7 +2012,8 @@ void TilingManager::peek(Managed& m) {
 	const QPoint corner(x, static_cast<int>(info.rcMonitor.bottom) - 1);
 	if (actual.topLeft() == corner) return;
 	m.peekedAt = now;
-	setFrame(hwnd, QRect(corner, actual.size()));
+	const auto size = std::exchange(m.tileSize, QSize());
+	setFrame(hwnd, QRect(corner, size.isEmpty() ? actual.size() : size));
 }
 
 void TilingManager::stopAwaiting(Managed& m) {
@@ -2008,6 +2058,7 @@ void TilingManager::checkPictures() {
 	{
 		qCDebug(logTiling) << "Window" << next->window->addressHex() << "joins" << now - next->drawnAt
 		                   << "ms after its first picture";
+		DwindleScene::handPicture(next->window->hwnd(), next->picture);
 		this->stopAwaiting(*next);
 		this->lastJoin.start();
 		ready.append(next->window);
@@ -2196,7 +2247,9 @@ void TilingManager::insertInto(
 		QRect raw;
 		QRect frame;
 		if (readFrame(window->hwnd(), raw, frame)) m.preTiling = raw;
+		if (!m.openedSize.isEmpty() && !m.preTiling.isNull()) m.preTiling.setSize(m.openedSize);
 	}
+	m.openedSize = QSize();
 
 	if (target == nullptr && cursor != nullptr && layout->tree->kind() == tiling::Kind::Dwindle) {
 		layout->tree->configure(this->options());

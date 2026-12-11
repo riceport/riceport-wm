@@ -91,6 +91,14 @@ std::function<void(HMONITOR)>& placementOpener() {
 	return *callback;
 }
 
+std::map<HWND, std::shared_ptr<LiveCapture>>& handedPictures() {
+	static auto* pictures = new std::map<HWND, std::shared_ptr<LiveCapture>>();
+	return *pictures;
+}
+
+// A picture no scene has asked for by now is not wanted.
+constexpr int HandedPictureMs = 500;
+
 // How long a window may wait for its first captured picture before it is placed anyway.
 constexpr qint64 FirstPictureWaitMs = 80;
 // How long a new window may take to draw itself before its opening animation starts without a picture.
@@ -459,7 +467,7 @@ struct Tile: AnimatedFrame {
 	qint64 closeSourceUntil = 0;
 	ComPtr<IDCompositionVisual> hiddenSource;
 	// The window's own pictures while it animates, each scaled by the size it came with.
-	std::unique_ptr<LiveCapture> capture;
+	std::shared_ptr<LiveCapture> capture;
 	// The real window keeps its old frame until the capture's first picture, which is then a whole one.
 	bool holdsPlacement = false;
 	qint64 captureStarted = 0;
@@ -1733,7 +1741,12 @@ bool Scene::stretchRetained(Tile& tile) {
 
 void Scene::startCapture(Tile& tile, HWND window) {
 	if (!DwindleScene::stretchesContent() || tile.capture != nullptr) return;
-	tile.capture = LiveCapture::startSoon(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()});
+	if (auto handed = handedPictures().find(window); handed != handedPictures().end()) {
+		tile.capture = std::move(handed->second);
+		handedPictures().erase(handed);
+		tile.capture->offerAgain();
+	}
+	if (tile.capture == nullptr) tile.capture = LiveCapture::startSoon(window, graphics().dxgi.Get(), SIZE {this->work.width(), this->work.height()});
 	qCDebug(logDwindleScene) << "Dwindle capture" << window << (tile.capture != nullptr ? "started" : "unavailable");
 	if (tile.capture == nullptr) return;
 	tile.holdsPlacement = true;
@@ -1821,6 +1834,14 @@ bool Scene::waitForPictures(const QList<DwindleTile>& plan, qint64 now, bool fre
 	this->idle.stop();
 	this->sample.start();
 	qCDebug(logDwindleScene) << "Waiting for the first picture of new windows in" << this->work;
+	// The one it was waited for with may be whole already.
+	auto taken = false;
+	for (auto& [hwnd, tile]: this->tiles)
+		if (tile->opening) taken |= this->takeCapture(*tile, hwnd);
+	if (taken) {
+		this->device->Commit();
+		this->openPlacements(counter(), false);
+	}
 	return true;
 }
 
@@ -3879,18 +3900,29 @@ bool DwindleScene::waitsForPicture(HMONITOR monitor, HWND window) {
 	return found != scenes().end() && found->second != nullptr && found->second->waitsForPicture(window);
 }
 
-std::shared_ptr<LiveCapture> DwindleScene::watchPicture(HWND window) {
+void DwindleScene::handPicture(HWND window, std::shared_ptr<LiveCapture> picture) {
+	if (picture == nullptr || picture->failed()) return;
+	const std::weak_ptr<LiveCapture> weak = picture;
+	handedPictures().insert_or_assign(window, std::move(picture));
+	QTimer::singleShot(HandedPictureMs, QCoreApplication::instance(), [window, weak] {
+		const auto found = handedPictures().find(window);
+		if (found != handedPictures().end() && found->second == weak.lock()) handedPictures().erase(found);
+	});
+}
+
+std::shared_ptr<LiveCapture> DwindleScene::watchPicture(HWND window, std::function<void()> arrived) {
 	DWORD affinity = 0;
 	if (!DwindleScene::enabled() || !DwindleScene::stretchesContent()
 	    || (GetWindowDisplayAffinity(window, &affinity) && affinity != WDA_NONE)) return nullptr;
 	MONITORINFO info {.cbSize = sizeof(MONITORINFO)};
 	if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return nullptr;
 	const SIZE room {info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top};
-	return LiveCapture::start(window, graphics().dxgi.Get(), room, {});
+	return LiveCapture::startSoon(window, graphics().dxgi.Get(), room, std::move(arrived));
 }
 
 bool DwindleScene::hasPicture(LiveCapture& capture, qint64& blankSince) {
 	const auto now = counter();
+	if (capture.failed()) return true;
 	if (const auto look = capture.look(graphics().context.Get())) {
 		if (*look == LiveCapture::Look::Drawn) return true;
 		if (*look == LiveCapture::Look::Empty) blankSince = 0;

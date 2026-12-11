@@ -28,6 +28,8 @@ using winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 struct LiveCapture::State {
 	std::mutex lock;
 	Direct3D11CaptureFrame frame {nullptr};
+	// Looked at, not taken yet.
+	Direct3D11CaptureFrame seen {nullptr};
 	std::function<void()> arrived;
 	winrt::Windows::Graphics::SizeInt32 poolSize {};
 	IDirect3DDevice device {nullptr};
@@ -235,7 +237,7 @@ std::unique_ptr<LiveCapture> LiveCapture::start(HWND window, IDXGIDevice* device
 	return capture;
 }
 
-std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* device, SIZE room) {
+std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived) {
 	if (window == nullptr || device == nullptr || !IsWindow(window)) return nullptr;
 	static auto* workers = [] {
 		auto* pool = new QThreadPool(); // NOLINT
@@ -244,6 +246,7 @@ std::unique_ptr<LiveCapture> LiveCapture::startSoon(HWND window, IDXGIDevice* de
 	}();
 	auto capture = std::unique_ptr<LiveCapture>(new LiveCapture());
 	capture->state = std::make_shared<State>();
+	capture->state->arrived = std::move(arrived);
 	workers->start([state = capture->state, window, device = ComPtr<IDXGIDevice>(device), room] {
 		static thread_local const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 		(void) apartment;
@@ -264,6 +267,7 @@ LiveCapture::~LiveCapture() {
 		auto guard = std::lock_guard(this->state->lock);
 		this->state->open = false;
 		this->state->frame = nullptr;
+		this->state->seen = nullptr;
 		this->state->arrived = nullptr;
 	}
 	try {
@@ -274,11 +278,19 @@ LiveCapture::~LiveCapture() {
 	}
 }
 
+void LiveCapture::offerAgain() {
+	auto guard = std::lock_guard(this->state->lock);
+	this->state->arrived = nullptr;
+	if (this->state->frame == nullptr) this->state->frame = this->state->seen;
+	this->state->seen = nullptr;
+}
+
 std::optional<LiveCapture::Look> LiveCapture::look(ID3D11DeviceContext* context) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
 		auto guard = std::lock_guard(this->state->lock);
 		frame = std::exchange(this->state->frame, nullptr);
+		if (frame != nullptr) this->state->seen = frame;
 	}
 	if (frame == nullptr) return std::nullopt;
 	try {

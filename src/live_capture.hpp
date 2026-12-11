@@ -18,7 +18,7 @@ public:
 	static std::unique_ptr<LiveCapture> start(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived);
 	// The same from another thread, as setting a capture up takes longer than a frame: it never holds the caller
 	// back. One that cannot be made tells so in failed().
-	static std::unique_ptr<LiveCapture> startSoon(HWND window, IDXGIDevice* device, SIZE room);
+	static std::unique_ptr<LiveCapture> startSoon(HWND window, IDXGIDevice* device, SIZE room, std::function<void()> arrived = {});
 	[[nodiscard]] bool failed() const;
 	~LiveCapture();
 
@@ -40,6 +40,8 @@ public:
 
 	// Takes the newest picture only to tell what it holds. Nothing when no new picture arrived.
 	std::optional<Look> look(ID3D11DeviceContext* context);
+	// The picture last looked at is there to be taken again, for whoever goes on with the capture.
+	void offerAgain();
 
 	// Keeps the newest picture as a texture of its own size, for after the window is gone.
 	// False when no new picture arrived or it is empty. An app often paints one flat colour as it quits,
