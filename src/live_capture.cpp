@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <mutex>
+#include <vector>
 
 #include <qthreadpool.h>
 
@@ -41,6 +42,8 @@ struct LiveCapture::State {
 	ComPtr<ID3D11Texture2D> probe;
 	ComPtr<ID3D11Texture2D> grid;
 	ComPtr<ID3D11Texture2D> seam;
+	ComPtr<ID3D11Texture2D> side[2];
+	SIZE sideSize[2] {};
 };
 
 namespace {
@@ -309,8 +312,73 @@ std::optional<LiveCapture::Look> LiveCapture::look(ID3D11DeviceContext* context)
 	}
 }
 
+namespace {
+
+// Makes one of the two borders: the last `Deep` columns of the picture, or its last rows with `down`.
+bool paintBorder(IDCompositionDevice* composition, ID3D11DeviceContext* context, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& side,
+                 SIZE& sideSize, DXGI_FORMAT format, int width, int height, bool down, ComPtr<IDCompositionSurface>& border, bool fresh) {
+	using Borders = LiveCapture::Borders;
+	constexpr auto Wide = static_cast<int>(Borders::Outer - Borders::Inner) + 1;
+	const auto along = down ? width : height;
+	const SIZE wanted {down ? along : Borders::Deep, down ? Borders::Deep : along};
+	if (side == nullptr || sideSize.cx != wanted.cx || sideSize.cy != wanted.cy) {
+		D3D11_TEXTURE2D_DESC description {};
+		description.Width = static_cast<UINT>(wanted.cx);
+		description.Height = static_cast<UINT>(wanted.cy);
+		description.MipLevels = 1;
+		description.ArraySize = 1;
+		description.Format = format;
+		description.SampleDesc.Count = 1;
+		description.Usage = D3D11_USAGE_STAGING;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Device> device;
+		source->GetDevice(device.GetAddressOf());
+		if (device == nullptr || FAILED(device->CreateTexture2D(&description, nullptr, side.ReleaseAndGetAddressOf()))) return false;
+		sideSize = wanted;
+	}
+	const D3D11_BOX last {static_cast<UINT>(down ? 0 : width - Borders::Deep), static_cast<UINT>(down ? height - Borders::Deep : 0), 0,
+	                      static_cast<UINT>(width), static_cast<UINT>(height), 1};
+	context->CopySubresourceRegion(side.Get(), 0, 0, 0, 0, source, 0, &last);
+	D3D11_MAPPED_SUBRESOURCE map {};
+	if (FAILED(context->Map(side.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+	const auto columns = down ? along : Wide;
+	const auto rows = down ? Wide : along;
+	std::vector<uint32_t> pixels(static_cast<size_t>(columns) * static_cast<size_t>(rows));
+	const auto* bytes = static_cast<const uint8_t*>(map.pData);
+	const auto read = [&](int i, int deep) {
+		const auto* row = reinterpret_cast<const uint32_t*>(bytes + static_cast<size_t>(down ? deep : i) * map.RowPitch);
+		return row[down ? i : deep];
+	};
+	constexpr auto Start = static_cast<int>(Borders::Deep - Borders::Outer);
+	for (auto i = 0; i < along; ++i) {
+		const auto corner = i < Borders::Corner || i >= along - Borders::Corner;
+		const auto outer = read(i, corner ? 0 : Start);
+		const auto plain = corner || alike(outer, read(i, static_cast<int>(Borders::Deep - Borders::Beside)));
+		for (auto j = 0; j < Wide; ++j) {
+			const auto pixel = plain ? outer : read(i, Start + std::min(j, Wide - 2));
+			pixels[static_cast<size_t>(down ? j : i) * static_cast<size_t>(columns) + static_cast<size_t>(down ? i : j)] = pixel;
+		}
+	}
+	context->Unmap(side.Get(), 0);
+	if (border == nullptr || fresh) {
+		if (FAILED(composition->CreateSurface(static_cast<UINT>(columns), static_cast<UINT>(rows), DXGI_FORMAT_B8G8R8A8_UNORM,
+		                                      DXGI_ALPHA_MODE_PREMULTIPLIED, border.ReleaseAndGetAddressOf())))
+			return false;
+	}
+	ComPtr<ID3D11Texture2D> target;
+	POINT offset {};
+	if (FAILED(border->BeginDraw(nullptr, IID_PPV_ARGS(target.GetAddressOf()), &offset))) return false;
+	const D3D11_BOX box {static_cast<UINT>(offset.x), static_cast<UINT>(offset.y), 0, static_cast<UINT>(offset.x + columns),
+	                     static_cast<UINT>(offset.y + rows), 1};
+	context->UpdateSubresource(target.Get(), 0, &box, pixels.data(), static_cast<UINT>(columns) * 4, 0);
+	return SUCCEEDED(border->EndDraw());
+}
+
+} // namespace
+
 bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* context,
-                       ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept, Look* look) {
+                       ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept, Look* look,
+                       Borders* borders) {
 	Direct3D11CaptureFrame frame {nullptr};
 	{
 		auto guard = std::lock_guard(this->state->lock);
@@ -382,6 +450,22 @@ bool LiveCapture::take(IDCompositionDevice* composition, ID3D11DeviceContext* co
 		context->CopySubresourceRegion(target.Get(), 0, offset.x, offset.y, 0, source.Get(), 0, &box);
 		if (FAILED(surface->EndDraw())) return false;
 		size = {content.Width, content.Height};
+		if (borders != nullptr) {
+			const auto fresh = borders->size.cx != size.cx || borders->size.cy != size.cy;
+			const auto paint = [&](bool down, ComPtr<IDCompositionSurface>& border) {
+				if (content.Width <= 2 * Borders::Deep || content.Height <= 2 * Borders::Deep
+				    || !paintBorder(composition, context, source.Get(), this->state->side[down ? 1 : 0], this->state->sideSize[down ? 1 : 0],
+				                    description.Format, content.Width, content.Height, down, border, fresh))
+					border.Reset();
+			};
+			if (borders->box.cx > size.cx || borders->box.cy > size.cy) {
+				paint(false, borders->right);
+				paint(true, borders->bottom);
+				borders->size = size;
+			} else if (borders->right != nullptr || borders->bottom != nullptr) {
+				*borders = {};
+			}
+		}
 		return true;
 	} catch (...) {
 		return false;

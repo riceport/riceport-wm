@@ -34,9 +34,27 @@ public:
 	using Accept = std::function<bool(SIZE size, const int (&edges)[5], bool padded)>;
 	// With `look`, also tells what the picture holds: nothing at all, one opaque colour, or something drawn.
 	enum class Look { Empty, Blank, Drawn };
+	// What a picture smaller than its box goes on with past its right and bottom edges. From `Outer` pixels inside
+	// the picture to `Inner`, `right` has the picture itself and then one last column, the one to repeat; `bottom`
+	// the same with rows. Windows have round corners, which would be repeated as a step, so each row is taken from
+	// before they start, unless something narrow lies there, as a scroll bar: that row is taken closer to the edge,
+	// though still inside the frame Chromium draws around its page. The first and last `Corner` rows, where the
+	// window's own corners reach furthest, are taken from `Deep`.
+	struct Borders {
+		static constexpr LONG Inner = 6;
+		static constexpr LONG Outer = 14;
+		static constexpr LONG Beside = 18;
+		static constexpr LONG Deep = 24;
+		static constexpr LONG Corner = 8;
+		// The box it is shown in: they are only made for a picture smaller than it.
+		SIZE box {};
+		Microsoft::WRL::ComPtr<IDCompositionSurface> right;
+		Microsoft::WRL::ComPtr<IDCompositionSurface> bottom;
+		SIZE size {};
+	};
 	bool take(IDCompositionDevice* composition, ID3D11DeviceContext* context,
 	          Microsoft::WRL::ComPtr<IDCompositionSurface>& surface, SIZE& size, const Accept& accept,
-	          Look* look = nullptr);
+	          Look* look = nullptr, Borders* borders = nullptr);
 
 	// Takes the newest picture only to tell what it holds. Nothing when no new picture arrived.
 	std::optional<Look> look(ID3D11DeviceContext* context);

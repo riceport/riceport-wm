@@ -112,13 +112,8 @@ constexpr qint64 BlankWaitMs = 150;
 constexpr qint64 OpeningSizeWaitMs = 200;
 // A new window whose picture is only painted in part may take this long to paint the rest.
 constexpr qint64 HalfPaintedWaitMs = 1500;
-// How far inside the window its picture is cut where something else goes on past it: what apps draw around
-// themselves (a line, rounded corners) must not show in the middle of the box.
-constexpr LONG EdgeInset = 14;
 // The corner is taken further in: windows have theirs rounded.
 constexpr LONG CornerInset = 24;
-// A picture this much short of the box still serves to go on with: a lone window has wider gaps around it.
-constexpr double PastShortfall = 64;
 // How long a window that grows is waited for. One that takes longer grows with its last pixels repeated.
 constexpr qint64 GrowthWaitMs = 250;
 // The scene ticks every 9 ms; past this one tick took the time of two or more.
@@ -438,18 +433,17 @@ DragScenes& dragScenes() {
 	return scenes;
 }
 
-// What is shown past the right and bottom edges of a picture smaller than its box, inside the picture's own visual:
-// the picture the window had before, or else the last pixels repeated.
+// The last pixels of a picture repeated past its right and bottom edges, inside the picture's own visual.
 struct Edges {
 	std::vector<ComPtr<IDCompositionVisual>> strips;
 	ComPtr<IDCompositionSurface> surface;
-	ComPtr<IDCompositionSurface> past;
 	SIZE size {};
-	// Whether the picture it goes on with is itself short of the box.
-	bool shortX = false;
-	bool shortY = false;
 	bool wider = false;
 	bool taller = false;
+	// What of the picture they are made from, when it could be read.
+	LiveCapture::Borders borders;
+	IDCompositionSurface* from = nullptr;
+	int made = 0;
 };
 
 // A copy of a tile lower in the scene, shown inside a blurred tile's backdrop so the blur takes in
@@ -527,9 +521,6 @@ struct Tile: AnimatedFrame {
 	SIZE capturedSize {};
 	ComPtr<IDCompositionScaleTransform> capturedScale;
 	Edges capturedPast;
-	// The bigger picture it had before its app painted itself smaller, while the box is still on its way there.
-	ComPtr<IDCompositionSurface> before;
-	SIZE beforeSize {};
 	// The capture comes without the window's layered opacity, so the copy applies it.
 	ComPtr<IDCompositionEffectGroup> capturedFade;
 	float capturedAlpha = -1.0f;
@@ -633,8 +624,7 @@ struct CloseFrame {
 	SIZE size {};
 	float alpha = 1.0f;
 	bool blurred = false;
-	ComPtr<IDCompositionSurface> before;
-	SIZE beforeSize {};
+	LiveCapture::Borders borders;
 	// Still opening when it went, with its content scaled to its box.
 	bool opening = false;
 	[[nodiscard]] bool ready(HWND hwnd) const { return !IsWindowVisible(hwnd); }
@@ -864,7 +854,7 @@ private:
 	[[nodiscard]] static ContentScale contentScale(const Tile& tile, double width, double height);
 	bool scaleContent(IDCompositionVisual* content, ComPtr<IDCompositionScaleTransform>& scale, const Tile& tile, double width, double height);
 	bool extendEdges(Tile& tile);
-	static void keepBefore(Tile& tile, ComPtr<IDCompositionSurface> surface, SIZE size);
+	[[nodiscard]] static QSizeF boxOf(const Tile& tile);
 	[[nodiscard]] static bool paintedFor(const Tile& tile, const QRect& target);
 	bool startGrowths(qint64 now);
 	void openPlacements(qint64 now, bool all);
@@ -1894,102 +1884,85 @@ bool Scene::startGrowths(qint64 now) {
 	return started;
 }
 
-// Keeps the picture a window had when its app paints itself smaller. The newest one that still fills the box is best.
-void Scene::keepBefore(Tile& tile, ComPtr<IDCompositionSurface> surface, SIZE size) {
-	const auto box = tile.at(counter());
-	const auto fills = [&box](SIZE size) { return size.cx >= box.width() - PastShortfall && size.cy >= box.height() - PastShortfall; };
-	if (tile.before != nullptr && fills(tile.beforeSize) && !fills(size)) return;
-	tile.before = std::move(surface);
-	tile.beforeSize = size;
+// The biggest the box still has to be, in the size of the picture.
+QSizeF Scene::boxOf(const Tile& tile) {
+	// A closing window is scaled whole, with what it has past its picture.
+	if (tile.leaving) return {tile.leavingSize.width() / tile.leavingScale.width(), tile.leavingSize.height() / tile.leavingScale.height()};
+	return tile.at(counter()).size().expandedTo(QSizeF(tile.target.size()));
 }
 
-// Fills what the box has past the picture: to the right, below, and the corner between both. With the picture the
-// window had before, it simply goes on there, its own last pixels repeated where it is a little short; without one,
-// those of the picture are. Pixels are repeated by cutting a picture to them, in a visual that stretches them. None of them overlap: a translucent window would show it.
+// Fills what the box has past the picture as Hyprland does, with its last pixels repeated: to the right, below, and
+// the corner between both. Which ones are the last is told by LiveCapture::Borders. No two pieces overlap: a
+// translucent window would show it.
 bool Scene::extendEdges(Tile& tile) {
+	using Borders = LiveCapture::Borders;
 	auto& edges = tile.capturedPast;
 	const auto size = tile.capturedSize;
 	auto* surface = tile.capturedSurface.Get();
 	if (size.cx <= 2 * CornerInset || size.cy <= 2 * CornerInset) return true;
-	// A closing window is scaled whole, with what it has past its picture.
-	const auto scale = tile.leaving ? tile.leavingScale : QSizeF(1, 1);
-	const auto box = tile.leaving ? QSizeF(tile.leavingSize.width() / scale.width(), tile.leavingSize.height() / scale.height())
-	                              : tile.at(counter()).size().expandedTo(QSizeF(tile.target.size()));
+	const auto box = Scene::boxOf(tile);
 	const auto expands = Scene::expandsEdges();
 	const auto wider = expands && box.width() > size.cx + 0.5;
 	const auto taller = expands && box.height() > size.cy + 0.5;
-	if (!wider && !taller) tile.before.Reset();
-	const auto& old = tile.beforeSize;
-	const auto shortX = box.width() > old.cx + 0.5;
-	const auto shortY = box.height() > old.cy + 0.5;
-	const auto serves = tile.before != nullptr && !(shortX && shortY) && box.width() <= old.cx + PastShortfall
-	                 && box.height() <= old.cy + PastShortfall && (!wider || old.cx >= size.cx) && (!taller || old.cy >= size.cy);
-	auto* past = serves ? tile.before.Get() : nullptr;
-	if (edges.wider == wider && edges.taller == taller && edges.surface.Get() == surface && edges.past.Get() == past
-	    && edges.size.cx == size.cx && edges.size.cy == size.cy && (past == nullptr || (edges.shortX == shortX && edges.shortY == shortY)))
+	const auto read = edges.borders.right != nullptr && edges.borders.bottom != nullptr && edges.borders.size.cx == size.cx && edges.borders.size.cy == size.cy;
+	auto* from = read ? edges.borders.right.Get() : nullptr;
+	if (edges.wider == wider && edges.taller == taller && edges.surface.Get() == surface && edges.size.cx == size.cx
+	    && edges.size.cy == size.cy && ((!wider && !taller) || edges.from == from))
 		return true;
 	const auto width = static_cast<float>(size.cx);
 	const auto height = static_cast<float>(size.cy);
-	const auto right = wider ? width - EdgeInset : width;
-	const auto bottom = taller ? height - EdgeInset : height;
+	constexpr auto Inner = static_cast<float>(Borders::Inner);
+	constexpr auto Outer = static_cast<float>(Borders::Outer);
+	constexpr auto Own = Outer - Inner;
+	const auto inset = read ? Outer : Inner;
+	const auto right = wider ? width - inset : width;
+	const auto bottom = taller ? height - inset : height;
 	if (FAILED(tile.capturedPixels->SetClip(D2D1::RectF(0.0f, 0.0f, right, bottom)))
 	    || FAILED(tile.capturedPixels->SetBorderMode(wider || taller ? DCOMPOSITION_BORDER_MODE_HARD : DCOMPOSITION_BORDER_MODE_INHERIT)))
 		return false;
 	for (auto& strip: edges.strips) tile.captured->RemoveVisual(strip.Get());
 	edges.strips.clear();
-	const auto add = [&tile, &edges](ComPtr<IDCompositionVisual> strip) {
-		if (FAILED(tile.captured->AddVisual(strip.Get(), FALSE, nullptr))) return false;
+	const auto reach = static_cast<float>(std::max(this->work.width(), this->work.height()));
+	// Puts a part of a picture at (x, y), stretched without end to the right (across) or down.
+	const auto put = [this, &tile, &edges, reach](IDCompositionSurface* picture, const D2D1_RECT_F& part, float x, float y, bool across, bool down) {
+		const auto scaleX = across ? reach : 1.0f;
+		const auto scaleY = down ? reach : 1.0f;
+		const auto matrix = D2D1::Matrix3x2F(scaleX, 0.0f, 0.0f, scaleY, x - part.left * scaleX, y - part.top * scaleY);
+		ComPtr<IDCompositionVisual> pixels;
+		ComPtr<IDCompositionVisual> strip;
+		if (FAILED(this->device->CreateVisual(pixels.GetAddressOf())) || FAILED(this->device->CreateVisual(strip.GetAddressOf()))
+		    || FAILED(pixels->SetContent(picture)) || FAILED(pixels->SetClip(part))
+		    || FAILED(pixels->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR))
+		    || FAILED(pixels->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)) || FAILED(strip->SetTransform(matrix))
+		    || FAILED(strip->AddVisual(pixels.Get(), FALSE, nullptr)) || FAILED(tile.captured->AddVisual(strip.Get(), FALSE, nullptr)))
+			return false;
 		edges.strips.push_back(std::move(strip));
 		return true;
 	};
-	const auto cut = [this](IDCompositionSurface* picture, const D2D1_RECT_F& part, ComPtr<IDCompositionVisual>& made) {
-		return SUCCEEDED(this->device->CreateVisual(made.ReleaseAndGetAddressOf())) && SUCCEEDED(made->SetContent(picture))
-		    && SUCCEEDED(made->SetClip(part)) && SUCCEEDED(made->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD));
-	};
-	const auto piece = [&add, &cut](IDCompositionSurface* picture, const D2D1_RECT_F& part) {
-		if (part.right <= part.left || part.bottom <= part.top) return true;
-		ComPtr<IDCompositionVisual> made;
-		return cut(picture, part, made) && add(std::move(made));
-	};
-	const auto reach = static_cast<float>(std::max(this->work.width(), this->work.height()));
-	// Repeats the last column of `part` (across), its last row (down) or its last pixel (both), from (x, y) on.
-	const auto repeat = [this, &add, &cut, reach](IDCompositionSurface* picture, D2D1_RECT_F part, bool across, bool down, float x, float y) {
-		if (part.right <= part.left || part.bottom <= part.top) return true;
-		if (across) part.left = part.right - 1;
-		if (down) part.top = part.bottom - 1;
-		const auto matrix = D2D1::Matrix3x2F(across ? reach : 1.0f, 0.0f, 0.0f, down ? reach : 1.0f,
-		                                     across ? x - part.left * reach : 0.0f, down ? y - part.top * reach : 0.0f);
-		ComPtr<IDCompositionVisual> pixels;
-		ComPtr<IDCompositionVisual> made;
-		return cut(picture, part, pixels) && SUCCEEDED(pixels->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR))
-		    && SUCCEEDED(this->device->CreateVisual(made.GetAddressOf())) && SUCCEEDED(made->SetTransform(matrix))
-		    && SUCCEEDED(made->AddVisual(pixels.Get(), FALSE, nullptr)) && add(std::move(made));
-	};
-	auto filled = true;
-	if (past != nullptr && (wider || taller)) {
-		const auto endX = static_cast<float>(old.cx - (shortX ? EdgeInset : 0));
-		const auto endY = static_cast<float>(old.cy - (shortY ? EdgeInset : 0));
-		if (wider) filled = filled && piece(past, D2D1::RectF(right, 0.0f, endX, endY));
-		if (taller) filled = filled && piece(past, D2D1::RectF(0.0f, bottom, wider ? right : endX, endY));
-		if (shortY) filled = filled && repeat(past, D2D1::RectF(taller ? 0.0f : right, 0.0f, endX, endY), false, true, 0.0f, endY);
-		if (shortX) filled = filled && repeat(past, D2D1::RectF(0.0f, wider ? 0.0f : bottom, endX, endY), true, false, endX, 0.0f);
-	} else {
-		if (wider) filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, right, bottom), true, false, right, 0.0f);
-		if (taller) filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, right, bottom), false, true, 0.0f, bottom);
-		if (wider && taller)
-			filled = filled && repeat(surface, D2D1::RectF(0.0f, 0.0f, width - CornerInset, height - CornerInset), true, true, right, bottom);
-	}
-	if (!filled) return false;
+	auto* rightward = read ? from : surface;
+	auto* downward = read ? edges.borders.bottom.Get() : surface;
+	// Where the column and the row to repeat are, each in its own picture.
+	const auto column = read ? Own : right - 1;
+	const auto row = read ? Own : bottom - 1;
+	if (wider
+	    && ((read && !put(rightward, D2D1::RectF(0.0f, 0.0f, Own, bottom), right, 0.0f, false, false))
+	        || !put(rightward, D2D1::RectF(column, 0.0f, column + 1, bottom), width - Inner, 0.0f, true, false)))
+		return false;
+	if (taller
+	    && ((read && !put(downward, D2D1::RectF(0.0f, 0.0f, right, Own), 0.0f, bottom, false, false))
+	        || !put(downward, D2D1::RectF(0.0f, row, right, row + 1), 0.0f, height - Inner, false, true)))
+		return false;
+	if (wider && taller && !put(rightward, D2D1::RectF(column, height - CornerInset - 1, column + 1, height - CornerInset), right, bottom, true, true))
+		return false;
 	if (wider || taller)
-		qCDebug(logDwindleScene) << "Picture" << size.cx << "x" << size.cy << "in a box of" << box
-		                         << (past != nullptr ? "goes on with the one before" : "repeats its last pixels");
+		qCDebug(logDwindleScene) << "Picture" << size.cx << "x" << size.cy << "in a box of" << box << "repeats its last pixels"
+		                         << (read ? "row by row" : "as they are");
 	edges.surface = surface;
-	edges.past = past;
 	edges.size = size;
-	edges.shortX = shortX;
-	edges.shortY = shortY;
 	edges.wider = wider;
 	edges.taller = taller;
+	edges.from = from;
+	++edges.made;
 	return true;
 }
 
@@ -2202,14 +2175,14 @@ bool Scene::takeCapture(Tile& tile, HWND window) {
 		return true;
 	};
 	const auto took = counter();
-	auto old = tile.capturedSurface;
+	const auto box = Scene::expandsEdges() ? Scene::boxOf(tile) : QSizeF();
+	tile.capturedPast.borders.box = {std::lround(box.width()), std::lround(box.height())};
 	if (!tile.capture->take(this->device.Get(), graphics().context.Get(), tile.capturedSurface, tile.capturedSize, accept,
-	                        tile.opening ? &tile.capturedLook : nullptr))
+	                        tile.opening ? &tile.capturedLook : nullptr, &tile.capturedPast.borders))
 		return false;
 	if (diagnosticsEnabled())
 		qCDebug(logDwindleScene) << "Dwindle capture copy took" << (counter() - took) * 1000000 / frequency() << "us";
 	if (previous.cx > 0 && (previous.cx != tile.capturedSize.cx || previous.cy != tile.capturedSize.cy)) {
-		if (!tile.opening && old != nullptr && old != tile.capturedSurface) Scene::keepBefore(tile, std::move(old), previous);
 		qCDebug(logDwindleScene) << "Dwindle capture resized" << window << tile.capturedSize.cx << "x"
 		                         << tile.capturedSize.cy << "at" << (took - tile.start) * 1000 / frequency() << "ms";
 	}
@@ -2589,8 +2562,7 @@ void Scene::closeVisibleTile(HWND window, const Tile& tile) {
 		if (tile.captured != nullptr) {
 			close.surface = tile.capturedSurface;
 			close.size = tile.capturedSize;
-			close.before = tile.before;
-			close.beforeSize = tile.beforeSize;
+			close.borders = tile.capturedPast.borders;
 			close.alpha = tile.capturedAlpha >= 0.0f ? tile.capturedAlpha : 1.0f;
 		}
 		return;
@@ -2654,8 +2626,7 @@ bool Scene::addLeavingTile(HWND window, const CloseFrame& close, qint64 now) {
 	                         : LiveCapture::paint(this->device.Get(), graphics().context.Get(), close.texture.Get(), close.size);
 	if (tile.capturedSurface != nullptr) {
 		tile.capturedSize = close.size;
-		tile.before = close.before;
-		tile.beforeSize = close.beforeSize;
+		tile.capturedPast.borders = close.borders;
 		if (!this->attachCaptured(tile) || FAILED(tile.capturedFade->SetOpacity(close.alpha))
 		    || !this->setTileContent(tile, tile.captured.Get()))
 			return false;
@@ -3632,9 +3603,8 @@ void Scene::refresh() {
 			changed |= this->takeCapture(*tile, hwnd);
 			// The box has come down to its picture: from here on it is seen whole.
 			if (const auto& past = tile->capturedPast; past.wider || past.taller) {
-				const auto wider = past.wider;
-				const auto taller = past.taller;
-				changed |= this->extendEdges(*tile) && (past.wider != wider || past.taller != taller);
+				const auto made = past.made;
+				changed |= this->extendEdges(*tile) && past.made != made;
 			}
 			if (tile->captured == nullptr || tile->visibleContent != tile->captured.Get())
 				changed |= this->goLiveWhenRepainted(*tile, hwnd);
