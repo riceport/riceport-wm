@@ -68,6 +68,7 @@ private:
 	bool paint();
 	[[nodiscard]] static bool opaque(const std::vector<quint32>& pixels);
 	void paintShared(ID2D1Effect* blurred);
+	void shareNewest();
 
 	template <typename T>
 	using ComPtr = Microsoft::WRL::ComPtr<T>;

@@ -153,7 +153,21 @@ Microsoft::WRL::ComPtr<IDCompositionSurface> BlurredWallpaper::lastOfMoving(IDCo
 	const auto found = std::ranges::find_if(all(), [window, &monitor](const auto* one) {
 		return one->moving && !one->fresh && one->sharedHandle != nullptr && one->window == window && one->monitor == monitor;
 	});
-	return found == all().end() ? nullptr : copyShared((*found)->sharedHandle, composition, context, monitor);
+	if (found == all().end()) return nullptr;
+	(*found)->shareNewest();
+	return copyShared((*found)->sharedHandle, composition, context, monitor);
+}
+
+// The shared picture of a wallpaper that moves is painted when it starts to: one that goes on from it later begins
+// with the newest picture instead, or it would show a wallpaper long gone until its own capture has one.
+void BlurredWallpaper::shareNewest() {
+	if (this->capture == nullptr) return;
+	ComPtr<ID3D11DeviceContext> context;
+	this->d3d->GetImmediateContext(context.GetAddressOf());
+	// Nothing new since it was kept: what it keeps is the newest.
+	this->capture->keep(context.Get(), this->kept, this->keptSize, false);
+	if (this->kept == nullptr) return;
+	if (const auto blurred = blurOf(this->draw.Get(), this->kept.Get())) this->paintShared(blurred.Get());
 }
 
 BlurredWallpaper::BlurredWallpaper(std::function<void()> changed): changed(std::move(changed)) {
