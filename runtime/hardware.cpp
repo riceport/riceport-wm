@@ -1,10 +1,12 @@
 #include "hardware.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include <qt_windows.h>
@@ -70,25 +72,35 @@ DrmPath parseDrmPath(const QString& path) {
 	return {index, match.captured(3).isEmpty() ? match.captured(2) : u"device/"_s + match.captured(3)};
 }
 
+// Setting the counters up takes half a second (PDH looks the counter set up by name): on a thread of its own, or the
+// shell would stand still the first time a dot looks for the GPU's busy file.
 class GpuCounters {
 public:
 	GpuCounters() {
-		if (PdhOpenQueryW(nullptr, 0, &query) == ERROR_SUCCESS &&
-		    PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &counter) == ERROR_SUCCESS) {
-			PdhCollectQueryData(query);
+		std::thread([this] {
+			PDH_HQUERY made = nullptr;
+			PDH_HCOUNTER madeCounter = nullptr;
+			if (PdhOpenQueryW(nullptr, 0, &made) == ERROR_SUCCESS
+			    && PdhAddEnglishCounterW(made, L"\\GPU Engine(*)\\Utilization Percentage", 0, &madeCounter) == ERROR_SUCCESS)
+				PdhCollectQueryData(made);
+			else madeCounter = nullptr;
+			std::lock_guard lock(mutex);
+			query = made;
+			counter = madeCounter;
 			interval.start();
-		}
+			ready = true;
+		}).detach();
 	}
 
-	~GpuCounters() {
-		if (query) PdhCloseQuery(query);
-	}
+	// It lives as long as the process: the thread setting it up may outlast any owner.
+	~GpuCounters() = default;
 
-	bool available() const { return counter != nullptr; }
+	// Before they are set up, there: Windows 10 and later always have them. Reading gives nothing until then.
+	bool available() const { return !ready || counter != nullptr; }
 
 	std::optional<int> usage(const QString& id) {
 		std::lock_guard lock(mutex);
-		if (!available()) return std::nullopt;
+		if (!ready || counter == nullptr) return std::nullopt;
 		if (interval.elapsed() >= 250) {
 			interval.restart();
 			if (PdhCollectQueryData(query) != ERROR_SUCCESS) return std::nullopt;
@@ -133,6 +145,7 @@ private:
 
 	PDH_HQUERY query = nullptr;
 	PDH_HCOUNTER counter = nullptr;
+	std::atomic<bool> ready = false;
 	QElapsedTimer interval;
 	QHash<QString, double> percentages;
 	bool sampled = false;
@@ -140,8 +153,8 @@ private:
 };
 
 GpuCounters& gpuCounters() {
-	static GpuCounters counters;
-	return counters;
+	static auto* counters = new GpuCounters();
+	return *counters;
 }
 
 }
