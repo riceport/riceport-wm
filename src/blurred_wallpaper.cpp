@@ -18,13 +18,9 @@ namespace {
 
 Q_LOGGING_CATEGORY(logWallpaper, "riceport.wm.blur.wallpaper", QtWarningMsg);
 
-// The wallpaper is blurred once it has stayed the same this long.
+// The wallpaper is blurred once it has stayed the same this long. Until then, from its first change on, its blur follows
+// it picture by picture, as Hyprland's does: a video, a picker's preview and a change of wallpaper alike.
 constexpr int CALM_MS = 250;
-// One that never rests (a video) is no longer followed; its blur is then made live.
-constexpr int RESTLESS_MS = 8000;
-// It is looked at again this often, in case the video is gone, and only this long.
-constexpr int AGAIN_MS = 60000;
-constexpr int RESTLESS_AGAIN_MS = 1000;
 // Windows also hands over the same picture again, up to once per frame while anything of the shell moves. It is
 // compared at most this often, and repainted this long after: the grid may have missed something small.
 constexpr int LOOK_MS = 50;
@@ -164,9 +160,6 @@ BlurredWallpaper::BlurredWallpaper(std::function<void()> changed): changed(std::
 	all().push_back(this);
 	this->calm.setSingleShot(true);
 	QObject::connect(&this->calm, &QTimer::timeout, &this->calm, [this] { this->render(); });
-	this->again.setSingleShot(true);
-	this->again.setInterval(AGAIN_MS);
-	QObject::connect(&this->again, &QTimer::timeout, &this->again, [this] { this->capturePicture(); });
 }
 
 void BlurredWallpaper::start(IDCompositionDesktopDevice* composition, ID3D11Device* d3d, HWND window, const QRect& monitor) {
@@ -186,7 +179,6 @@ void BlurredWallpaper::start(IDCompositionDesktopDevice* composition, ID3D11Devi
 void BlurredWallpaper::capturePicture() {
 	ComPtr<IDXGIDevice> dxgi;
 	if (FAILED(this->d3d.As(&dxgi))) return;
-	this->changing.invalidate();
 	this->capture = LiveCapture::start(this->window, dxgi.Get(), SIZE {}, [timer = &this->calm, this] {
 		QMetaObject::invokeMethod(timer, [this] { this->arrived(); }, Qt::QueuedConnection);
 	});
@@ -197,33 +189,43 @@ void BlurredWallpaper::setFresh(bool fresh) {
 	if (std::exchange(this->fresh, fresh) != fresh && this->changed) this->changed();
 }
 
+void BlurredWallpaper::setMoving(bool moving) {
+	if (std::exchange(this->moving, moving) != moving && !this->fresh && this->changed) this->changed();
+}
+
 void BlurredWallpaper::arrived() {
 	if (this->capture == nullptr) return;
 	++this->handed;
+	ComPtr<ID3D11DeviceContext> context;
+	this->d3d->GetImmediateContext(context.GetAddressOf());
 	if (this->fresh) {
 		if (!this->calm.isActive()) this->calm.start(SAME_MS);
 		if (this->looked.isValid() && this->looked.elapsed() < LOOK_MS) return;
 		this->looked.start();
-		ComPtr<ID3D11DeviceContext> context;
-		this->d3d->GetImmediateContext(context.GetAddressOf());
 		if (!this->capture->keep(context.Get(), this->kept, this->keptSize, false) || alike(this->sample(), this->painted)) return;
-		this->setFresh(false);
+	} else if (this->followed) {
+		// The same picture handed again does not hold the rest off, where Windows tells (11 24H2 and later).
+		if (this->capture->changedSinceAsked()) this->calm.start(CALM_MS);
+		return;
+	} else if (!this->capture->keep(context.Get(), this->kept, this->keptSize, false)) {
+		return;
 	}
-	this->calm.start(CALM_MS);
-	if (!this->changing.isValid()) this->changing.start();
-	if (this->changing.elapsed() <= (this->restless ? RESTLESS_AGAIN_MS : RESTLESS_MS)) return;
-	if (!this->restless) qCInfo(logWallpaper) << "The wallpaper never rests: its blur is made live";
-	this->restless = true;
-	// The animations go on from this picture, following the wallpaper on their own.
-	ComPtr<ID3D11DeviceContext> context;
-	this->d3d->GetImmediateContext(context.GetAddressOf());
-	this->capture->keep(context.Get(), this->kept, this->keptSize, false);
-	this->moving = this->kept != nullptr && BlurredWallpaper::opaque(this->sample());
-	if (this->moving)
+	// Its first change since it rested, or its first picture: whoever shows its blur follows it from this picture on
+	// (MovingWallpaper) until it rests again. One that lets something through has nothing whole to blur: live, then.
+	const auto moving = BlurredWallpaper::opaque(this->sample());
+	if (moving)
 		if (const auto blurred = blurOf(this->draw.Get(), this->kept.Get())) this->paintShared(blurred.Get());
-	this->calm.stop();
-	this->capture.reset();
-	this->again.start();
+	this->followed = true;
+	this->changing.start();
+	qCDebug(logWallpaper) << "The wallpaper changes; its blur follows it" << (moving ? "picture by picture" : "live");
+	if (this->fresh) {
+		this->moving = moving;
+		this->setFresh(false);
+	} else {
+		this->setMoving(moving);
+	}
+	this->capture->changedSinceAsked();
+	this->calm.start(CALM_MS);
 }
 
 void BlurredWallpaper::render() {
@@ -231,7 +233,6 @@ void BlurredWallpaper::render() {
 		this->calm.start(CALM_MS);
 		return;
 	}
-	this->changing.invalidate();
 	if (this->capture != nullptr) {
 		ComPtr<ID3D11DeviceContext> context;
 		this->d3d->GetImmediateContext(context.GetAddressOf());
@@ -242,17 +243,20 @@ void BlurredWallpaper::render() {
 	timer.start();
 	auto pixels = this->sample();
 	if (!BlurredWallpaper::opaque(pixels)) {
-		this->moving = false;
+		this->setMoving(false);
 		qCInfo(logWallpaper) << "The wallpaper lets something through: its blur is made live";
 		this->setFresh(false);
 		return;
 	}
 	const auto done = this->paint();
 	this->painted = std::move(pixels);
-	this->restless = false;
-	this->moving = false;
+	// With a new picture, setFresh() tells of both at once: told apart, the blur would go live for a frame in between.
+	if (done) this->moving = false;
+	else this->setMoving(false);
+	this->followed = !done;
 	qCDebug(logWallpaper) << "Wallpaper blurred" << done << "size" << this->keptSize.cx << this->keptSize.cy << "in"
-	                      << timer.elapsed() << "ms, after" << std::exchange(this->handed, 0) << "pictures";
+	                      << timer.elapsed() << "ms, after" << std::exchange(this->handed, 0) << "pictures and"
+	                      << (this->changing.isValid() ? this->changing.elapsed() : 0) << "ms of change";
 	this->setFresh(done);
 }
 
@@ -348,7 +352,7 @@ std::vector<BlurredWallpaper::Shared> BlurredWallpaper::shared() {
 void BlurredWallpaper::setPublished(std::function<void()> published) { publishedCallback() = std::move(published); }
 
 std::unique_ptr<MovingWallpaper> MovingWallpaper::follow(IDCompositionDevice* composition, ID3D11DeviceContext* context, HWND window,
-                                                         const QRect& monitor) {
+                                                         const QRect& monitor, std::function<void()> arrived) {
 	auto surface = BlurredWallpaper::lastOfMoving(composition, context, window, monitor);
 	if (surface == nullptr) return nullptr;
 	auto made = std::unique_ptr<MovingWallpaper>(new MovingWallpaper());
@@ -360,7 +364,7 @@ std::unique_ptr<MovingWallpaper> MovingWallpaper::follow(IDCompositionDevice* co
 	context->GetDevice(d3d.GetAddressOf());
 	made->draw = drawOn(d3d.Get());
 	// Without these it stays at the picture it starts from: still whole, only not moving.
-	if (made->draw != nullptr && SUCCEEDED(d3d.As(&dxgi))) made->capture = LiveCapture::startSoon(window, dxgi.Get(), SIZE {});
+	if (made->draw != nullptr && SUCCEEDED(d3d.As(&dxgi))) made->capture = LiveCapture::startSoon(window, dxgi.Get(), SIZE {}, std::move(arrived));
 	return made;
 }
 

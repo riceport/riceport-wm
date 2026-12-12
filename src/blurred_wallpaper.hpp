@@ -33,6 +33,8 @@ public:
 	void start(IDCompositionDesktopDevice* composition, ID3D11Device* d3d, HWND window, const QRect& monitor);
 	// Null while the wallpaper is changing.
 	[[nodiscard]] IDCompositionSurface* picture() const { return this->fresh ? this->surface.Get() : nullptr; }
+	// The wallpaper never rests (a video): a MovingWallpaper can follow it. `changed` also runs when this changes.
+	[[nodiscard]] bool movingOn() const { return this->moving && !this->fresh; }
 	// The picture that any of them has of this wallpaper, copied for another composition device. Null when none has it.
 	static Microsoft::WRL::ComPtr<IDCompositionSurface> copyFor(IDCompositionDevice* composition, ID3D11DeviceContext* context,
 	                                                            HWND window, const QRect& monitor);
@@ -60,6 +62,7 @@ private:
 	void arrived();
 	void render();
 	void setFresh(bool fresh);
+	void setMoving(bool moving);
 	// A grid of the picture's pixels, read back. Empty if it could not be.
 	[[nodiscard]] std::vector<quint32> sample() const;
 	bool paint();
@@ -86,16 +89,16 @@ private:
 	QRect area;
 	bool fresh = false;
 	bool busy = false;
-	// Given up once already: the next try is short.
-	bool restless = false;
 	// What is shared is a picture of the wallpaper that does not rest.
 	bool moving = false;
+	// Since it last changed, for the log.
 	QElapsedTimer changing;
+	// Its change is being followed: told to whoever shows its blur, until it rests again.
+	bool followed = false;
 	QElapsedTimer looked;
 	int handed = 0;
 	// Before the timers go, so that nothing is queued on them any more.
 	QTimer calm;
-	QTimer again;
 	std::unique_ptr<LiveCapture> capture;
 };
 
@@ -104,8 +107,9 @@ private:
 class MovingWallpaper {
 public:
 	// Null unless the wallpaper is known to be moving and there is a picture to start from.
+	// `arrived` runs on a capture thread whenever the wallpaper has a new picture, for whoever steps it without a clock.
 	static std::unique_ptr<MovingWallpaper> follow(IDCompositionDevice* composition, ID3D11DeviceContext* context, HWND window,
-	                                               const QRect& monitor);
+	                                               const QRect& monitor, std::function<void()> arrived = {});
 	[[nodiscard]] IDCompositionSurface* picture() const { return this->surface.Get(); }
 	// Repaints the picture if the wallpaper has moved on. True when there is something to commit.
 	bool step();

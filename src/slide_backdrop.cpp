@@ -1,7 +1,9 @@
 #include "slide_backdrop.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <qloggingcategory.h>
+#include <qobject.h>
 
 #include "blur_layer.hpp"
 #include "blurred_wallpaper.hpp"
@@ -89,11 +92,48 @@ struct SlideBackdrop::Impl {
 		bool shown = false;
 	};
 	std::map<HWND, Blurred> blurred;
+	// Before `moving`: the capture's last word to it can still be on its way when `moving` is gone.
+	QObject relay;
+	std::atomic<bool> stepQueued = false;
 	std::unique_ptr<BlurredWallpaper> wallpaper;
+	// A video's blur, made once for each of its pictures, whole: a live blur in DWM is redone only where the screen
+	// changed, and its edges there come out wrong for a frame.
+	std::unique_ptr<MovingWallpaper> moving;
+
+	// The blurred picture, or the moving one of a video. Null for the live blur.
+	IDCompositionSurface* pictureNow() {
+		if (this->wallpaper == nullptr) return nullptr;
+		if (auto* still = this->wallpaper->picture(); still != nullptr) {
+			this->moving.reset();
+			return still;
+		}
+		if (!this->wallpaper->movingOn()) {
+			this->moving.reset();
+			return nullptr;
+		}
+		if (this->moving == nullptr) {
+			ComPtr<IDCompositionDevice> composition;
+			ComPtr<ID3D11DeviceContext> context;
+			this->d3d->GetImmediateContext(context.GetAddressOf());
+			if (SUCCEEDED(this->device.As(&composition)))
+				this->moving = MovingWallpaper::follow(composition.Get(), context.Get(), this->sources.last(), this->monitor, [this] {
+					if (this->stepQueued.exchange(true)) return;
+					QMetaObject::invokeMethod(&this->relay, [this] { this->step(); }, Qt::QueuedConnection);
+				});
+			qCInfo(logSlideBackdrop) << "The blur follows the moving wallpaper:" << (this->moving != nullptr);
+		}
+		return this->moving != nullptr ? this->moving->picture() : nullptr;
+	}
+
+	void step() {
+		this->stepQueued = false;
+		auto lock = std::lock_guard(this->mutex);
+		if (this->moving != nullptr && this->moving->step()) this->device->Commit();
+	}
 
 	// Puts in the picture, or the live blur without one. Not committed.
-	bool fill(HWND host, Blurred& entry) const {
-		auto* picture = this->wallpaper != nullptr ? this->wallpaper->picture() : nullptr;
+	bool fill(HWND host, Blurred& entry) {
+		auto* picture = this->pictureNow();
 		const auto filled = entry.inner != nullptr || entry.still != nullptr;
 		if (filled && entry.picture == picture) return true;
 		ComPtr<IDCompositionVisual2> next;
@@ -323,7 +363,11 @@ void SlideBackdrop::useStill() {
 		for (auto& [window, entry]: impl.blurred)
 			if (!impl.fill(this->host, entry)) qCWarning(logSlideBackdrop) << "The blur under" << window << "could not change";
 		impl.device->Commit();
-		qCDebug(logSlideBackdrop) << "Blurs from" << (impl.wallpaper->picture() != nullptr ? "the picture:" : "the live wallpaper:") << impl.blurred.size();
+		qCDebug(logSlideBackdrop) << "Blurs from"
+		                          << (impl.wallpaper->picture() != nullptr ? "the picture:"
+		                              : impl.moving != nullptr             ? "the moving wallpaper:"
+		                                                                   : "the live wallpaper:")
+		                          << impl.blurred.size();
 	});
 	impl.wallpaper->start(impl.device.Get(), impl.d3d.Get(), impl.sources.last(), impl.monitor);
 }

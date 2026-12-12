@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -74,7 +75,31 @@ struct SlideStage::Impl {
 	QList<blur::Behind> backdrop;
 	std::map<Key, Entry> entries;
 	std::map<qsizetype, Desktop> desktops;
+	ComPtr<ID3D11Device> d3d;
 	std::unique_ptr<BlurredWallpaper> wallpaper;
+	// Before `moving`, which a capture thread may still be telling of a picture as it goes.
+	QObject relay;
+	std::atomic<bool> stepQueued = false;
+	// A video's blur, made once for each of its pictures, whole: a live blur in DWM is redone only where the screen
+	// changed, and its edges there come out wrong for a frame.
+	std::unique_ptr<MovingWallpaper> moving;
+
+	// The blurred picture, or the moving one of a video. Null for the live blur.
+	IDCompositionSurface* wallpaperPicture() {
+		if (auto* still = this->wallpaper->picture(); still != nullptr) return still;
+		if (this->moving == nullptr) {
+			ComPtr<ID3D11DeviceContext> context;
+			this->d3d->GetImmediateContext(context.GetAddressOf());
+			this->moving = MovingWallpaper::follow(this->plain.Get(), context.Get(), this->sources.last(), this->monitor, [this] {
+				if (this->stepQueued.exchange(true)) return;
+				QMetaObject::invokeMethod(&this->relay, [this] {
+					this->stepQueued = false;
+					if (this->moving != nullptr && this->moving->step()) this->device->Commit();
+				}, Qt::QueuedConnection);
+			});
+		}
+		return this->moving != nullptr ? this->moving->picture() : nullptr;
+	}
 
 	~Impl() {
 		for (auto& [key, entry]: this->entries) this->release(entry);
@@ -224,7 +249,7 @@ struct SlideStage::Impl {
 
 	bool setUnder(Entry& entry, const QList<QPair<HWND, QRect>>& behind, const std::vector<Window>& windows, bool& renewed) {
 		const auto& window = entry.window;
-		auto* picture = behind.isEmpty() && this->backdrop.isEmpty() ? this->wallpaper->picture() : nullptr;
+		auto* picture = behind.isEmpty() && this->backdrop.isEmpty() ? this->wallpaperPicture() : nullptr;
 		// Once on screen it keeps the kind of blur it began with: both look the same, the change might not.
 		if (entry.under != nullptr && behind.isEmpty() && entry.behind.isEmpty()) return true;
 		if (entry.under != nullptr && entry.behind == behind) return true;
@@ -320,6 +345,7 @@ bool SlideStage::attach(HWND host, IDCompositionDesktopDevice* device, IDComposi
 		qCWarning(logSlideStage) << "Could not build the slide's stage; the old slide stays";
 		return false;
 	}
+	made->d3d = d3d;
 	made->wallpaper = std::make_unique<BlurredWallpaper>();
 	if (still) made->wallpaper->start(device, d3d, sources.last(), monitor);
 	this->impl = std::move(made);
